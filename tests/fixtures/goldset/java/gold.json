@@ -68,6 +68,14 @@
     [
       "src/gold/Store.java:4 Store.persist",
       "src/gold/Repo.java:4 Repo.save"
+    ],
+    [
+      "src/gold/Generic.java:6 Generic.persist",
+      "src/gold/Repo.java:4 Repo.save"
+    ],
+    [
+      "src/gold/Generic.java:10 Generic.configureAll",
+      "src/gold/Client.java:4 Client.configure"
     ]
   ],
   "cases": {
@@ -80,6 +88,8 @@
     "assignment_receiver": "Client c = new Client() and var svc = new Service(): the local's declared or constructed type types the receiver.",
     "field_type": "client.configure() and this.client.configure(): the field's declared type types the receiver.",
     "return_type": "make().configure(): the method's return type types the chained call.",
-    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge."
+    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
+    "generic_bound": "<R extends Repo> ... r.save(): a type parameter's bound types the receiver.",
+    "element_type": "for (Client c : cs): the loop variable's declared type."
   }
 }
