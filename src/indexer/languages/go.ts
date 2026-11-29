@@ -129,6 +129,7 @@ export const goDescriptor: LanguageDescriptor = {
     queryFile: 'go.scm',
     captureMap: [
         ['class', 'class'],
+        ['interface', 'interface'],
         ['function', 'function'],
         ['method', 'method']
     ],

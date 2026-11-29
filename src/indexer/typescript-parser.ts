@@ -152,7 +152,9 @@ export class TypeScriptParser implements CodeParser {
 
         const visit = (node: ts.Node) => {
             // 2. Define Symbols (Node Extraction)
-            if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) && (node as ts.NamedDeclaration).name) {
+            // An interface's method signatures are nodes too: a call through an
+            // interface-typed receiver resolves to them (its static target).
+            if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node)) && (node as ts.NamedDeclaration).name) {
                 const symbol = this.typeChecker?.getSymbolAtLocation((node as ts.NamedDeclaration).name!);
                 if (symbol) {
                     const qname = toCanonical(this.getName(symbol));
@@ -656,7 +658,7 @@ export class TypeScriptParser implements CodeParser {
     private getSymbolType(node: ts.Node): SymbolType {
         if (ts.isClassDeclaration(node)) return 'class';
         if (ts.isInterfaceDeclaration(node)) return 'interface';
-        if (ts.isMethodDeclaration(node)) return 'method';
+        if (ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) return 'method';
         if (ts.isFunctionDeclaration(node)) return 'function';
         return 'field';
     }

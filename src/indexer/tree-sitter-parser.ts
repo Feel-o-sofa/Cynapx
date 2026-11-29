@@ -259,7 +259,7 @@ function namedType(text: string): string | undefined {
     let t = text.trim().replace(/^["']|["']$/g, '');
     const optional = /^Optional\[(.+)\]$/s.exec(t);
     if (optional) t = optional[1];
-    t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '');
+    t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
     const name = t.split(/::|\./).pop() ?? '';
     // Type names are capitalized; this also skips primitives such as `int`.
     return /^[A-Z]\w*$/.test(name) ? name : undefined;
