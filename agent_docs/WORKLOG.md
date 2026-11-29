@@ -6,6 +6,18 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-11-29 (later) — 4.6.0: generics, unwraps, loops (HANDOVER §5 item 9)
+
+- Gold set: 17 new edges in all five languages; before 83/96, after 96/96.
+- The real-code check found nothing at first (stdlib loops iterate fields, not parameters), so loops over the
+  caller's own fields were added: Go text/template +7. It also exposed a false positive that predated this work:
+  `for _, c := range c.Args { c.Copy() }` was resolved as a recursive call on the receiver. Fixed and added to the
+  gold set. The first fix was too broad: it lost 6 correct edges in Go (a local holding a receiver-call result)
+  and 1 in Python (`self = str.__new__(cls)`), so shadowing is now limited to Go receiver names. Final, against
+  4.5.0: Go +8, −1 (the false positive); Python unchanged.
+
+---
+
 ## 2026-11-29 — 4.5.0: impact through interfaces (HANDOVER §5 item 8)
 
 - Session start (4 weeks idle): fresh container, `npm ci`; 2 moderate prod advisories (hono, @hono/node-server).
