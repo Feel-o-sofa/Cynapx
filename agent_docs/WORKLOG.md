@@ -6,6 +6,21 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-11-29 — 4.5.0: impact through interfaces (HANDOVER §5 item 8)
+
+- Session start (4 weeks idle): fresh container, `npm ci`; 2 moderate prod advisories (hono, @hono/node-server).
+  The weekly job had run green on `release` every Monday because its gate was `--audit-level=high` → fixed and
+  gate lowered to moderate (D12). Issue #21 was still open: `Closes #21` only auto-closes on the default branch
+  (`release`); closed by hand.
+- Owner approved the dispatch design (D13). Gold set: 5 interface-call cases, one per language (79/79).
+  Interface methods are now nodes in Go, Rust and TS; dispatch is added at query time.
+- Real code: Go text/template +10 static edges (calls on `parse.Node`), none removed; dispatch probes correct,
+  including methods promoted through embedding (`NodeType.Type` → `Node.Type`). The first probe found nothing
+  for `ListNode.String`: promoted methods were missing from the method set, and the package-directory match
+  swallowed subpackages. Both fixed before commit.
+
+---
+
 ## 2026-11-02 (latest) — 4.4.0: return types, fields, Go embedding (HANDOVER §5 item 7)
 
 - Gold set: 20 new edges; before 62/74 **plus a false positive** the new cases exposed (`self.client.configure()`

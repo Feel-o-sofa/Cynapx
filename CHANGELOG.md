@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.0] - 2026-11-29
+
+**Impact through interfaces.** Before this release, `get_callers` and `analyze_impact` on `FileRepo.save` did not report `persist(r: Repo)`, which calls `r.save()` and may run that code. Under-reporting is the costly error for impact analysis, but guessed edges to every implementation would make the graph wrong. So calls keep their static target, the interface method, and both tools add dispatch when asked. **The index rebuilds automatically on first start.**
+
+### Added
+- **Dispatch-aware `get_callers` and `analyze_impact`** — for a method that implements or overrides an interface, trait or base-class method, callers of that declaration are reported too: marked `via` by `get_callers`, and `via_dispatch` by `analyze_impact`, at no extra distance. The whole hierarchy is followed. In Go, where interfaces are implicit, a type implements an interface when its method set covers it, counting methods promoted through embedding and methods declared anywhere in the package
+- **Interface methods are indexed** — Go interface methods, Rust trait method signatures and TypeScript interface method signatures are now nodes, so calls through an interface resolve to them. Rust `impl Trait for Type` records an `implements` edge, and `&dyn Trait` / `impl Trait` parameters type their receiver
+
+### Fixed
+- **`analyze_impact` advertised `max_depth` default 3**; it uses 5 (at most 20). The guides' `get_callers` / `analyze_impact` examples now show the real JSON output
+
+### Security
+- **2 moderate advisories → 0** — `hono` (middleware bypasses, `css` helper HTML injection, form validation skip) and `@hono/node-server` (backslash path separator, a crash on `ECONNRESET` during WebSocket upgrade), under the MCP SDK
+- **The weekly maintenance job alarms on moderate advisories**, not only high: it had run green for three weeks while these two were open
+
 ## [4.4.0] - 2026-11-02
 
 **Calls through return values, fields and Go embedding.** The gold set gained 20 cases for the gaps 4.3.0 listed. They are all found now (74/74, no false positives). One of the new cases exposed a latent false positive, now fixed. Against 4.3.0, unseen code gained call edges and lost none: Python stdlib `email` +28 and Go `text/template` +22. All 50 additions were checked by hand. **The index rebuilds automatically on first start.**
