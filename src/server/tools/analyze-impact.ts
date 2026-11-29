@@ -20,12 +20,18 @@ export const analyzeImpactHandler: ToolHandler = {
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
         const depth = Math.min(typeof args.max_depth === 'number' && !Number.isNaN(args.max_depth) ? args.max_depth : 5, 20);
-        const results = ctx.graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', maxDepth: depth, useCache: args.use_cache });
-        const formatted = results.map(r => ({
-            node: r.node.qualified_name,
-            distance: r.distance,
-            impact_path: r.path.map(step => ctx.graphEngine!.getNodeById(step.nodeId)?.qualified_name).reverse().join(' -> ')
-        }));
+        // Dispatch: callers of the interface or base methods this implements
+        // or overrides are affected too, since they may run this code.
+        const results = ctx.graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', maxDepth: depth, useCache: args.use_cache, dispatch: true });
+        const formatted = results.map(r => {
+            const viaDispatch = r.path.some(step => step.edge?.edge_type === 'overrides' && step.edge.dynamic);
+            return {
+                node: r.node.qualified_name,
+                distance: r.distance,
+                impact_path: r.path.map(step => ctx.graphEngine!.getNodeById(step.nodeId)?.qualified_name).reverse().join(' -> '),
+                ...(viaDispatch ? { via_dispatch: true } : {})
+            };
+        });
         return { content: [{ type: "text", text: JSON.stringify(formatted, null, 2) }] };
     }
 };

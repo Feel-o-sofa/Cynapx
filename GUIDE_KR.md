@@ -1,4 +1,4 @@
-# 🧠 Cynapx v4.4.0 — 사용자 가이드
+# 🧠 Cynapx v4.5.0 — 사용자 가이드
 
 > AI-Native 코드 지식 엔진 완전 레퍼런스
 
@@ -665,7 +665,7 @@ Source (lines 42–80):
 
 #### `get_callers`
 
-특정 심볼을 직접 호출하는 모든 심볼을 나열합니다 (들어오는 `calls` 엣지 1홉).
+특정 심볼을 호출하는 심볼을 나열합니다 (들어오는 엣지 1홉). 인터페이스·트레이트·기반 클래스의 메서드를 구현하거나 오버라이드한 메서드라면, 그 선언을 통한 호출자도 `via`로 표시해 함께 보여 줍니다: `Repo` 타입의 `r.save()`는 `FileRepo.save`를 실행할 수 있습니다.
 
 **파라미터:**
 
@@ -673,24 +673,22 @@ Source (lines 42–80):
 |------|------|------|
 | `qualified_name` | string | 호출자를 찾을 심볼 |
 
-**반환값:** `{ qname, file, line }` 배열.
+**반환값:** `{ qname, line, via? }`의 JSON 배열. `line`은 호출 위치, `via`는 디스패치 호출자가 호출하는 인터페이스·기반 메서드입니다.
 
 **호출 예시:**
 
 ```
 도구: get_callers
-qualified_name: "UserService.authenticate"
+qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 ```
 
 **출력 예시:**
 
-```
-Callers of UserService.authenticate (4):
-
-1. AuthController.login          src/controllers/AuthController.ts:29
-2. SessionMiddleware.validate    src/middleware/SessionMiddleware.ts:54
-3. ApiGateway.handleRequest      src/gateway/ApiGateway.ts:103
-4. TestHelper.authenticateUser   tests/helpers/TestHelper.ts:17
+```json
+[
+  { "qname": "/repo/src/backup.ts#Backup.run", "line": 18 },
+  { "qname": "/repo/src/store.ts#persist", "line": 10, "via": "/repo/src/repo.ts#Repo.save" }
+]
 ```
 
 ---
@@ -1168,47 +1166,35 @@ Recommendations:
 
 #### `analyze_impact`
 
-들어오는 엣지를 BFS로 순회하여 특정 심볼에 직접 또는 전이적으로 의존하는 모든 심볼을 열거합니다 — 변경 시의 "파급 효과".
+들어오는 엣지를 BFS로 순회하여 특정 심볼에 직접 또는 전이적으로 의존하는 모든 심볼을 열거합니다 — 변경 시의 "파급 효과". 인터페이스·트레이트·기반 클래스의 메서드를 구현하거나 오버라이드한 메서드에서는 그 선언의 호출자도 따라갑니다(이 코드를 실행할 수 있으므로). 그런 결과에는 `via_dispatch: true`가 붙습니다.
 
 **파라미터:**
 
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `qualified_name` | string | 필수 | 변경을 계획 중인 심볼 |
-| `max_depth` | number | `3` | BFS 깊이 제한 (높을수록 더 넓지만 느림) |
+| `max_depth` | number | `5` | BFS 깊이 제한, 최대 20 (높을수록 더 넓지만 느림) |
 | `use_cache` | boolean | `true` | 반복 쿼리에 캐시된 순회 결과 사용 |
 
-**반환값:** 거리 오름차순으로 정렬된 `{ node, distance, impact_path }` 배열.
+**반환값:** BFS 순서(가까운 것부터)의 `{ node, distance, impact_path, via_dispatch? }` JSON 배열. 디스패치 단계는 거리를 늘리지 않습니다.
 
 **호출 예시:**
 
 ```
 도구: analyze_impact
-qualified_name: "UserRepository.findByEmail"
+qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 max_depth: 3
-use_cache: true
 ```
 
 **출력 예시:**
 
-```
-Impact analysis for: UserRepository.findByEmail
-BFS depth: 3 | Affected symbols: 9
-
-Distance 1 (직접 호출자):
-  • UserService.authenticate         src/services/UserService.ts:42
-  • PasswordResetService.initiate    src/services/PasswordResetService.ts:28
-
-Distance 2:
-  • AuthController.login             src/controllers/AuthController.ts:29
-  • SessionMiddleware.validate       src/middleware/SessionMiddleware.ts:54
-  • PasswordResetController.request  src/controllers/PasswordResetController.ts:17
-
-Distance 3:
-  • ApiGateway.handleRequest         src/gateway/ApiGateway.ts:103
-  • Router.dispatch                  src/Router.ts:55
-  • IntegrationTest.loginFlow        tests/integration/AuthFlow.spec.ts:8
-  • IntegrationTest.resetFlow        tests/integration/PasswordReset.spec.ts:22
+```json
+[
+  { "node": "/repo/src/file-repo.ts#FileRepo.save", "distance": 0, "impact_path": "/repo/src/file-repo.ts#FileRepo.save" },
+  { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
+  { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
+  { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
+]
 ```
 
 ---

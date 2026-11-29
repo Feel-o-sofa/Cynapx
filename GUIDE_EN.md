@@ -1,4 +1,4 @@
-# 🧠 Cynapx v4.4.0 — User Guide
+# 🧠 Cynapx v4.5.0 — User Guide
 
 > Complete how-to reference for the AI-native Code Knowledge Engine
 
@@ -676,7 +676,7 @@ Source (lines 42–80):
 
 #### `get_callers`
 
-List all symbols that directly call a given symbol (one hop of incoming `calls` edges).
+List the symbols that call a given symbol (one hop of incoming edges). For a method that implements or overrides an interface, trait or base-class method, callers through that declaration are included too, marked with `via`: a call `r.save()` on a `Repo` may run `FileRepo.save`.
 
 **Parameters:**
 
@@ -684,24 +684,22 @@ List all symbols that directly call a given symbol (one hop of incoming `calls` 
 |------|------|-------------|
 | `qualified_name` | string | The symbol whose callers you want |
 
-**Returns:** Array of `{ qname, file, line }`.
+**Returns:** JSON array of `{ qname, line, via? }`. `line` is the call site; `via` names the interface or base method a dispatch caller calls.
 
 **Example call:**
 
 ```
 Tool: get_callers
-qualified_name: "UserService.authenticate"
+qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 ```
 
 **Example output:**
 
-```
-Callers of UserService.authenticate (4):
-
-1. AuthController.login          src/controllers/AuthController.ts:29
-2. SessionMiddleware.validate    src/middleware/SessionMiddleware.ts:54
-3. ApiGateway.handleRequest      src/gateway/ApiGateway.ts:103
-4. TestHelper.authenticateUser   tests/helpers/TestHelper.ts:17
+```json
+[
+  { "qname": "/repo/src/backup.ts#Backup.run", "line": 18 },
+  { "qname": "/repo/src/store.ts#persist", "line": 10, "via": "/repo/src/repo.ts#Repo.save" }
+]
 ```
 
 ---
@@ -1204,50 +1202,35 @@ Recommendations:
 
 #### `analyze_impact`
 
-BFS traversal of incoming edges to enumerate every symbol that depends (directly or transitively) on a given symbol — the "ripple effect" of a change.
+BFS traversal of incoming edges to enumerate every symbol that depends (directly or transitively) on a given symbol — the "ripple effect" of a change. From a method that implements or overrides an interface, trait or base-class method, the traversal also follows callers of that declaration, since they may run this code; those results carry `via_dispatch: true`.
 
 **Parameters:**
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `qualified_name` | string | required | The symbol you plan to change |
-| `max_depth` | number | `3` | BFS depth limit (higher = broader but slower) |
+| `max_depth` | number | `5` | BFS depth limit, at most 20 (higher = broader but slower) |
 | `use_cache` | boolean | `true` | Use cached traversal results for repeat queries |
 
-**Returns:** Array of `{ node, distance, impact_path }` sorted by distance ascending.
+**Returns:** JSON array of `{ node, distance, impact_path, via_dispatch? }` in BFS order (nearest first). A dispatch step adds no distance.
 
 **Example call:**
 
 ```
 Tool: analyze_impact
-qualified_name: "UserRepository.findByEmail"
+qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 max_depth: 3
-use_cache: true
 ```
 
 **Example output:**
 
-```
-Impact analysis for: UserRepository.findByEmail
-BFS depth: 3 | Affected symbols: 9
-
-Distance 1 (direct callers):
-  • UserService.authenticate         src/services/UserService.ts:42
-    Path: UserRepository.findByEmail ← UserService.authenticate
-
-  • PasswordResetService.initiate    src/services/PasswordResetService.ts:28
-    Path: UserRepository.findByEmail ← PasswordResetService.initiate
-
-Distance 2:
-  • AuthController.login             src/controllers/AuthController.ts:29
-  • SessionMiddleware.validate       src/middleware/SessionMiddleware.ts:54
-  • PasswordResetController.request  src/controllers/PasswordResetController.ts:17
-
-Distance 3:
-  • ApiGateway.handleRequest         src/gateway/ApiGateway.ts:103
-  • Router.dispatch                  src/Router.ts:55
-  • IntegrationTest.loginFlow        tests/integration/AuthFlow.spec.ts:8
-  • IntegrationTest.resetFlow        tests/integration/PasswordReset.spec.ts:22
+```json
+[
+  { "node": "/repo/src/file-repo.ts#FileRepo.save", "distance": 0, "impact_path": "/repo/src/file-repo.ts#FileRepo.save" },
+  { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
+  { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
+  { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
+]
 ```
 
 ---

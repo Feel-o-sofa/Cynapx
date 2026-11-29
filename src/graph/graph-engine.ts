@@ -63,6 +63,11 @@ export function fisherYatesShuffle<T>(arr: T[], rng: () => number = Math.random)
     return arr;
 }
 
+/** Escapes LIKE wildcards so a name is matched literally (`ESCAPE '\\'`). */
+function escapeLike(text: string): string {
+    return text.replace(/[\\%_]/g, c => `\\${c}`);
+}
+
 export interface TraversalPathStep {
     nodeId: number;
     edge?: CodeEdge;
@@ -131,6 +136,10 @@ export class GraphEngine {
     private nodeCache = new LRUCache<number, CodeNode>(10_000);
     private qnameCache = new LRUCache<string, CodeNode>(10_000);
     private impactCache = new LRUCache<string, { timestamp: number, results: TraversalResult[] }>(5_000);
+    /** overriddenMethods() per method id; cleared with the other caches when the index changes. */
+    private dispatchCache = new LRUCache<number, CodeNode[]>(10_000);
+    /** Go interface methods by (lowercase) member name, built on first use. */
+    private goInterfaceMethods?: Map<string, CodeNode[]>;
 
     constructor(
         public nodeRepo: NodeRepository,
@@ -145,6 +154,8 @@ export class GraphEngine {
         this.impactCache = new LRUCache<string, { timestamp: number, results: TraversalResult[] }>(5_000);
         this.nodeCache = new LRUCache<number, CodeNode>(10_000);
         this.qnameCache = new LRUCache<string, CodeNode>(10_000);
+        this.dispatchCache = new LRUCache<number, CodeNode[]>(10_000);
+        this.goInterfaceMethods = undefined;
     }
 
     public getNodeByQualifiedName(qualifiedName: string): CodeNode | null {
@@ -182,6 +193,8 @@ export class GraphEngine {
         this.nodeCache.clear();
         this.qnameCache.clear();
         this.impactCache.clear();
+        this.dispatchCache.clear();
+        this.goInterfaceMethods = undefined;
     }
 
     public getOutgoingEdges(nodeId: number, edgeType?: EdgeType): CodeEdge[] {
@@ -402,15 +415,22 @@ export class GraphEngine {
             direction?: 'outgoing' | 'incoming';
             edgeType?: EdgeType;
             useCache?: boolean;
+            /**
+             * Incoming only: from a method, also step to the interface or base
+             * methods it implements or overrides, so callers that reach it
+             * through dynamic dispatch are included (see overriddenMethods).
+             */
+            dispatch?: boolean;
         } = {}
     ): TraversalResult[] {
         const maxDepth = options.maxDepth ?? 5;
         const direction = options.direction ?? 'outgoing';
         const edgeType = options.edgeType;
         const useCache = options.useCache ?? true;
+        const dispatch = direction === 'incoming' && options.dispatch === true;
 
         if (useCache && strategy === 'BFS') {
-            const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}`;
+            const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}:${dispatch}`;
             const cached = this.impactCache.get(cacheKey);
             if (cached && (Date.now() - cached.timestamp < 60000)) { // 1 minute cache
                 return cached.results;
@@ -421,10 +441,10 @@ export class GraphEngine {
         const visited = new Set<number>();
 
         if (strategy === 'BFS') {
-            this.bfs(startNodeId, direction, edgeType, maxDepth, results, visited);
+            this.bfs(startNodeId, direction, edgeType, maxDepth, results, visited, dispatch);
             
             if (useCache) {
-                const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}`;
+                const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}:${dispatch}`;
                 this.impactCache.set(cacheKey, { timestamp: Date.now(), results });
             }
         } else {
@@ -576,7 +596,8 @@ export class GraphEngine {
         edgeType: EdgeType | undefined,
         maxDepth: number,
         results: TraversalResult[],
-        visited: Set<number>
+        visited: Set<number>,
+        dispatch = false
     ): void {
         interface BfsEntry { id: number; depth: number; parentIndex: number; edge?: CodeEdge; }
         const entries: BfsEntry[] = [];
@@ -612,17 +633,139 @@ export class GraphEngine {
             const edges = direction === 'outgoing'
                 ? this._edgeRepo.getOutgoingEdges(entry.id, edgeType)
                 : this._edgeRepo.getIncomingEdges(entry.id, edgeType);
+            // A caller of `Repo.save` may run `FileRepo.save`: step from the
+            // implementation to the method it implements, at no extra depth,
+            // over a synthetic `overrides` edge that marks the path.
+            const dispatchEdges: CodeEdge[] = dispatch && node
+                ? this.overriddenMethods(node).map(m => ({ from_id: m.id!, to_id: entry.id, edge_type: 'overrides' as EdgeType, dynamic: true }))
+                : [];
 
-            for (const edge of edges) {
+            for (const edge of [...dispatchEdges, ...edges]) {
                 const nextId = direction === 'outgoing' ? edge.to_id : edge.from_id;
                 if (!visited.has(nextId)) {
                     visited.add(nextId);
                     const newIdx = entries.length;
-                    entries.push({ id: nextId, depth: entry.depth + 1, parentIndex: entryIdx, edge });
+                    const depth = edge.edge_type === 'overrides' && edge.dynamic ? entry.depth : entry.depth + 1;
+                    entries.push({ id: nextId, depth, parentIndex: entryIdx, edge });
                     queue.push(newIdx);
                 }
             }
         }
+    }
+
+    /**
+     * The interface, trait or base-class methods a method implements or
+     * overrides, nearest first, up the whole hierarchy: `FileRepo.save` →
+     * `Repo.save`. Explicit `inherits` / `implements` edges give the bases.
+     * Go interfaces are implemented implicitly, so there a type implements an
+     * interface when its methods include every method the interface declares.
+     */
+    public overriddenMethods(method: CodeNode): CodeNode[] {
+        if (method.id === undefined) return this.computeOverriddenMethods(method);
+        let found = this.dispatchCache.get(method.id);
+        if (!found) this.dispatchCache.set(method.id, found = this.computeOverriddenMethods(method));
+        return found;
+    }
+
+    private computeOverriddenMethods(method: CodeNode): CodeNode[] {
+        const qname = method.qualified_name;
+        const dot = qname.lastIndexOf('.');
+        if (method.symbol_type !== 'method' && method.symbol_type !== 'function') return [];
+        if (dot < 0 || dot < qname.indexOf('#')) return [];
+        const member = qname.slice(dot + 1);
+        const owner = this.getNodeByQualifiedName(qname.slice(0, dot)) ?? (method.language === 'go' ? this.goTypeInPackage(method, qname.slice(qname.indexOf('#') + 1, dot)) : null);
+        if (!owner || (owner.symbol_type !== 'class' && owner.symbol_type !== 'interface')) return [];
+
+        const found: CodeNode[] = [];
+        const seen = new Set<number>([owner.id!]);
+        const queue: CodeNode[] = [owner];
+        for (let head = 0; head < queue.length && head < 64; head++) {
+            for (const base of this.basesOf(queue[head])) {
+                if (seen.has(base.id!)) continue;
+                seen.add(base.id!);
+                const own = this.getNodeByQualifiedName(`${base.qualified_name}.${member}`);
+                if (own) found.push(own);
+                queue.push(base);
+            }
+        }
+        if (method.language === 'go') found.push(...this.goInterfacesImplementedBy(owner, member).filter(m => !seen.has(m.id!)));
+        return found;
+    }
+
+    /** A Go method's receiver type, declared in another file of the same package. */
+    private goTypeInPackage(method: CodeNode, typeName: string): CodeNode | null {
+        const pkgDir = method.file_path.replace(/[\\/][^\\/]*$/, '');
+        const sep = method.file_path.slice(pkgDir.length, pkgDir.length + 1);
+        const row = this.nodeRepo.getDb().prepare(
+            `SELECT * FROM nodes WHERE language = 'go' AND symbol_type IN ('class', 'interface') AND symbol_name = ? AND file_path LIKE ? ESCAPE '\\' AND file_path NOT LIKE ? ESCAPE '\\'`
+        ).get(typeName, `${escapeLike(pkgDir + sep)}%`, `${escapeLike(pkgDir + sep)}%${sep}%`);
+        return row ? this.nodeRepo.mapRowToNode(row) : null;
+    }
+
+    private basesOf(type: CodeNode): CodeNode[] {
+        return [...this._edgeRepo.getOutgoingEdges(type.id!, 'inherits'), ...this._edgeRepo.getOutgoingEdges(type.id!, 'implements')]
+            .map(e => this.getNodeById(e.to_id))
+            .filter((n): n is CodeNode => !!n && (n.symbol_type === 'class' || n.symbol_type === 'interface'));
+    }
+
+    /** Go interface methods named `member` whose interface `type` satisfies (by method set). */
+    private goInterfacesImplementedBy(type: CodeNode, member: string): CodeNode[] {
+        // `type` and every type that embeds it (directly or not), which gets
+        // `member` promoted and may be the one that satisfies the interface.
+        const holders: CodeNode[] = [type];
+        const seen = new Set<number>([type.id!]);
+        for (let head = 0; head < holders.length && head < 64; head++) {
+            for (const e of this._edgeRepo.getIncomingEdges(holders[head].id!, 'inherits')) {
+                const embedder = this.getNodeById(e.from_id);
+                if (embedder && !seen.has(embedder.id!)) { seen.add(embedder.id!); holders.push(embedder); }
+            }
+        }
+        const candidates = this.goInterfaceMethodsNamed(member);
+        if (candidates.length === 0) return [];
+        const methodSets = holders.map(h => this.goMethodSet(h, new Set()));
+        return candidates.filter(m => {
+            const iface = this.getNodeByQualifiedName(m.qualified_name.slice(0, m.qualified_name.lastIndexOf('.')));
+            const required = iface ? this.goMethodSet(iface, new Set()) : new Set<string>();
+            return required.size > 0 && methodSets.some(own => [...required].every(name => own.has(name)));
+        });
+    }
+
+    /** Methods declared by Go interfaces, by member name: one scan, then cached. */
+    private goInterfaceMethodsNamed(member: string): CodeNode[] {
+        if (!this.goInterfaceMethods) {
+            const rows = this.nodeRepo.getDb().prepare(
+                `SELECT m.* FROM nodes i JOIN nodes m ON m.file_path = i.file_path AND m.qualified_name LIKE i.qualified_name || '.%'
+                 WHERE i.language = 'go' AND i.symbol_type = 'interface' AND m.symbol_type = 'method'`
+            ).all() as any[];
+            this.goInterfaceMethods = new Map();
+            for (const row of rows) {
+                const node = this.nodeRepo.mapRowToNode(row);
+                const name = node.qualified_name.slice(node.qualified_name.lastIndexOf('.') + 1);
+                this.goInterfaceMethods.set(name, [...(this.goInterfaceMethods.get(name) ?? []), node]);
+            }
+        }
+        return this.goInterfaceMethods.get(member) ?? [];
+    }
+
+    /**
+     * A Go type's method names: those declared with it as receiver anywhere in
+     * its package (its directory, not subdirectories), plus those promoted
+     * from the types it embeds (its `inherits` edges), recursively.
+     */
+    private goMethodSet(type: CodeNode, seen: Set<number>): Set<string> {
+        const names = new Set<string>();
+        if (seen.has(type.id!)) return names;
+        seen.add(type.id!);
+        const typeName = type.qualified_name.slice(type.qualified_name.indexOf('#') + 1);
+        const pkgDir = type.file_path.replace(/[\\/][^\\/]*$/, '');
+        const sep = type.file_path.slice(pkgDir.length, pkgDir.length + 1);
+        const rows = this.nodeRepo.getDb().prepare(
+            `SELECT symbol_name FROM nodes WHERE language = 'go' AND symbol_type = 'method' AND symbol_name LIKE ? ESCAPE '\\'
+             AND file_path LIKE ? ESCAPE '\\' AND file_path NOT LIKE ? ESCAPE '\\'`
+        ).all(`${escapeLike(typeName)}.%`, `${escapeLike(pkgDir + sep)}%`, `${escapeLike(pkgDir + sep)}%${sep}%`) as { symbol_name: string }[];
+        for (const r of rows) names.add(r.symbol_name.slice(typeName.length + 1));
+        for (const embedded of this.basesOf(type)) for (const name of this.goMethodSet(embedded, seen)) names.add(name);
+        return names;
     }
 
     private dfs(

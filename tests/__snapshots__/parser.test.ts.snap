@@ -29,6 +29,12 @@ exports[`tree-sitter parser — Go (sample.go) > snapshot: all captures 1`] = `
     "text": "Animal",
   },
   {
+    "name": "_kind",
+    "text": "struct {
+	Name string
+}",
+  },
+  {
     "name": "class.def",
     "text": "Dog struct {
 	Animal
@@ -38,6 +44,13 @@ exports[`tree-sitter parser — Go (sample.go) > snapshot: all captures 1`] = `
   {
     "name": "class.name",
     "text": "Dog",
+  },
+  {
+    "name": "_kind",
+    "text": "struct {
+	Animal
+	Breed string
+}",
   },
   {
     "name": "relation.embeds",

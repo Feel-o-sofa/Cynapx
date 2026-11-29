@@ -52,7 +52,13 @@ export const rustDescriptor: LanguageDescriptor = {
     normalizeDocstring(raw: string): string {
         return raw.replace(/^\s*\/\/[\/!]\s?/gm, '').trim();
     },
-    resolveImport(node, fromQName, edges, _captureName, absFilePath) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath) {
+        if (captureName === 'relation.implements') {
+            // `impl Repo for FileRepo`: the impl block (named after FileRepo) implements Repo.
+            const trait = node.text.replace(/<.*$/s, '').split('::').pop();
+            if (trait) edges.push({ from_qname: fromQName, to_qname: trait, edge_type: 'implements', dynamic: false });
+            return;
+        }
         if (node.type === 'mod_item') {
             // External module declaration `mod foo;` (no inline `{ ... }` body)
             // resolves to a sibling source file: `<dir>/foo.rs` or `<dir>/foo/mod.rs`.
