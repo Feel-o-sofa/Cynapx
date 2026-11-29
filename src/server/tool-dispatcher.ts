@@ -112,12 +112,12 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "analyze_impact",
-        description: "Identify all symbols that depend on this symbol (ripple effect).",
+        description: "Identify all symbols that depend on this symbol (ripple effect), including callers through an interface or base method it implements or overrides (marked via_dispatch).",
         inputSchema: {
             type: "object",
             properties: {
                 qualified_name: { type: "string" },
-                max_depth: { type: "number", default: 3 },
+                max_depth: { type: "number", default: 5, description: "BFS depth, at most 20" },
                 use_cache: { type: "boolean", default: true }
             },
             required: ["qualified_name"]
@@ -125,7 +125,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_callers",
-        description: "Get direct callers of a symbol.",
+        description: "Get direct callers of a symbol, plus callers through an interface or base method it implements or overrides (marked via).",
         inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
     },
     {

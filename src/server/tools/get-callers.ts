@@ -20,7 +20,15 @@ export const getCallersHandler: ToolHandler = {
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
         // M-3: use JOIN query to avoid N+1 getNodeById calls
-        const callers = ctx.graphEngine.getIncomingEdgesWithCallerNames(node.id!);
-        return { content: [{ type: "text", text: JSON.stringify(callers.map(r => ({ qname: r.qualified_name, line: r.call_site_line })), null, 2) }] };
+        const callers: { qname: string | null; line: number | null; via?: string }[] = ctx.graphEngine.getIncomingEdgesWithCallerNames(node.id!)
+            .map(r => ({ qname: r.qualified_name, line: r.call_site_line }));
+        // A call through an interface or base type targets the method it
+        // declares; it may run this one. Those callers are listed with `via`.
+        for (const parent of ctx.graphEngine.overriddenMethods(node)) {
+            for (const r of ctx.graphEngine.getIncomingEdgesWithCallerNames(parent.id!)) {
+                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: parent.qualified_name });
+            }
+        }
+        return { content: [{ type: "text", text: JSON.stringify(callers, null, 2) }] };
     }
 };
