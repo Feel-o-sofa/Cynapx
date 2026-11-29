@@ -60,6 +60,10 @@
     [
       "src/factory.rs:22 via_chain",
       "src/client.rs:10 Client::configure"
+    ],
+    [
+      "src/store.rs:11 persist",
+      "src/store.rs:2 Repo::save"
     ]
   ],
   "cases": {
@@ -70,6 +74,7 @@
     "external_collision": "shutdown() calls an external API whose name collides with a project symbol (console.log / logging.log / Logger.log / time.Format / std::fmt::format). It must produce no edge.",
     "assignment_receiver": "let c: Client = ...; and let w = Worker::new(): a let's annotation, or a `Type::new()` constructor, types the binding.",
     "field_type": "self.c.configure(): the struct field's declared type types self.c.",
-    "return_type": "let c = make(); and make().configure(): the function's return type types the result."
+    "return_type": "let c = make(); and make().configure(): the function's return type types the result.",
+    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge."
   }
 }
