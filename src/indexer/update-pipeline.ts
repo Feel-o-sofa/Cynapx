@@ -63,9 +63,30 @@ function returnTypeName(ret: string | undefined): string | undefined {
     t = t.replace(/^["']|["']$/g, '').trim();
     const optional = /^Optional\[(.+)\]$/s.exec(t);
     if (optional) t = optional[1];
-    t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/[<\[].*$/s, '');
+    t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
+    // A smart pointer is transparent to method calls: `Box<Client>` is a Client.
+    const pointer = /^(?:[\w:]+::)?(?:Box|Rc|Arc)\s*<(.+)>$/s.exec(t);
+    if (pointer) return returnTypeName(pointer[1]);
+    t = t.replace(/[<\[].*$/s, '');
     const name = t.split(/::|\./).pop() ?? '';
     return /^[A-Z]\w*$/.test(name) ? name : undefined;
+}
+
+/**
+ * `Result<Client, E>` / `Option<Client>` → `Client`: the value a Rust `?` or
+ * `.unwrap()` yields. Other types are returned unchanged.
+ */
+function unwrapResultOption(declared: string): string {
+    const m = /^(?:[\w:]+::)?(?:Result|Option)\s*<(.+)>$/s.exec(declared.trim());
+    if (!m) return declared;
+    let depth = 0;
+    for (let i = 0; i < m[1].length; i++) {
+        const c = m[1][i];
+        if (c === '<' || c === '(' || c === '[') depth++;
+        else if (c === '>' || c === ')' || c === ']') depth--;
+        else if (c === ',' && depth === 0) return m[1].slice(0, i).trim();
+    }
+    return m[1].trim();
 }
 
 /** Base type names per class qname, from parsed `inherits` / `implements` edges. */
@@ -783,7 +804,7 @@ export class UpdatePipeline {
         } else {
             const [, qualifier, name] = qualified;
             // `make().configure()`: the member of what the inner call returns.
-            if (qualifier.endsWith(')')) return this.resolveOnCallResult(fromQName, qualifier, name, internalMap, imports);
+            if (/[)?]$/.test(qualifier)) return this.resolveOnCallResult(fromQName, qualifier, name, internalMap, imports);
             if (/[()\[\]]/.test(qualifier)) return undefined;
             // `self.client`: an attribute whose type the parser could not tell.
             // Never a module, even when an imported module shares its name.
@@ -830,26 +851,46 @@ export class UpdatePipeline {
      * declared return type (`-> Client`, `*client.Client`, `Self`), named in
      * the function's own file.
      */
-    private resolveOnCallResult(fromQName: string, qualifier: string, member: string, internalMap: Map<string, number>, imports: ReadonlySet<string>, depth = 0): number | undefined {
-        const inner = stripTrailingCall(qualifier);
-        if (!inner || depth > 4) return undefined;
-        const calleeId = this.resolveCallTarget(fromQName, inner, internalMap, imports);
-        const callee = calleeId === undefined ? null : this.nodeRepo.getNodeById(calleeId);
-        if (!callee) return undefined;
+    private resolveOnCallResult(fromQName: string, qualifier: string, member: string, internalMap: Map<string, number>, imports: ReadonlySet<string>): number | undefined {
+        const result = this.callResult(fromQName, qualifier, internalMap, imports, 0);
         let type: CodeNode | undefined;
-        if (callee.symbol_type === 'class' || callee.symbol_type === 'interface') {
-            type = callee;
-        } else {
-            const typeName = returnTypeName(callee.return_type);
-            if (!typeName) return undefined;
-            const calleeFile = toCanonical(callee.file_path);
-            type = typeName === 'Self'
-                ? this.nodeRepo.getNodeByQualifiedName(callee.qualified_name.slice(0, callee.qualified_name.lastIndexOf('.'))) ?? undefined
+        if (result && 'type' in result) {
+            type = result.type;
+        } else if (result) {
+            const typeName = returnTypeName(result.declared);
+            const calleeFile = toCanonical(result.callee.file_path);
+            const owner = result.callee.qualified_name.slice(0, result.callee.qualified_name.lastIndexOf('.'));
+            type = !typeName ? undefined
+                : typeName === 'Self' ? this.nodeRepo.getNodeByQualifiedName(owner) ?? undefined
                 : this.typeInScope(typeName, calleeFile, this.importsOf(calleeFile));
         }
         if (!type || type.id === undefined) return undefined;
         return this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id
             ?? this.resolveInherited(type, member, new Set());
+    }
+
+    /**
+     * What a call expression evaluates to: a class it constructs, or the
+     * callee's declared return type. `load()?` and `find().unwrap()` take the
+     * value inside a Rust `Result` / `Option`.
+     */
+    private callResult(fromQName: string, text: string, internalMap: Map<string, number>, imports: ReadonlySet<string>, depth: number):
+        { type: CodeNode } | { declared: string; callee: CodeNode } | undefined {
+        if (depth > 4) return undefined;
+        const unwrapped = (inner: string) => {
+            const r = this.callResult(fromQName, inner, internalMap, imports, depth + 1);
+            return r && 'declared' in r ? { declared: unwrapResultOption(r.declared), callee: r.callee } : r;
+        };
+        if (text.endsWith('?')) return unwrapped(text.slice(0, -1));
+        const inner = stripTrailingCall(text);
+        if (!inner) return undefined;
+        const unwrapCall = /^(.+)\.(?:unwrap|expect|unwrap_or_default|unwrap_or|unwrap_or_else)$/s.exec(inner);
+        if (unwrapCall && /[)?]$/.test(unwrapCall[1])) return unwrapped(unwrapCall[1]);
+        const calleeId = this.resolveCallTarget(fromQName, inner, internalMap, imports);
+        const callee = calleeId === undefined ? null : this.nodeRepo.getNodeById(calleeId);
+        if (!callee) return undefined;
+        if (callee.symbol_type === 'class' || callee.symbol_type === 'interface') return { type: callee };
+        return callee.return_type ? { declared: callee.return_type, callee } : undefined;
     }
 
     /** The class or interface named `name` that the caller sees (see pickInScope). */

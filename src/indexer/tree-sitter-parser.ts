@@ -81,6 +81,18 @@ export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefine
  */
 export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const types = new Map<string, string>();
+    const bounds = typeParameterBounds(defNode);
+    for (const [name, raw] of parameterRawTypes(defNode)) {
+        const typeName = namedType(raw);
+        // `r: &R` with `R: Repo`: a type parameter is typed by its bound.
+        if (typeName) types.set(name, bounds.get(typeName) ?? typeName);
+    }
+    return types;
+}
+
+/** Each parameter's declared type, as written: `rs: list[Repo]` → `list[Repo]`. */
+export function parameterRawTypes(defNode: Parser.SyntaxNode): Map<string, string> {
+    const types = new Map<string, string>();
     const params = defNode.childForFieldName('parameters')
         ?? defNode.namedChildren.find(c => c.type === 'function_value_parameters');
     if (!params) return types;
@@ -89,10 +101,46 @@ export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> 
         if (!typeNode) continue;
         const nameNode = param.childForFieldName('name') ?? param.childForFieldName('pattern')
             ?? param.namedChildren.find(c => c.id !== typeNode.id && c.type.includes('identifier'));
-        const typeName = namedType(typeNode.text);
-        if (nameNode && typeName) types.set(nameNode.text, typeName);
+        if (nameNode) types.set(nameNode.text, typeNode.text);
     }
     return types;
+}
+
+/**
+ * Type parameters and their first bound: `<R: Repo>` and `where R: Repo`
+ * (Rust), `<R extends Repo>` (Java), `[R Repo]` (Go).
+ */
+export function typeParameterBounds(defNode: Parser.SyntaxNode): Map<string, string> {
+    const bounds = new Map<string, string>();
+    const lists = defNode.namedChildren.filter(c => ['type_parameters', 'type_parameter_list', 'where_clause'].includes(c.type));
+    for (const list of lists) {
+        for (const p of list.namedChildren) {
+            const boundNode = p.namedChildren.find(c => ['trait_bounds', 'type_bound', 'type_constraint'].includes(c.type));
+            const bound = boundNode?.namedChildren[0] && namedType(boundNode.namedChildren[0].text);
+            if (!bound) continue;
+            for (const name of p.namedChildren.filter(c => c.id !== boundNode!.id && /identifier$/.test(c.type))) {
+                if (!bounds.has(name.text)) bounds.set(name.text, bound);
+            }
+        }
+    }
+    return bounds;
+}
+
+/**
+ * The element type of a collection type, for a loop over it: `list[Repo]`,
+ * `List<Client>`, `Vec<Client>`, `&[Client]`, `[]*client.Client`, and a
+ * Go map's value type `map[string]*Client`.
+ */
+export function elementType(raw: string): string | undefined {
+    const t = raw.trim().replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '');
+    const goMap = /^map\[[^\]]*\]\s*(.+)$/s.exec(t);
+    if (goMap) return namedType(goMap[1]);
+    const goSlice = /^\[\d*\]\s*(.+)$/s.exec(t);
+    if (goSlice) return namedType(goSlice[1]);
+    const rustSlice = /^\[([^;\]]+)(?:;[^\]]*)?\]$/s.exec(t);
+    if (rustSlice) return namedType(rustSlice[1]);
+    const generic = /^(?:[\w.]+\.)?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|MutableSequence|Iterable|Iterator|Collection|Vec|VecDeque|HashSet|BTreeSet|ArrayList|LinkedList|Deque|tuple|Tuple)\s*[\[<]\s*([^,\]>]+)/s.exec(t);
+    return generic ? namedType(generic[1].trim()) : undefined;
 }
 
 /**
@@ -102,8 +150,15 @@ export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> 
  * Client::new()` (Rust), `val c = Client()` (Kotlin). A name assigned two
  * different types is left out: which one a call sees is unknown.
  */
-export function localTypes(defNode: Parser.SyntaxNode): Map<string, string> {
+export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: Parser.SyntaxNode) => string | undefined): Map<string, string> {
     const { bind, result } = typeBindings();
+    const paramRaw = parameterRawTypes(defNode);
+    // A loop's iterable: a parameter, or a field of the caller's own type.
+    const elementOf = (iterable: Parser.SyntaxNode | null | undefined) => {
+        if (!iterable) return undefined;
+        const raw = /identifier$/.test(iterable.type) ? paramRaw.get(iterable.text) : fieldRawType?.(iterable);
+        return raw ? elementType(raw) : undefined;
+    };
     for (const n of defNode.descendantsOfType(LOCAL_DECLARATIONS)) {
         switch (n.type) {
             case 'assignment': // Python
@@ -131,6 +186,24 @@ export function localTypes(defNode: Parser.SyntaxNode): Map<string, string> {
                 bind(n.childForFieldName('pattern'), t ? namedType(t.text) : valueType(n.childForFieldName('value')));
                 break;
             }
+            // Loop variables over a parameter of a collection type.
+            case 'for_statement': {
+                const range = n.namedChildren.find(c => c.type === 'range_clause'); // Go
+                if (range) {
+                    // `for _, v := range xs`: the second variable is the element (or map value).
+                    const vars = range.childForFieldName('left')?.namedChildren ?? [];
+                    if (vars.length === 2) bind(vars[1], elementOf(range.childForFieldName('right')));
+                } else { // Python
+                    bind(n.childForFieldName('left'), elementOf(n.childForFieldName('right')));
+                }
+                break;
+            }
+            case 'enhanced_for_statement': // Java `for (Client c : cs)`
+                bind(n.childForFieldName('name'), namedType(n.childForFieldName('type')?.text ?? ''));
+                break;
+            case 'for_expression': // Rust `for c in cs`
+                bind(n.childForFieldName('pattern'), elementOf(n.childForFieldName('value')));
+                break;
             case 'property_declaration': { // Kotlin
                 const v = n.namedChildren.find(c => c.type === 'variable_declaration');
                 const declared = v?.namedChildren.find(c => c.type === 'user_type');
@@ -195,6 +268,24 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
 }
 
 /**
+ * Fields' declared types as written (`Nodes []Node`, `items: Vec<Item>`,
+ * `List<Client> clients`), for the element type of a loop over a field.
+ */
+export function memberRawTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string> {
+    const types = new Map<string, string>();
+    for (const t of typeNodes) {
+        for (const n of t.descendantsOfType('field_declaration')) {
+            const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
+            const typeNode = n.childForFieldName('type') ?? n.namedChildren.find(c => c.type === 'variable_declaration')?.namedChildren[0];
+            if (!typeNode) continue;
+            const declared = names.length > 0 ? names : n.descendantsOfType('variable_declarator').map(d => d.childForFieldName('name') ?? d.namedChildren[0]);
+            for (const name of declared) if (name && !types.has(name.text)) types.set(name.text, typeNode.text);
+        }
+    }
+    return types;
+}
+
+/**
  * What a value is known to be: the type it constructs, or else the result of
  * the call that produced it, written `callee()` for the update pipeline to
  * resolve through the callee's declared return type.
@@ -202,16 +293,23 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
 function valueType(expr: Parser.SyntaxNode | null | undefined): string | undefined {
     const constructed = constructedType(expr);
     if (constructed || !expr) return constructed;
+    // Rust `load()?`: the value inside the Result, resolved by the pipeline.
+    if (expr.type === 'try_expression') {
+        const inner = valueType(expr.namedChildren[0]);
+        return inner?.endsWith(')') ? `${inner}?` : undefined;
+    }
     const callee = expr.type === 'call' || expr.type === 'call_expression' ? (expr.childForFieldName('function') ?? expr.namedChildren[0])
         : expr.type === 'method_invocation' ? expr : undefined;
     if (!callee) return undefined;
     const text = expr.type === 'method_invocation'
         ? [expr.childForFieldName('object')?.text, expr.childForFieldName('name')?.text].filter(Boolean).join('.')
         : callee.text;
-    return /^[\w$.:]+$/.test(text) ? `${text.replace(/::/g, '.')}()` : undefined;
+    // A chain of argument-less calls is kept too: `find().unwrap` → `find().unwrap()`.
+    return /^[\w$.:]+(?:\(\)\??[\w$.:]*)*$/.test(text) ? `${text.replace(/::/g, '.')}()` : undefined;
 }
 
-const LOCAL_DECLARATIONS = ['assignment', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration'];
+const LOCAL_DECLARATIONS = ['assignment', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration',
+    'for_statement', 'enhanced_for_statement', 'for_expression'];
 
 /** The type an expression constructs: `Client()`, `new Client()`, `&pkg.T{}`, `T { .. }`, `T::new()`. */
 function constructedType(expr: Parser.SyntaxNode | null | undefined): string | undefined {
@@ -548,9 +646,30 @@ export class TreeSitterParser implements CodeParser {
             return types;
         };
         const localTypeCache = new Map<number, Map<string, string>>();
+        const memberRawTypeCache = new Map<string, Map<string, string>>();
+        const memberRawTypesOf = (typeName: string) => {
+            let types = memberRawTypeCache.get(typeName);
+            if (!types) {
+                const nodes = definitions.filter(d => d.name === typeName && OWNER_SYMBOL_TYPES.has(d.type)).map(d => d.node);
+                memberRawTypeCache.set(typeName, types = memberRawTypes(nodes));
+            }
+            return types;
+        };
         const localTypesOf = (defNode: Parser.SyntaxNode) => {
             let types = localTypeCache.get(defNode.id);
-            if (!types) localTypeCache.set(defNode.id, types = localTypes(defNode));
+            if (!types) {
+                // `self.items`, `this.items`, `l.Nodes` (Go receiver): a field of the caller's own type.
+                const owner = ownerOf(defNode);
+                const receiverVar = provider.receiverName?.(defNode);
+                const fieldRawType = (access: Parser.SyntaxNode) => {
+                    if (!owner || !['selector_expression', 'field_expression', 'field_access', 'attribute', 'member_access_expression', 'navigation_expression'].includes(access.type)) return undefined;
+                    const object = access.namedChildren[0];
+                    const field = access.namedChildren[access.namedChildren.length - 1];
+                    const self = object && (SELF_RECEIVERS.has(object.text) || object.text === receiverVar);
+                    return self && field && field.id !== object.id ? memberRawTypesOf(owner.name).get(field.text.replace(/^\./, '')) : undefined;
+                };
+                localTypeCache.set(defNode.id, types = localTypes(defNode, fieldRawType));
+            }
             return types;
         };
 
@@ -609,12 +728,17 @@ export class TreeSitterParser implements CodeParser {
                         const receiverVar = callerNode ? provider.receiverName?.(callerNode) : undefined;
                         const owner = callerNode ? ownerOf(callerNode) : undefined;
                         const isSelf = (q: string) => SELF_RECEIVERS.has(q) || q === receiverVar;
-                        if (isSelf(qualifier)) {
+                        // A local named like a Go receiver (`for _, r := range r.Repos`) shadows
+                        // it. `self` reassigned in Python's `__new__` is still an instance of
+                        // the class, so the self/this keywords are never shadowed.
+                        const shadowed = !!callerNode && qualifier === receiverVar && !SELF_RECEIVERS.has(qualifier)
+                            && localTypesOf(callerNode).has(qualifier);
+                        if (isSelf(qualifier) && !shadowed) {
                             localTarget = resolveOwnMember(callee.name.toLowerCase(), fromQName);
                             // Not defined on the caller's own type here: it may be
                             // inherited, or defined in another file of a Go package.
                             if (owner?.name) qualifier = owner.name;
-                        } else if (/^super(\(.*\))?$/s.test(qualifier)) {
+                        } else if (/^super(\(.*\))?$/s.test(qualifier) && !shadowed) {
                             qualifier = (owner?.node && baseTypeNames(owner.node)[0]) || qualifier;
                         } else {
                             // A parameter, a local, or (where `foo` means `this.foo`) a field.

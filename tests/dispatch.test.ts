@@ -112,6 +112,9 @@ describe('dispatch-aware callers and impact', () => {
         const ix = await index(path.join(GOLDSET, 'java'));
         // (get_callers also lists the defining file's `defines` edge.)
         const callers = (await ix.callersOf('src/gold/repo.java#repo.save')).filter(c => c.qname?.includes('#'));
-        expect(callers).toEqual([{ qname: 'src/gold/store.java#store.persist', via: undefined }]);
+        expect(callers.sort((a, b) => a.qname!.localeCompare(b.qname!))).toEqual([
+            { qname: 'src/gold/generic.java#generic.persist', via: undefined },
+            { qname: 'src/gold/store.java#store.persist', via: undefined },
+        ]);
     });
 });

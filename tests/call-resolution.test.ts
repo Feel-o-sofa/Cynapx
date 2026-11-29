@@ -263,3 +263,32 @@ describe('receivers typed by fields and call results (4.4.0)', () => {
         ]);
     });
 });
+
+describe('generic bounds, element types and receiver shadowing (4.6.0)', () => {
+    const calls = async (name: string, src: string) => {
+        const { edges } = await new TreeSitterParser().parse(write(name, src), 'c', 1);
+        return edges.filter(e => e.edge_type === 'calls').map(e => `${e.from_qname.split('#')[1]} -> ${e.to_qname.includes('#') ? e.to_qname.split('#')[1] : e.to_qname}`);
+    };
+
+    it('reads element types of collection types', async () => {
+        const { elementType } = await import('../src/indexer/tree-sitter-parser');
+        expect(elementType('list[Repo]')).toBe('Repo');
+        expect(elementType('typing.Sequence[Repo]')).toBe('Repo');
+        expect(elementType('List<Client>')).toBe('Client');
+        expect(elementType('&[Client]')).toBe('Client');
+        expect(elementType('&mut Vec<Client>')).toBe('Client');
+        expect(elementType('[]*client.Client')).toBe('Client');
+        expect(elementType('map[string]*Client')).toBe('Client');
+        expect(elementType('int')).toBeUndefined();
+    });
+
+    it('lets a loop variable shadow a Go receiver of the same name', async () => {
+        expect(await calls('g.go', 'package g\n\ntype G struct{ Items []Item }\n\nfunc (g *G) Run() {\n\tfor _, g := range g.Items {\n\t\tg.Run()\n\t}\n}\n'))
+            .toContain('g.run -> Item.Run');
+    });
+
+    it('keeps `self` reassigned in __new__ as the class instance', async () => {
+        expect(await calls('n.py', 'class H(str):\n    def __new__(cls, v):\n        self = str.__new__(cls, v)\n        self.init()\n        return self\n\n    def init(self):\n        pass\n'))
+            .toContain('h.__new__ -> h.init');
+    });
+});
