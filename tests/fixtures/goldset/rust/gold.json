@@ -64,6 +64,34 @@
     [
       "src/store.rs:11 persist",
       "src/store.rs:2 Repo::save"
+    ],
+    [
+      "src/generic.rs:4 persist_any",
+      "src/store.rs:2 Repo::save"
+    ],
+    [
+      "src/generic.rs:8 persist_where",
+      "src/store.rs:2 Repo::save"
+    ],
+    [
+      "src/generic.rs:20 via_try",
+      "src/generic.rs:12 load"
+    ],
+    [
+      "src/generic.rs:20 via_try",
+      "src/client.rs:10 Client::configure"
+    ],
+    [
+      "src/generic.rs:26 via_unwrap",
+      "src/generic.rs:16 find"
+    ],
+    [
+      "src/generic.rs:26 via_unwrap",
+      "src/client.rs:10 Client::configure"
+    ],
+    [
+      "src/generic.rs:30 configure_all",
+      "src/client.rs:10 Client::configure"
     ]
   ],
   "cases": {
@@ -75,6 +103,9 @@
     "assignment_receiver": "let c: Client = ...; and let w = Worker::new(): a let's annotation, or a `Type::new()` constructor, types the binding.",
     "field_type": "self.c.configure(): the struct field's declared type types self.c.",
     "return_type": "let c = make(); and make().configure(): the function's return type types the result.",
-    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge."
+    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
+    "generic_bound": "<R: Repo> and where R: Repo: the bound types the receiver.",
+    "unwrap": "load()? on Result<Client, E>, and find().unwrap() on Option<Box<Client>>: the wrapped type.",
+    "element_type": "for c in cs, with cs: &[Client]: the element type."
   }
 }

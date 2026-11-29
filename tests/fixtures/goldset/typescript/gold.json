@@ -32,6 +32,14 @@
     [
       "src/store.ts:9 persist",
       "src/store.ts:2 Repo.save"
+    ],
+    [
+      "src/generic.ts:3 persistAll",
+      "src/store.ts:2 Repo.save"
+    ],
+    [
+      "src/generic.ts:9 persistOne",
+      "src/store.ts:2 Repo.save"
     ]
   ],
   "cases": {
@@ -40,6 +48,7 @@
     "cross_file": "Calls to functions defined in another file of the project.",
     "recursion": "factorial calls itself.",
     "external_collision": "shutdown() calls an external API whose name collides with a project symbol (console.log / logging.log / Logger.log / time.Format / std::fmt::format). It must produce no edge.",
-    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge."
+    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
+    "generics": "Repo[] elements and <R extends Repo>: resolved by the TypeScript type checker."
   }
 }

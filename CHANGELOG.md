@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.6.0] - 2026-11-29
+
+**Generics, unwraps and loops.** The gold set gained 17 cases in all five languages, and all are found now (96/96, no false positives). One of them exposed a false positive in 4.5.0, now fixed. Against 4.5.0, Go `text/template` gained 8 correct edges and lost only that false positive; Python `email` is unchanged. **The index rebuilds automatically on first start.**
+
+### Added
+- **Calls through a type parameter** resolve through its bound: Rust `<R: Repo>` and `where R: Repo`, Java `<R extends Repo>`, Go `[R Repo]`
+- **Rust `?` and `.unwrap()`** (also `.expect()`, `.unwrap_or*()`) on a call result take the value inside `Result<T, E>` / `Option<T>`; `Box` / `Rc` / `Arc` are transparent
+- **Loop variables are typed by what they iterate** — a parameter or a field of the caller's own type of a collection type: `list[T]`, `Sequence[T]`, `List<T>`, `Vec<T>`, `&[T]`, `[]*T`, a Go map's values, and Java's declared `for (T x : xs)`
+
+### Fixed
+- **A Go loop variable that shadows the receiver** — `for _, c := range c.Args { c.Copy() }` was resolved as a recursive call on the receiver instead of `Node.Copy`
+
 ## [4.5.0] - 2026-11-29
 
 **Impact through interfaces.** Before this release, `get_callers` and `analyze_impact` on `FileRepo.save` did not report `persist(r: Repo)`, which calls `r.save()` and may run that code. Under-reporting is the costly error for impact analysis, but guessed edges to every implementation would make the graph wrong. So calls keep their static target, the interface method, and both tools add dispatch when asked. **The index rebuilds automatically on first start.**

@@ -92,6 +92,14 @@
     [
       "pkg/store.py:15 persist",
       "pkg/store.py:6 Repo.save"
+    ],
+    [
+      "pkg/generic.py:5 persist_all",
+      "pkg/store.py:6 Repo.save"
+    ],
+    [
+      "pkg/generic.py:10 configure_all",
+      "pkg/client.py:9 Client.configure"
     ]
   ],
   "cases": {
@@ -105,6 +113,7 @@
     "assignment_receiver": "c = Client(); c.configure(): the receiver's type comes from the assignment. Calling a class is a call to it (construction).",
     "return_type": "c = make_client() with `-> Client`, and the chained make_client().configure(): the declared return type types the result.",
     "attribute_type": "self.client = Client() in __init__ types self.client in other methods.",
-    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge."
+    "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
+    "element_type": "for r in rs, with rs: list[Repo]: the loop variable takes the collection's element type."
   }
 }
