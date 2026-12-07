@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.7.0] - 2026-12-07
+
+**Collections, element access and injected dependencies.** The gold set gained 12 cases, and all are found now (108/108, no false positives). Against 4.6.1, Go `text/template` gained 1 correct edge and Python `email` is unchanged; nothing was removed. **The index rebuilds automatically on first start.**
+
+### Added
+- **Local collections** — loops over locals declared with a collection type take the element type, as loops over parameters and fields already did: `items: list[Repo] = []`, `cs := []*Client{}`, `make([]Repo, n)`, `let cs: Vec<Client>`, `List<Repo> rs`, and `for c in &cs`
+- **Element access** — `xs[0].m()`, `m["k"].m()` (a map's value type) and Java-style getters (`get`, `getFirst`, `peek`, `poll`, `pop`, `first`, `last`, …) on a collection parameter, local or own field. `Map.get` and `Optional.get` are not taken for elements
+- **Python `TypeVar(bound=...)`** — a parameter typed with a module-level bounded TypeVar is typed by the bound
+- **Kotlin and C# generic bounds** — `<R : Repo>` and `where R : IRepo`, as Rust, Java and Go bounds already were
+- **Constructor injection in Python** — `self.repo = repo` in `__init__(self, repo: Repo)` types `self.repo`
+
 ## [4.6.1] - 2026-12-07
 
 ### Security

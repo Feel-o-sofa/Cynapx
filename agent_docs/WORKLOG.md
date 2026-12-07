@@ -6,6 +6,16 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-07 (later) — 4.7.0: local collections, element access, TypeVar (HANDOVER §5 item 10)
+
+- Gold set: 12 new edges (incl. Python constructor injection, added after noticing the pattern was missing);
+  before 96/108, after 108/108. Against 4.6.1: Go text/template +1 correct (`args[0].String()`), Python email
+  unchanged (unannotated), nothing removed.
+- Resolution gaps left are long-tail. Proposed next (HANDOVER §5 item 11): gold-set coverage for Kotlin, C#, PHP
+  and C/C++, which have never been measured.
+
+---
+
 ## 2026-12-07 — 4.6.1: critical cross-spawn advisory
 
 - Session start: `npm audit --omit=dev` showed a critical advisory in `cross-spawn` 7.0.6 (under the MCP SDK),

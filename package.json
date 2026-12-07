@@ -1,6 +1,6 @@
 {
   "name": "cynapx",
-  "version": "4.6.1",
+  "version": "4.7.0",
   "description": "Cynapx: High-Performance Isolated Code Knowledge Engine for AI Agents",
   "main": "dist/bootstrap.js",
   "bin": {
