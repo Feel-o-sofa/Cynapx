@@ -292,3 +292,27 @@ describe('generic bounds, element types and receiver shadowing (4.6.0)', () => {
             .toContain('h.__new__ -> h.init');
     });
 });
+
+describe('local collections, element access, TypeVar and Kotlin/C# bounds (4.7.0)', () => {
+    const calls = async (name: string, src: string) => {
+        const { edges } = await new TreeSitterParser().parse(write(name, src), 'c', 1);
+        return edges.filter(e => e.edge_type === 'calls').map(e => e.to_qname);
+    };
+
+    it('types a receiver through Kotlin and C# type parameter bounds', async () => {
+        expect(await calls('p.kt', 'fun <R : Repo> persist(r: R) {\n    r.save()\n}\n')).toContain('Repo.save');
+        expect(await calls('P.cs', 'class P {\n  void Persist<R>(R r) where R : IRepo { r.Save(); }\n}\n')).toContain('IRepo.Save');
+    });
+
+    it('leaves element access on a collection of unknown or non-collection type alone', async () => {
+        const out = await calls('u.py', 'def f(d: dict[str, Repo], x):\n    x[0].save()\n    d["k"].save()\n');
+        expect(out).toContain('x[0].save');
+        expect(out).toContain('d["k"].save');
+    });
+
+    it('does not take Map.get or Optional.get for an element', async () => {
+        const out = await calls('M.java', 'class M {\n  void f(java.util.Map<String, Client> m, java.util.Optional<Client> o) { m.get("k").run(); o.get().run(); }\n}\n');
+        expect(out).toContain('m.get("k").run');
+        expect(out).toContain('o.get().run');
+    });
+});

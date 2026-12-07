@@ -113,9 +113,12 @@ export function parameterRawTypes(defNode: Parser.SyntaxNode): Map<string, strin
 export function typeParameterBounds(defNode: Parser.SyntaxNode): Map<string, string> {
     const bounds = new Map<string, string>();
     const lists = defNode.namedChildren.filter(c => ['type_parameters', 'type_parameter_list', 'where_clause'].includes(c.type));
-    for (const list of lists) {
-        for (const p of list.namedChildren) {
-            const boundNode = p.namedChildren.find(c => ['trait_bounds', 'type_bound', 'type_constraint'].includes(c.type));
+    // C# `where R : IRepo` clauses sit directly on the declaration.
+    const entries = [...lists.flatMap(l => l.namedChildren), ...defNode.namedChildren.filter(c => c.type === 'type_parameter_constraints_clause')];
+    {
+        for (const p of entries) {
+            // Rust trait_bounds, Java type_bound, Go type_constraint, C# type_parameter_constraint, Kotlin user_type
+            const boundNode = p.namedChildren.find(c => ['trait_bounds', 'type_bound', 'type_constraint', 'type_parameter_constraint', 'user_type'].includes(c.type));
             const bound = boundNode?.namedChildren[0] && namedType(boundNode.namedChildren[0].text);
             if (!bound) continue;
             for (const name of p.namedChildren.filter(c => c.id !== boundNode!.id && /identifier$/.test(c.type))) {
@@ -153,10 +156,12 @@ export function elementType(raw: string): string | undefined {
 export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: Parser.SyntaxNode) => string | undefined): Map<string, string> {
     const { bind, result } = typeBindings();
     const paramRaw = parameterRawTypes(defNode);
-    // A loop's iterable: a parameter, or a field of the caller's own type.
-    const elementOf = (iterable: Parser.SyntaxNode | null | undefined) => {
+    const localRaw = localRawTypes(defNode);
+    // A loop's iterable: a parameter, a local collection, or a field of the caller's own type.
+    const elementOf = (iterable: Parser.SyntaxNode | null | undefined): string | undefined => {
         if (!iterable) return undefined;
-        const raw = /identifier$/.test(iterable.type) ? paramRaw.get(iterable.text) : fieldRawType?.(iterable);
+        if (iterable.type === 'reference_expression') return elementOf(iterable.childForFieldName('value') ?? iterable.namedChildren[0]); // Rust `&xs`
+        const raw = /identifier$/.test(iterable.type) ? paramRaw.get(iterable.text) ?? localRaw.get(iterable.text) : fieldRawType?.(iterable);
         return raw ? elementType(raw) : undefined;
     };
     for (const n of defNode.descendantsOfType(LOCAL_DECLARATIONS)) {
@@ -243,7 +248,12 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
             if (n.type === 'assignment') {
                 const left = n.childForFieldName('left');
                 if (left?.type === 'attribute' && SELF_RECEIVERS.has(left.childForFieldName('object')?.text ?? '')) {
-                    bind(left.childForFieldName('attribute'), valueType(n.childForFieldName('right')));
+                    // `self.repo = repo` with `repo: Repo` a parameter of the enclosing method (constructor injection).
+                    const right = n.childForFieldName('right');
+                    let method: Parser.SyntaxNode | null = n.parent;
+                    while (method && method.type !== 'function_definition') method = method.parent;
+                    const injected = right?.type === 'identifier' && method ? parameterTypes(method).get(right.text) : undefined;
+                    bind(left.childForFieldName('attribute'), injected ?? valueType(right));
                 }
             } else if (n.type === 'field_declaration') {
                 const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
@@ -265,6 +275,55 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
         }
     }
     return result();
+}
+
+/**
+ * Locals' collection types as written, for loops over them and element
+ * access: `items: list[Repo] = []` (Python), `cs := []*Client{}` and
+ * `make([]Repo, n)` (Go), `let cs: Vec<Client>` (Rust), `List<Repo> rs`
+ * (Java, C#).
+ */
+export function localRawTypes(defNode: Parser.SyntaxNode): Map<string, string> {
+    const types = new Map<string, string>();
+    const set = (name: Parser.SyntaxNode | null | undefined, raw: string | undefined) => {
+        if (name && raw && /identifier$/.test(name.type) && !types.has(name.text)) types.set(name.text, raw);
+    };
+    for (const n of defNode.descendantsOfType(['assignment', 'short_var_declaration', 'let_declaration', 'local_variable_declaration', 'variable_declaration'])) {
+        switch (n.type) {
+            case 'assignment': // Python `items: list[Repo] = []`
+                set(n.childForFieldName('left'), n.childForFieldName('type')?.text);
+                break;
+            case 'short_var_declaration': { // Go
+                const left = n.childForFieldName('left')?.namedChildren ?? [];
+                const right = n.childForFieldName('right')?.namedChildren ?? [];
+                left.forEach((l, i) => {
+                    const v = right[i];
+                    if (v?.type === 'composite_literal') set(l, v.childForFieldName('type')?.text);
+                    else if (v?.type === 'call_expression' && v.childForFieldName('function')?.text === 'make') {
+                        set(l, v.childForFieldName('arguments')?.namedChildren[0]?.text);
+                    }
+                });
+                break;
+            }
+            case 'let_declaration': // Rust
+                set(n.childForFieldName('pattern'), n.childForFieldName('type')?.text);
+                break;
+            default: { // Java, C#
+                const typeNode = n.childForFieldName('type') ?? n.namedChildren[0];
+                if (!typeNode || typeNode.text === 'var' || typeNode.type === 'implicit_type') break;
+                for (const d of n.namedChildren.filter(c => c.type === 'variable_declarator')) set(d.childForFieldName('name') ?? d.namedChildren[0], typeNode.text);
+            }
+        }
+    }
+    return types;
+}
+
+/** `xs[0]`, `m["k"]`, `cs.get(0)`, `q.peek()`: the collection expression an element is taken from. */
+export function elementAccessBase(text: string): string | undefined {
+    const index = /^(.+?)\[[^\[\]]*\]$/s.exec(text);
+    if (index) return index[1];
+    const getter = /^(.+)\.(?:get|getFirst|getLast|peek|peekFirst|peekLast|poll|pollFirst|pollLast|pop|element|first|last|elementAt)\([^()]*\)$/s.exec(text);
+    return getter ? getter[1] : undefined;
 }
 
 /**
@@ -673,6 +732,29 @@ export class TreeSitterParser implements CodeParser {
             return types;
         };
 
+        /** A collection expression's declared type: a parameter, a local, or a field of the caller's own type. */
+        const rawTypeOfText = (text: string, defNode: Parser.SyntaxNode, ownerName: string | undefined, receiverVar: string | undefined): string | undefined => {
+            if (/^[\w$]+$/.test(text)) {
+                return parameterRawTypes(defNode).get(text) ?? localRawTypes(defNode).get(text)
+                    ?? (provider.implicitMemberCalls && ownerName ? memberRawTypesOf(ownerName).get(text) : undefined);
+            }
+            const field = /^([\w$]+)\.([\w$]+)$/.exec(text);
+            if (field && ownerName && (SELF_RECEIVERS.has(field[1]) || field[1] === receiverVar)) return memberRawTypesOf(ownerName).get(field[2]);
+            return undefined;
+        };
+
+        // Python `R = TypeVar("R", bound=Repo)` at module level: R stands for its bound.
+        const typeVarBounds = new Map<string, string>();
+        for (const stmt of tree.rootNode.namedChildren) {
+            const assign = stmt.type === 'expression_statement' ? stmt.namedChildren[0] : undefined;
+            const call = assign?.type === 'assignment' ? assign.childForFieldName('right') : undefined;
+            if (!call || call.type !== 'call' || !/(^|\.)TypeVar$/.test(call.childForFieldName('function')?.text ?? '')) continue;
+            const bound = call.childForFieldName('arguments')?.namedChildren.find(a => a.type === 'keyword_argument' && a.childForFieldName('name')?.text === 'bound');
+            const boundType = bound && namedType(bound.childForFieldName('value')?.text ?? '');
+            const name = assign!.childForFieldName('left')?.text;
+            if (name && boundType) typeVarBounds.set(name, boundType);
+        }
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -741,12 +823,21 @@ export class TreeSitterParser implements CodeParser {
                         } else if (/^super(\(.*\))?$/s.test(qualifier) && !shadowed) {
                             qualifier = (owner?.node && baseTypeNames(owner.node)[0]) || qualifier;
                         } else {
+                            // `xs[0].m()`, `cs.get(0).m()`: the collection's element type.
+                            const accessed = elementAccessBase(qualifier);
+                            if (callerNode && accessed) {
+                                const raw = rawTypeOfText(accessed, callerNode, owner?.name, receiverVar);
+                                const element = raw ? elementType(raw) : undefined;
+                                if (element) qualifier = element;
+                            }
                             // A parameter, a local, or (where `foo` means `this.foo`) a field.
                             if (callerNode && /^[\w$]+$/.test(qualifier)) {
                                 qualifier = parameterTypes(callerNode).get(qualifier)
                                     ?? localTypesOf(callerNode).get(qualifier)
                                     ?? (provider.implicitMemberCalls && owner ? memberTypesOf(owner.name).get(qualifier) : undefined)
                                     ?? qualifier;
+                                // Python `R = TypeVar("R", bound=Repo)`: a parameter `r: R` is a Repo.
+                                qualifier = typeVarBounds.get(qualifier) ?? qualifier;
                             }
                             // Java `make().configure()`: a bare call in a chain is `this.make()`.
                             if (provider.implicitMemberCalls && owner && /^[\w$]+\(.*\)$/s.test(qualifier)) {
