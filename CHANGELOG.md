@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.6.1] - 2026-12-07
+
+### Security
+- **Critical advisory cleared** — `cross-spawn` <7.1.1 (command and argument injection on Windows when spawning batch files or commands that are not a plain program path), pulled in by the MCP SDK. Pinned to 7.1.2 through an override; 0 advisories in production and the full tree. No re-index needed
+
 ## [4.6.0] - 2026-11-29
 
 **Generics, unwraps and loops.** The gold set gained 17 cases in all five languages, and all are found now (96/96, no false positives). One of them exposed a false positive in 4.5.0, now fixed. Against 4.5.0, Go `text/template` gained 8 correct edges and lost only that false positive; Python `email` is unchanged. **The index rebuilds automatically on first start.**
