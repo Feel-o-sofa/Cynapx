@@ -92,6 +92,14 @@
     [
       "src/generic.rs:30 configure_all",
       "src/client.rs:10 Client::configure"
+    ],
+    [
+      "src/local.rs:3 configure_local",
+      "src/client.rs:10 Client::configure"
+    ],
+    [
+      "src/local.rs:10 configure_first",
+      "src/client.rs:10 Client::configure"
     ]
   ],
   "cases": {
@@ -106,6 +114,7 @@
     "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
     "generic_bound": "<R: Repo> and where R: Repo: the bound types the receiver.",
     "unwrap": "load()? on Result<Client, E>, and find().unwrap() on Option<Box<Client>>: the wrapped type.",
-    "element_type": "for c in cs, with cs: &[Client]: the element type."
+    "element_type": "for c in cs, with cs: &[Client]: the element type.",
+    "local_collection": "let cs: Vec<Client> then for c in &cs, and cs[0] on &[Client]: the element type."
   }
 }
