@@ -11,6 +11,38 @@ import { Logger } from '../utils/logger';
 
 
 const log = new Logger('LanguageRegistry');
+/**
+ * C++ constructs that C does not have: a class or namespace body, templates,
+ * access specifiers, `virtual`, scope resolution, C++ standard headers.
+ */
+const CPP_HEADER_MARKERS = /^\s*(?:class|namespace)\s+\w+[^;(]*\{|^\s*namespace\s*\{|\btemplate\s*<|^\s*(?:public|private|protected)\s*:|\bvirtual\s|\w::\w|#\s*include\s*<(?:iostream|string|string_view|vector|memory|map|unordered_map|set|unordered_set|algorithm|functional|utility|optional|variant|array|cstdint|cstdio|cstdlib|cstring)>/m;
+const cppHeaderCache = new Map<string, { mtimeMs: number; cpp: boolean }>();
+
+/** True when a `.h` file is written in C++. An unreadable file is taken as C. */
+export function isCppHeader(filePath: string): boolean {
+    try {
+        const stat = fs.statSync(filePath);
+        const cached = cppHeaderCache.get(filePath);
+        if (cached && cached.mtimeMs === stat.mtimeMs) return cached.cpp;
+        const fd = fs.openSync(filePath, 'r');
+        let text: string;
+        try {
+            const buffer = Buffer.alloc(Math.min(stat.size, 64 * 1024));
+            fs.readSync(fd, buffer, 0, buffer.length, 0);
+            text = buffer.toString('utf8');
+        } finally {
+            fs.closeSync(fd);
+        }
+        // `::` inside comments and strings is not evidence; strip both first.
+        const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"/g, '');
+        const cpp = CPP_HEADER_MARKERS.test(code) || /#\s*include\s*<(?:iostream|string|vector|memory|map)>/.test(text);
+        cppHeaderCache.set(filePath, { mtimeMs: stat.mtimeMs, cpp });
+        return cpp;
+    } catch {
+        return false;
+    }
+}
+
 export class LanguageRegistry {
     private static instance: LanguageRegistry;
     private providers: Map<string, LanguageProvider> = new Map();
@@ -109,8 +141,10 @@ export class LanguageRegistry {
     }
 
     public getProvider(filePath: string): LanguageProvider | undefined {
-        const ext = filePath.split('.').pop()?.toLowerCase();
+        let ext = filePath.split('.').pop()?.toLowerCase();
         if (!ext) return undefined;
+        // `.h` is shared by C and C++: a header written in C++ is parsed as C++.
+        if (ext === 'h' && isCppHeader(filePath)) ext = 'hpp';
 
         if (this.providers.has(ext)) {
             return this.providers.get(ext);

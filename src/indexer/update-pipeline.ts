@@ -26,6 +26,9 @@ import { Logger } from '../utils/logger';
 const CALLABLE_TYPES = new Set(['function', 'method', 'class']);
 const isCallable = (node: CodeNode) => CALLABLE_TYPES.has(node.symbol_type);
 
+const HEADER_FILE = /\.(?:h|hh|hpp|hxx)$/;
+const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
+
 /**
  * Picks the candidate in the caller's scope: its file, then a file it imports,
  * then its directory (a Go or Java package). Otherwise only a unique match.
@@ -34,8 +37,11 @@ function pickInScope(candidates: CodeNode[], callerFile: string, imports: Readon
     if (candidates.length === 0) return undefined;
     const fileOf = (n: CodeNode) => toCanonical(n.file_path);
     const callerDir = path.posix.dirname(callerFile);
+    // C/C++: the definitions behind an included `util.h` are in `util.c` / `util.cpp`.
+    const headerStems = new Set([...imports].filter(f => HEADER_FILE.test(f)).map(f => path.posix.basename(f).replace(HEADER_FILE, '')));
     return candidates.find(n => fileOf(n) === callerFile)
         ?? candidates.find(n => imports.has(fileOf(n)))
+        ?? (headerStems.size > 0 ? candidates.find(n => C_SOURCE_FILE.test(fileOf(n)) && headerStems.has(path.posix.basename(fileOf(n)).replace(C_SOURCE_FILE, ''))) : undefined)
         ?? candidates.find(n => path.posix.dirname(fileOf(n)) === callerDir)
         ?? (candidates.length === 1 ? candidates[0] : undefined);
 }
@@ -691,7 +697,8 @@ export class UpdatePipeline {
 
     private resolveNodeId(edge: any, side: 'from' | 'to', internalMap: Map<string, number>, imports: ReadonlySet<string> = new Set()): number | undefined {
         if (side === 'to' && edge.edge_type === 'calls') {
-            return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports);
+            return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports)
+                ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
         let qname = side === 'from' ? edge.from_qname : edge.to_qname;
         let typeHint: string | undefined;
@@ -752,6 +759,7 @@ export class UpdatePipeline {
     private rekeyLegacyAnnotations(createdQNames: Iterable<string>): void {
         const annotated = this.db.prepare('SELECT 1 FROM annotations LIMIT 1').get();
         if (!annotated) return;
+        createdQNames = [...createdQNames]; // read twice, and callers pass an iterator
         const claims = new Map<string, string[]>();
         for (const qname of createdQNames) {
             const hash = qname.indexOf('#');
@@ -766,6 +774,39 @@ export class UpdatePipeline {
             if (qnames.length !== 1 || !hasAnnotation.get(legacy)) continue;
             if (this.nodeRepo.getNodeByQualifiedName(legacy)) continue;
             rekey.run(qnames[0], legacy);
+        }
+        this.rekeyDroppedScopes(createdQNames, rekey);
+    }
+
+    /**
+     * Since 4.8.0 a C++ namespace no longer qualifies names and an out-of-line
+     * `Client::run` is `Client.run`: `util.cpp#gold.format` became
+     * `util.cpp#format`, `client.cpp#gold.client::run` became
+     * `client.cpp#client.run`. An annotation left on a qname that no longer
+     * exists moves to the one symbol in the same file it names once the
+     * file's namespaces are dropped and `::` is read as `.`.
+     */
+    private rekeyDroppedScopes(createdQNames: Iterable<string>, rekey: { run: (to: string, from: string) => unknown }): void {
+        const byFile = new Map<string, string[]>();
+        for (const qname of createdQNames) {
+            const hash = qname.indexOf('#');
+            if (hash < 0) continue;
+            const file = qname.slice(0, hash);
+            byFile.set(file, [...(byFile.get(file) ?? []), qname.slice(hash + 1)]);
+        }
+        const annotatedIn = this.db.prepare(`SELECT DISTINCT node_qname AS q FROM annotations WHERE substr(node_qname, 1, ?) = ?`);
+        for (const [file, members] of byFile) {
+            for (const { q } of annotatedIn.all(file.length + 1, `${file}#`) as { q: string }[]) {
+                if (this.nodeRepo.getNodeByQualifiedName(q)) continue;
+                const written = q.slice(file.length + 1);
+                const legacy = written.replace(/::/g, '.');
+                // Only what was dropped is a namespace of this file: an orphan
+                // `client.helper` must not move to a free function `helper`.
+                const isNamespace = (seg: string) => this.nodeRepo.getNodeByQualifiedName(`${file}#${seg}`)?.symbol_type === 'module';
+                const matches = members.filter(m => (m === legacy && written.includes('::'))
+                    || (legacy.endsWith(`.${m}`) && legacy.slice(0, -(m.length + 1)).split('.').every(isNamespace)));
+                if (matches.length === 1) rekey.run(`${file}#${matches[0]}`, q);
+            }
         }
     }
 
@@ -820,7 +861,7 @@ export class UpdatePipeline {
                 // different type that happens to share the type's name.
                 const type = this.typeInScope(last, callerFile, imports);
                 if (type) {
-                    return lookup(`${type.qualified_name}.${name}`) ?? this.resolveInherited(type, name, new Set());
+                    return lookup(`${type.qualified_name}.${name}`) ?? this.outOfLineMember(type, name) ?? this.resolveInherited(type, name, new Set());
                 }
                 candidates = this.nodeRepo.findNodesBySymbolName(`${last}.${name}`).filter(isCallable);
             } else {
@@ -866,6 +907,7 @@ export class UpdatePipeline {
         }
         if (!type || type.id === undefined) return undefined;
         return this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id
+            ?? this.outOfLineMember(type, member)
             ?? this.resolveInherited(type, member, new Set());
     }
 
@@ -893,6 +935,32 @@ export class UpdatePipeline {
         return callee.return_type ? { declared: callee.return_type, callee } : undefined;
     }
 
+    /**
+     * A bare call that is not a member of the caller's type: a top-level
+     * function or class (a constructor call) the caller sees. Members of
+     * other types are never candidates.
+     */
+    private resolveFreeCall(fromQName: string, name: string, imports: ReadonlySet<string>): number | undefined {
+        const callerFile = toCanonical(fromQName.split('#')[0]);
+        const topLevel = this.nodeRepo.findNodesBySymbolName(name)
+            .filter(n => isCallable(n) && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
+        return pickInScope(topLevel, callerFile, imports)?.id;
+    }
+
+    /**
+     * A C/C++ method defined out of line: `void Client::run() {}` in a file
+     * that includes the header declaring `class Client`. Only an including
+     * file counts; elsewhere, the same member path is a different type that
+     * happens to share the name.
+     */
+    private outOfLineMember(type: CodeNode, member: string): number | undefined {
+        const typeFile = toCanonical(type.file_path);
+        if (!HEADER_FILE.test(typeFile)) return undefined;
+        const memberPath = `${type.qualified_name.slice(type.qualified_name.indexOf('#') + 1)}.${member}`;
+        return this.nodeRepo.findNodesBySymbolName(memberPath)
+            .find(n => isCallable(n) && toCanonical(n.file_path) !== typeFile && this.importsOf(toCanonical(n.file_path)).has(typeFile))?.id;
+    }
+
     /** The class or interface named `name` that the caller sees (see pickInScope). */
     private typeInScope(name: string, scopeFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
         const types = this.nodeRepo.findNodesBySymbolName(name).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface');
@@ -915,8 +983,9 @@ export class UpdatePipeline {
         for (const baseName of this.baseNamesOf(type)) {
             const base = this.typeInScope(baseName, typeFile, scope);
             if (!base) continue;
-            const own = this.nodeRepo.getNodeByQualifiedName(toCanonical(`${base.qualified_name}.${member}`));
-            if (own?.id !== undefined) return own.id;
+            const own = this.nodeRepo.getNodeByQualifiedName(toCanonical(`${base.qualified_name}.${member}`))?.id
+                ?? this.outOfLineMember(base, member);
+            if (own !== undefined) return own;
             const deeper = this.resolveInherited(base, member, seen);
             if (deeper !== undefined) return deeper;
         }

@@ -28,7 +28,10 @@ const RECEIVER_CONTEXT_TYPES = new Set([
     'navigation_expression',    // Kotlin
     'attribute',                // Python / GDScript
     'field_expression',         // Rust / C / C++
-    'member_expression'         // JavaScript / TypeScript
+    'member_expression',        // JavaScript / TypeScript
+    'member_call_expression',   // PHP `$c->run()`
+    'nullsafe_member_call_expression', // PHP `$c?->run()`
+    'scoped_call_expression'    // PHP `Util::format()`, `parent::setup()`
 ]);
 
 /**
@@ -53,7 +56,25 @@ export function isReceiverQualifiedCall(nameNode: Parser.SyntaxNode | undefined)
 }
 
 /** Receivers that name the caller's own type. */
-const SELF_RECEIVERS = new Set(['self', 'this', 'cls', 'Self']);
+const SELF_RECEIVERS = new Set(['self', 'this', 'cls', 'Self', '$this']);
+
+/**
+ * True when a call's receiver names the caller's base type: PHP `parent::`,
+ * C# `base.`. Checked on the node, since `parent` and `base` are ordinary
+ * variable names elsewhere.
+ */
+function isSuperReceiver(nameNode: Parser.SyntaxNode | undefined): boolean {
+    // C# captures the whole `base.Setup`, whose `base` is not a named node.
+    const container = nameNode?.type === 'member_access_expression' ? nameNode : memberContainer(nameNode);
+    const receiver = container?.children[0];
+    return !!receiver && ((receiver.type === 'relative_scope' && receiver.text === 'parent') || receiver.type === 'base');
+}
+
+/** PHP `static::make()` names the caller's own type, like `self::`. */
+function isStaticSelfReceiver(nameNode: Parser.SyntaxNode | undefined): boolean {
+    const receiver = memberContainer(nameNode)?.namedChildren[0];
+    return receiver?.type === 'relative_scope' && receiver.text === 'static';
+}
 
 /**
  * Splits a captured callee into its qualifier and name. Go and Rust capture the
@@ -62,7 +83,7 @@ const SELF_RECEIVERS = new Set(['self', 'this', 'cls', 'Self']);
  * member expression. Kotlin captures the receiver itself, which is left bare.
  */
 export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefined): { qualifier?: string; name: string } {
-    const qualified = /^(.+)(?:\.|::)([^.:]+)$/s.exec(text);
+    const qualified = /^(.+)(?:\.|::|->)((?:(?!->)[^.:])+)$/s.exec(text);
     if (qualified) return { qualifier: qualified[1], name: qualified[2] };
     if (nameNode && isReceiverQualifiedCall(nameNode)) {
         const receiver = memberContainer(nameNode)!.namedChildren[0];
@@ -94,16 +115,51 @@ export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> 
 export function parameterRawTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const types = new Map<string, string>();
     const params = defNode.childForFieldName('parameters')
-        ?? defNode.namedChildren.find(c => c.type === 'function_value_parameters');
+        ?? defNode.namedChildren.find(c => c.type === 'function_value_parameters')
+        ?? cFunctionDeclarator(defNode)?.childForFieldName('parameters');
     if (!params) return types;
     for (const param of params.namedChildren) {
         const typeNode = param.childForFieldName('type') ?? param.namedChildren.find(c => c.type.includes('type'));
         if (!typeNode) continue;
         const nameNode = param.childForFieldName('name') ?? param.childForFieldName('pattern')
+            ?? declaredName(param.childForFieldName('declarator'))
             ?? param.namedChildren.find(c => c.id !== typeNode.id && c.type.includes('identifier'));
         if (nameNode) types.set(nameNode.text, typeNode.text);
     }
     return types;
+}
+
+/**
+ * The name a C/C++ declarator declares: `c`, `*r`, `&c`, `c = Client()`.
+ * A function declarator declares no variable.
+ */
+function declaredName(declarator: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | undefined {
+    for (let d = declarator; d; ) {
+        if (d.type === 'identifier' || d.type === 'field_identifier') return d;
+        if (!['pointer_declarator', 'reference_declarator', 'init_declarator'].includes(d.type)) return undefined;
+        d = d.childForFieldName('declarator') ?? d.namedChildren.find(c => c.type.endsWith('declarator') || /identifier$/.test(c.type));
+    }
+    return undefined;
+}
+
+/** A C/C++ function definition's `function_declarator`, under any `*` / `&` wrappers. */
+function cFunctionDeclarator(defNode: Parser.SyntaxNode): Parser.SyntaxNode | undefined {
+    if (defNode.type !== 'function_definition') return undefined;
+    let d = defNode.childForFieldName('declarator');
+    while (d && d.type !== 'function_declarator') {
+        d = d.childForFieldName('declarator') ?? d.namedChildren.find(c => c.type.endsWith('declarator')) ?? null;
+    }
+    return d ?? undefined;
+}
+
+/** A C/C++ declaration's declarators: `Client a, *b = &a;` → [a, b]. */
+function declarators(declaration: Parser.SyntaxNode): Parser.SyntaxNode[] {
+    return declaration.children.filter((c, i) => declaration.fieldNameForChild(i) === 'declarator');
+}
+
+/** A C++ type as written, with `auto` taken as unknown. */
+function cppDeclaredType(typeNode: Parser.SyntaxNode | null | undefined): string | undefined {
+    return typeNode && typeNode.type !== 'placeholder_type_specifier' ? typeNode.text : undefined;
 }
 
 /**
@@ -142,7 +198,7 @@ export function elementType(raw: string): string | undefined {
     if (goSlice) return namedType(goSlice[1]);
     const rustSlice = /^\[([^;\]]+)(?:;[^\]]*)?\]$/s.exec(t);
     if (rustSlice) return namedType(rustSlice[1]);
-    const generic = /^(?:[\w.]+\.)?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|MutableSequence|Iterable|Iterator|Collection|Vec|VecDeque|HashSet|BTreeSet|ArrayList|LinkedList|Deque|tuple|Tuple)\s*[\[<]\s*([^,\]>]+)/s.exec(t);
+    const generic = /^(?:[\w.]+(?:\.|::))?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|MutableSequence|Iterable|Iterator|Collection|Vec|VecDeque|HashSet|BTreeSet|ArrayList|LinkedList|Deque|tuple|Tuple|IEnumerable|IList|ICollection|IReadOnlyList|MutableList|Array|vector|deque|unordered_set|multiset|array|span|initializer_list)\s*[\[<]\s*([^,\]>]+)/s.exec(t);
     return generic ? namedType(generic[1].trim()) : undefined;
 }
 
@@ -167,6 +223,7 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
     for (const n of defNode.descendantsOfType(LOCAL_DECLARATIONS)) {
         switch (n.type) {
             case 'assignment': // Python
+            case 'assignment_expression': // PHP `$c = new Client()`, C#, C++
                 bind(n.childForFieldName('left'), valueType(n.childForFieldName('right')));
                 break;
             case 'local_variable_declaration': // Java
@@ -194,10 +251,15 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
             // Loop variables over a parameter of a collection type.
             case 'for_statement': {
                 const range = n.namedChildren.find(c => c.type === 'range_clause'); // Go
+                const kotlinVar = n.namedChildren.find(c => c.type === 'variable_declaration');
                 if (range) {
                     // `for _, v := range xs`: the second variable is the element (or map value).
                     const vars = range.childForFieldName('left')?.namedChildren ?? [];
                     if (vars.length === 2) bind(vars[1], elementOf(range.childForFieldName('right')));
+                } else if (kotlinVar) { // Kotlin `for (c in cs)` / `for (c: Client in cs)`
+                    const declared = kotlinVar.namedChildren.find(c => c.type === 'user_type');
+                    bind(kotlinVar.namedChildren.find(c => c.type === 'simple_identifier'),
+                        declared ? namedType(declared.text) : elementOf(kotlinVar.nextNamedSibling));
                 } else { // Python
                     bind(n.childForFieldName('left'), elementOf(n.childForFieldName('right')));
                 }
@@ -206,6 +268,25 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
             case 'enhanced_for_statement': // Java `for (Client c : cs)`
                 bind(n.childForFieldName('name'), namedType(n.childForFieldName('type')?.text ?? ''));
                 break;
+            case 'declaration': { // C, C++ `Client c;`, `Repo* r = make();`, `auto c = new Client();`
+                const declared = namedType(cppDeclaredType(n.childForFieldName('type')) ?? '');
+                for (const d of declarators(n)) {
+                    const value = d.type === 'init_declarator' ? d.childForFieldName('value') : undefined;
+                    bind(declaredName(d), declared ?? valueType(value));
+                }
+                break;
+            }
+            case 'for_range_loop': { // C++ `for (const auto& c : cs)`
+                const declared = namedType(cppDeclaredType(n.childForFieldName('type')) ?? '');
+                bind(declaredName(n.childForFieldName('declarator')), declared ?? elementOf(n.childForFieldName('right')));
+                break;
+            }
+            case 'foreach_statement': { // C# `foreach (var c in cs)` / `foreach (Client c in cs)`
+                const typeNode = n.childForFieldName('type');
+                const declared = typeNode && typeNode.type !== 'implicit_type' ? namedType(typeNode.text) : undefined;
+                bind(n.childForFieldName('left'), declared ?? elementOf(n.childForFieldName('right')));
+                break;
+            }
             case 'for_expression': // Rust `for c in cs`
                 bind(n.childForFieldName('pattern'), elementOf(n.childForFieldName('value')));
                 break;
@@ -228,7 +309,7 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
 function typeBindings() {
     const types = new Map<string, string | null>();
     const bind = (nameNode: Parser.SyntaxNode | null | undefined, typeName: string | undefined) => {
-        if (!nameNode || !typeName || !/identifier$/.test(nameNode.type)) return;
+        if (!nameNode || !typeName || !/identifier$|^variable_name$|^name$/.test(nameNode.type)) return;
         const prior = types.get(nameNode.text);
         types.set(nameNode.text, prior === undefined || prior === typeName ? typeName : null);
     };
@@ -244,8 +325,26 @@ function typeBindings() {
 export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string> {
     const { bind, result } = typeBindings();
     for (const t of typeNodes) {
-        for (const n of t.descendantsOfType(['assignment', 'field_declaration', 'property_declaration'])) {
-            if (n.type === 'assignment') {
+        for (const n of t.descendantsOfType(['assignment', 'assignment_expression', 'field_declaration', 'property_declaration', 'property_promotion_parameter', 'class_parameter'])) {
+            if (n.type === 'assignment_expression') { // PHP `$this->client = new Client()`
+                const left = n.childForFieldName('left');
+                if (left?.type === 'member_access_expression' && left.childForFieldName('object')?.text === '$this') {
+                    bind(left.childForFieldName('name'), valueType(n.childForFieldName('right')));
+                }
+            } else if (n.type === 'class_parameter') { // Kotlin `class Main(private val repo: Repo)`
+                if (n.namedChildren.some(c => c.type === 'binding_pattern_kind')) {
+                    const declared = n.namedChildren.find(c => c.type === 'user_type');
+                    bind(n.namedChildren.find(c => c.type === 'simple_identifier'), declared && namedType(declared.text));
+                }
+            } else if (n.type === 'property_promotion_parameter') { // PHP `__construct(private Repo $repo)`
+                bind(phpPropertyName(n.childForFieldName('name')), namedType(n.childForFieldName('type')?.text ?? ''));
+            } else if (n.type === 'property_declaration' && n.namedChildren.some(c => c.type === 'property_element')) { // PHP
+                const typeName = namedType(n.childForFieldName('type')?.text ?? '');
+                for (const e of n.namedChildren.filter(c => c.type === 'property_element')) {
+                    const value = e.childForFieldName('default_value') ?? e.namedChildren[1];
+                    bind(phpPropertyName(e.childForFieldName('name') ?? e.namedChildren[0]), typeName ?? valueType(value));
+                }
+            } else if (n.type === 'assignment') {
                 const left = n.childForFieldName('left');
                 if (left?.type === 'attribute' && SELF_RECEIVERS.has(left.childForFieldName('object')?.text ?? '')) {
                     // `self.repo = repo` with `repo: Repo` a parameter of the enclosing method (constructor injection).
@@ -256,8 +355,12 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
                     bind(left.childForFieldName('attribute'), injected ?? valueType(right));
                 }
             } else if (n.type === 'field_declaration') {
-                const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
-                if (names.length > 0) {
+                const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust, C++
+                const cppNames = declarators(n).map(declaredName).filter((d): d is Parser.SyntaxNode => !!d && d.type === 'field_identifier');
+                if (names.length === 0 && cppNames.length > 0) { // C++ `Repo* repo_;`
+                    const typeName = namedType(n.childForFieldName('type')?.text ?? '');
+                    for (const name of cppNames) bind(name, typeName);
+                } else if (names.length > 0) {
                     const typeName = namedType(n.childForFieldName('type')?.text ?? '');
                     for (const name of names) bind(name, typeName);
                 } else { // Java, C#
@@ -278,6 +381,15 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
 }
 
 /**
+ * A PHP property is declared `$client` and accessed `$this->client`: the
+ * member's name is the declared one without `$`, as a `name` node so that
+ * typeBindings accepts it.
+ */
+function phpPropertyName(variable: Parser.SyntaxNode | null | undefined): Parser.SyntaxNode | undefined {
+    return variable?.type === 'variable_name' ? variable.namedChildren.find(c => c.type === 'name') : variable ?? undefined;
+}
+
+/**
  * Locals' collection types as written, for loops over them and element
  * access: `items: list[Repo] = []` (Python), `cs := []*Client{}` and
  * `make([]Repo, n)` (Go), `let cs: Vec<Client>` (Rust), `List<Repo> rs`
@@ -288,8 +400,13 @@ export function localRawTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const set = (name: Parser.SyntaxNode | null | undefined, raw: string | undefined) => {
         if (name && raw && /identifier$/.test(name.type) && !types.has(name.text)) types.set(name.text, raw);
     };
-    for (const n of defNode.descendantsOfType(['assignment', 'short_var_declaration', 'let_declaration', 'local_variable_declaration', 'variable_declaration'])) {
+    for (const n of defNode.descendantsOfType(['assignment', 'short_var_declaration', 'let_declaration', 'local_variable_declaration', 'variable_declaration', 'declaration'])) {
         switch (n.type) {
+            case 'declaration': { // C++ `std::vector<Client> cs;`
+                const raw = cppDeclaredType(n.childForFieldName('type'));
+                for (const d of declarators(n)) set(declaredName(d), raw);
+                break;
+            }
             case 'assignment': // Python `items: list[Repo] = []`
                 set(n.childForFieldName('left'), n.childForFieldName('type')?.text);
                 break;
@@ -334,7 +451,8 @@ export function memberRawTypes(typeNodes: Parser.SyntaxNode[]): Map<string, stri
     const types = new Map<string, string>();
     for (const t of typeNodes) {
         for (const n of t.descendantsOfType('field_declaration')) {
-            const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
+            const direct = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
+            const names = direct.length > 0 ? direct : declarators(n).map(declaredName).filter((d): d is Parser.SyntaxNode => d?.type === 'field_identifier'); // C++
             const typeNode = n.childForFieldName('type') ?? n.namedChildren.find(c => c.type === 'variable_declaration')?.namedChildren[0];
             if (!typeNode) continue;
             const declared = names.length > 0 ? names : n.descendantsOfType('variable_declarator').map(d => d.childForFieldName('name') ?? d.namedChildren[0]);
@@ -367,8 +485,8 @@ function valueType(expr: Parser.SyntaxNode | null | undefined): string | undefin
     return /^[\w$.:]+(?:\(\)\??[\w$.:]*)*$/.test(text) ? `${text.replace(/::/g, '.')}()` : undefined;
 }
 
-const LOCAL_DECLARATIONS = ['assignment', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration',
-    'for_statement', 'enhanced_for_statement', 'for_expression'];
+const LOCAL_DECLARATIONS = ['assignment', 'assignment_expression', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration',
+    'for_statement', 'enhanced_for_statement', 'foreach_statement', 'for_expression', 'declaration', 'for_range_loop'];
 
 /** The type an expression constructs: `Client()`, `new Client()`, `&pkg.T{}`, `T { .. }`, `T::new()`. */
 function constructedType(expr: Parser.SyntaxNode | null | undefined): string | undefined {
@@ -378,6 +496,8 @@ function constructedType(expr: Parser.SyntaxNode | null | undefined): string | u
             const f = expr.childForFieldName('function');
             return f && (f.type === 'identifier' || f.type === 'attribute') ? namedType(f.text) : undefined;
         }
+        case 'new_expression': // C++ `new Client()`
+            return namedType(expr.childForFieldName('type')?.text ?? '');
         case 'object_creation_expression': // Java, C#
             return namedType((expr.childForFieldName('type') ?? expr.namedChildren[0])?.text ?? '');
         case 'composite_literal': // Go
@@ -406,6 +526,7 @@ export function baseTypeNames(classNode: Parser.SyntaxNode): string[] {
     for (const c of classNode.namedChildren) {
         if (c.type === 'superclass') bases.push(c.namedChildren[0]?.text ?? ''); // Java
         else if (c.type === 'base_list') bases.push(...c.namedChildren.map(b => b.text)); // C#
+        else if (c.type === 'base_clause') bases.push(...c.namedChildren.map(b => b.text)); // PHP `extends`
         else if (c.type === 'delegation_specifier') bases.push(c.descendantsOfType('user_type')[0]?.text ?? ''); // Kotlin
     }
     return bases.map(b => namedType(b)).filter((b): b is string => !!b);
@@ -416,7 +537,7 @@ function namedType(text: string): string | undefined {
     let t = text.trim().replace(/^["']|["']$/g, '');
     const optional = /^Optional\[(.+)\]$/s.exec(t);
     if (optional) t = optional[1];
-    t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
+    t = t.replace(/^\?/, '').replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
     const name = t.split(/::|\./).pop() ?? '';
     // Type names are capitalized; this also skips primitives such as `int`.
     return /^[A-Z]\w*$/.test(name) ? name : undefined;
@@ -455,8 +576,18 @@ function keywordVisibility(modifiers: readonly string[]): Visibility | undefined
 /** `new Client()` is a receiver of type `Client`; `a::b` is written `a.b`. */
 function normalizeQualifier(qualifier: string): string {
     const constructed = /^new\s+([\w.]+)\s*(?:<.*>)?\s*\(.*\)$/s.exec(qualifier.trim());
-    return (constructed ? constructed[1] : qualifier.trim()).replace(/::/g, '.');
+    return (constructed ? constructed[1] : qualifier.trim()).replace(/::|\??->/g, '.');
 }
+
+/** Languages whose all-caps calls are preprocessor macros. */
+const MACRO_CALL_LANGUAGES = new Set(['c', 'cpp']);
+
+/**
+ * Scopes that are indexed but do not qualify their members' names. A C++
+ * namespace is open: its members are defined across files, out of line, and
+ * called unqualified from inside it.
+ */
+const TRANSPARENT_SCOPES = new Set(['namespace_definition']);
 
 /** Symbol types whose members are qualified by their name (`file#Type.member`). */
 const OWNER_SYMBOL_TYPES = new Set<SymbolType>(['class', 'interface', 'module']);
@@ -574,6 +705,8 @@ export class TreeSitterParser implements CodeParser {
                         name = idNode ? idNode.text : `unknown_${node.type}_${node.startPosition.row}`;
                     }
 
+                    // C++ `Client::configure`: the owner comes from provider.ownerTypeName.
+                    if (node.type === 'function_definition' && name.includes('::')) name = name.slice(name.lastIndexOf('::') + 2);
                     const def: Definition = { node, match, prefix, type, name };
                     definitions.push(def);
                     if (!definitionById.has(node.id)) definitionById.set(node.id, def);
@@ -589,7 +722,7 @@ export class TreeSitterParser implements CodeParser {
             const owners: string[] = [];
             for (let current = def.node.parent; current; current = current.parent) {
                 const owner = definitionById.get(current.id);
-                if (owner && OWNER_SYMBOL_TYPES.has(owner.type)) owners.unshift(owner.name);
+                if (owner && OWNER_SYMBOL_TYPES.has(owner.type) && !TRANSPARENT_SCOPES.has(current.type)) owners.unshift(owner.name);
             }
             const receiverType = provider.ownerTypeName?.(def.node);
             if (receiverType) owners.push(receiverType);
@@ -688,7 +821,7 @@ export class TreeSitterParser implements CodeParser {
         const ownerOf = (defNode: Parser.SyntaxNode): { name: string; node?: Parser.SyntaxNode } | undefined => {
             for (let p = defNode.parent; p; p = p.parent) {
                 const d = definitionById.get(p.id);
-                if (d && OWNER_SYMBOL_TYPES.has(d.type)) return { name: d.name, node: p };
+                if (d && OWNER_SYMBOL_TYPES.has(d.type) && !TRANSPARENT_SCOPES.has(p.type)) return { name: d.name, node: p };
             }
             const receiverType = provider.ownerTypeName?.(defNode);
             return receiverType ? { name: receiverType } : undefined;
@@ -796,14 +929,22 @@ export class TreeSitterParser implements CodeParser {
                     // fabricate a wrong edge. Lookups are lowercased because
                     // localSymbolMap keys come from canonical (lowercase) qnames.
                     const callee = splitCallee(targetName, targetNode);
+                    // C/C++ `INIT(x)`, `REQUIRE_OPEN(db)`: a macro, which is not
+                    // indexed. Names are matched without case, so it would
+                    // otherwise resolve to a function `Init`.
+                    if (MACRO_CALL_LANGUAGES.has(provider.languageName) && callee.qualifier === undefined && /^[A-Z][A-Z0-9_]+$/.test(callee.name)) continue;
                     let localTarget: string | undefined;
                     let toQName = targetName;
+                    let freeFallback: string | undefined;
                     if (callee.qualifier === undefined) {
                         if (!isReceiverQualifiedCall(targetNode)) {
                             localTarget = resolveLocal(callee.name.toLowerCase(), fromQName);
                             // Java `shared()` in a subclass: an inherited member.
                             const owner = callerNode ? ownerOf(callerNode) : undefined;
-                            if (!localTarget && provider.implicitMemberCalls && owner?.name) toQName = `${owner.name}.${callee.name}`;
+                            if (!localTarget && provider.implicitMemberCalls && owner?.name) {
+                                toQName = `${owner.name}.${callee.name}`;
+                                freeFallback = callee.name;
+                            }
                         }
                     } else {
                         let qualifier = normalizeQualifier(callee.qualifier);
@@ -815,12 +956,13 @@ export class TreeSitterParser implements CodeParser {
                         // the class, so the self/this keywords are never shadowed.
                         const shadowed = !!callerNode && qualifier === receiverVar && !SELF_RECEIVERS.has(qualifier)
                             && localTypesOf(callerNode).has(qualifier);
+                        if (isStaticSelfReceiver(targetNode)) qualifier = 'self';
                         if (isSelf(qualifier) && !shadowed) {
                             localTarget = resolveOwnMember(callee.name.toLowerCase(), fromQName);
                             // Not defined on the caller's own type here: it may be
                             // inherited, or defined in another file of a Go package.
                             if (owner?.name) qualifier = owner.name;
-                        } else if (/^super(\(.*\))?$/s.test(qualifier) && !shadowed) {
+                        } else if ((/^super(\(.*\))?$/s.test(qualifier) || isSuperReceiver(targetNode)) && !shadowed) {
                             qualifier = (owner?.node && baseTypeNames(owner.node)[0]) || qualifier;
                         } else {
                             // `xs[0].m()`, `cs.get(0).m()`: the collection's element type.
@@ -862,7 +1004,8 @@ export class TreeSitterParser implements CodeParser {
                         to_qname: localTarget ?? toQName,
                         edge_type: 'calls',
                         dynamic: localTarget === undefined,
-                        call_site_line: node.startPosition.row + 1
+                        call_site_line: node.startPosition.row + 1,
+                        ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {})
                     });
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation

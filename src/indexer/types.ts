@@ -24,6 +24,13 @@ export interface RawCodeEdge {
     dynamic: boolean;
     call_site_line?: number;
     target_file_hint?: string;
+    /**
+     * A bare call written as a member of the caller's own type (`Owner.name`,
+     * where `foo()` can mean `this.foo()`). When the type and its bases have
+     * no such member, the call names this top-level function or class
+     * instead: Kotlin `configure()` and `Client()`, a C++ free function.
+     */
+    free_fallback?: string;
 }
 
 /**

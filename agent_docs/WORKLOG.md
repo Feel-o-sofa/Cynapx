@@ -6,6 +6,29 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-07 (latest) — 4.8.0: Kotlin, C#, PHP, C and C++ measured (HANDOVER §5 item 11)
+
+- Gold sets for five more languages. First measurement 28/63: PHP 1/13 (member and static calls were never
+  captured), C++ 1/13 (`.h` parsed as C, out-of-line `Client::run` not tied to its class, namespaces in qnames,
+  includes not resolved to files), Kotlin 8/17 (`object` not captured, constructor properties and loops untyped,
+  bare calls to top-level functions became `Main.configure`), C# 12/14 (`base.`, `foreach`), C 6/6.
+  After: 171/171 across ten languages, no false positives.
+- Two precision guards found by tests while building: out-of-line lookup by member path alone matched a
+  same-named Python class in another module (now only C/C++ files that include the type's header), and a C
+  header with `struct point {` was routed to C++.
+- Real-code check, C++ only (none of PHP/Kotlin/C# on disk): node-tree-sitter and better-sqlite3 bindings,
+  277 → 539 edges. Sampled additions were all correct; one false positive (`INIT(...)` macro resolved to
+  `Init()` through case-insensitive lookup) fixed by skipping all-caps calls in C/C++. The 32 "lost" edges are
+  the same edges under their new names.
+- C++ qnames changed (namespaces dropped, `Type::m` → `Type.m`); annotations are re-keyed during the
+  re-index (`rekeyDroppedScopes`). Found while writing its test: `rekeyLegacyAnnotations` was handed an
+  iterator, so a second pass over it saw nothing.
+- Commits for this work were refused by the session's permission classifier; the owner was asked.
+- Next (HANDOVER §5 item 12): C++ field types across header/source, dispatch to out-of-line methods,
+  a real-project check for PHP/Kotlin/C#.
+
+---
+
 ## 2026-12-07 (later) — 4.7.0: local collections, element access, TypeVar (HANDOVER §5 item 10)
 
 - Gold set: 12 new edges (incl. Python constructor injection, added after noticing the pattern was missing);

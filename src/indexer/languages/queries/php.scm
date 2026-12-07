@@ -10,3 +10,6 @@
 (use_declaration (name) @relation.inherits)
 
 (function_call_expression (name) @call.name) @call.expr
+(member_call_expression name: (name) @call.name) @call.expr
+(nullsafe_member_call_expression name: (name) @call.name) @call.expr
+(scoped_call_expression name: (name) @call.name) @call.expr

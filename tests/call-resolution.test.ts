@@ -194,6 +194,36 @@ class B:
             manager.close?.();
         }
     });
+    it('moves an annotation over the 4.8 C++ rename: namespaces dropped, `Type::member` read as `Type.member`', async () => {
+        const file = write('client.cpp', `namespace gold {
+std::string format() { return ""; }
+std::string Client::run() { return ""; }
+}
+void helper() {}
+`);
+        const manager = new DatabaseManager(':memory:');
+        const db = manager.getDb();
+        try {
+            const key = (member: string) => `${toCanonical(file)}#${member}`;
+            const add = db.prepare("INSERT INTO annotations (node_qname, kind, body) VALUES (?, 'decision', ?)");
+            add.run(key('gold.format'), 'namespaced');
+            add.run(key('gold.client::run'), 'out of line');
+            // A symbol deleted since: `client` is not a namespace, so it does not
+            // move to the free function of the same name.
+            add.run(key('client.helper'), 'deleted');
+
+            const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+            (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+            await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1);
+
+            const keyOf = (body: string) => (db.prepare('SELECT node_qname FROM annotations WHERE body = ?').get(body) as { node_qname: string }).node_qname;
+            expect(keyOf('namespaced')).toBe(key('format'));
+            expect(keyOf('out of line')).toBe(key('client.run'));
+            expect(keyOf('deleted')).toBe(key('client.helper'));
+        } finally {
+            manager.close?.();
+        }
+    });
 });
 
 describe('receivers typed by assignment, super and inherited calls (4.3.0)', () => {
@@ -314,5 +344,107 @@ describe('local collections, element access, TypeVar and Kotlin/C# bounds (4.7.0
         const out = await calls('M.java', 'class M {\n  void f(java.util.Map<String, Client> m, java.util.Optional<Client> o) { m.get("k").run(); o.get().run(); }\n}\n');
         expect(out).toContain('m.get("k").run');
         expect(out).toContain('o.get().run');
+    });
+});
+
+describe('PHP, C#, Kotlin and C++ receivers (4.8.0)', () => {
+    const parsed = async (name: string, src: string) => {
+        const { nodes, edges } = await new TreeSitterParser().parse(write(name, src), 'c', 1);
+        const member = (q: string) => q.includes('#') ? q.slice(q.indexOf('#') + 1) : q;
+        return {
+            nodes: nodes.map(n => `${member(n.qualified_name)}:${n.language}`),
+            calls: edges.filter(e => e.edge_type === 'calls').map(e => member(e.to_qname)),
+        };
+    };
+
+    it('types PHP receivers: parameters, $this, typed and promoted properties, new, parent and static', async () => {
+        const { calls } = await parsed('Main.php', `<?php
+class Main extends Base {
+    private Repo $repo;
+    public function __construct(private ?Client $client) {}
+    public function a(Client $c) { $c->configure(); $this->client->run(); $this->repo->save(); }
+    public function b() { $o = new Client(); $o->run(); $o?->stop(); }
+    public function c() { parent::setup(); self::make(); static::make(); Util::format(1); $this->a(null); }
+    public static function make() {}
+}`);
+        expect(calls).toEqual(expect.arrayContaining([
+            'Client.configure', 'Client.run', 'Repo.save', 'Client.stop', 'Base.setup', 'Util.format',
+            'main.make', 'main.a'
+        ]));
+        expect(calls.filter(c => c === 'main.make')).toHaveLength(2);
+    });
+
+    it('types C# base calls and foreach variables', async () => {
+        const { calls } = await parsed('A.cs', 'class A : Base { void F(List<Client> cs) { foreach (var c in cs) { c.Run(); } foreach (Repo r in Rs()) { r.Save(); } base.Setup(); } }');
+        expect(calls).toEqual(expect.arrayContaining(['Client.Run', 'Repo.Save', 'Base.Setup']));
+    });
+
+    it('qualifies Kotlin object members and types constructor properties and loop variables', async () => {
+        const { nodes, calls } = await parsed('Main.kt', `object Util {
+    fun format(n: Int): String = "#"
+}
+class Main(private val repo: Repo, plain: Client) : Base(), Runner {
+    fun f(cs: List<Client>) {
+        for (c in cs) { c.configure() }
+        repo.save()
+        plain.run()
+    }
+}
+`);
+        expect(nodes).toEqual(expect.arrayContaining(['util:kotlin', 'util.format:kotlin', 'main:kotlin']));
+        // One node per class, however many supertypes it lists.
+        expect(nodes.filter(n => n === 'main:kotlin')).toHaveLength(1);
+        expect(calls).toEqual(expect.arrayContaining(['Client.configure', 'Repo.save']));
+        // A constructor parameter without val/var is not a property.
+        expect(calls).not.toContain('Client.run');
+    });
+
+    it('resolves a bare Kotlin call to a top-level function or class when the type has no such member', async () => {
+        const util = write('util.kt', 'fun configure(): String = "free"\nclass Client {\n    fun configure(): String = "member"\n}\nclass Other {\n    fun helper() {}\n}\n');
+        const main = write('main.kt', 'class Main {\n    fun f() {\n        configure()\n        val c = Client()\n        helper()\n    }\n}\n');
+        const out = await indexCalls([util, main]);
+        expect(out).toContain('main.kt#main.f -> util.kt#configure');
+        expect(out).toContain('main.kt#main.f -> util.kt#client');
+        // `helper()` is `this.helper()`: never another type's member.
+        expect(out.filter(e => e.endsWith('#other.helper'))).toEqual([]);
+    });
+
+    it('routes a C++ header to C++ and qualifies out-of-line methods by their class', async () => {
+        const { nodes } = await parsed('client.h', 'namespace gold {\nclass Client {\npublic:\n    virtual void save() = 0;\n    void run();\n};\n}\n');
+        expect(nodes).toEqual(expect.arrayContaining(['client:cpp', 'client.save:cpp']));
+        // A declaration with a body elsewhere is not a symbol; only a pure virtual one is.
+        expect(nodes).not.toContain('client.run:cpp');
+        const c = await parsed('util.h', '#pragma once\nint add(int a, int b);\nstruct point { int x; };\n');
+        // A header with nothing C++ in it stays C.
+        expect(c.nodes.some(n => n.endsWith('util.h:c'))).toBe(true);
+        const impl = await parsed('client.cpp', '#include "client.h"\nnamespace gold {\nClient* Client::make() { return nullptr; }\nvoid Client::run() { this->make(); }\n}\n');
+        expect(impl.nodes).toEqual(expect.arrayContaining(['client.make:cpp', 'client.run:cpp']));
+    });
+
+    it('types C++ parameters, locals, pointers and range loops, and skips macros', async () => {
+        const { calls } = await parsed('main.cpp', `void f(Client& c, Repo* r, const std::vector<Client>& cs) {
+    c.configure();
+    r->save();
+    Client other;
+    other.run();
+    auto p = new Repo();
+    p->load();
+    for (const auto& x : cs) { x.stop(); }
+    INIT(c, 1);
+}`);
+        expect(calls).toEqual(expect.arrayContaining(['Client.configure', 'Repo.save', 'Client.run', 'Repo.load', 'Client.stop']));
+        expect(calls).not.toContain('INIT');
+    });
+
+    it('resolves C++ calls to out-of-line definitions through the including file', async () => {
+        const header = write('src/client.h', 'class Base {\npublic:\n    virtual void setup();\n};\nclass Client : public Base {\npublic:\n    void configure();\n    void setup();\n};\n');
+        const impl = write('src/client.cpp', '#include "client.h"\nvoid Base::setup() {}\nvoid Client::configure() {}\nvoid Client::setup() { Base::setup(); }\n');
+        // A same-named class elsewhere, in a file that does not include the header.
+        const other = write('other/client.cpp', 'class Client {\n    void configure() {}\n};\n');
+        const main = write('app/main.cpp', '#include "../src/client.h"\nvoid use(Client& c) { c.configure(); }\n');
+        const out = await indexCalls([header, impl, other, main]);
+        expect(out).toContain('app/main.cpp#use -> src/client.cpp#client.configure');
+        expect(out).toContain('src/client.cpp#client.setup -> src/client.cpp#base.setup');
+        expect(out.filter(e => e.includes('other/'))).toEqual([]);
     });
 });
