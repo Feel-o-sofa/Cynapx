@@ -353,6 +353,19 @@ describe('executeTool: get_setup_context', () => {
         const parsed = JSON.parse(result.content[0].text);
         expect(parsed).toHaveProperty('embeddings');
     });
+
+    it('answers before any project is registered, when there is no context to read', async () => {
+        // The real server's getContext throws in that state (see McpServer.getContext).
+        const deps = makeDeps({
+            getContext: vi.fn().mockImplementation(() => { throw new Error('No active project in workspace.'); }),
+            getIsInitialized: vi.fn().mockReturnValue(false),
+        } as any);
+        const result = await executeTool('get_setup_context', {}, deps);
+        expect(result.isError).toBeUndefined();
+        const parsed = JSON.parse(result.content[0].text);
+        expect(parsed.status).toBe('INITIALIZATION_REQUIRED');
+        expect(parsed.embeddings).toBe('disabled');
+    });
 });
 
 // ---------------------------------------------------------------------------

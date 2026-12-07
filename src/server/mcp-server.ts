@@ -151,7 +151,11 @@ export class McpServer {
         if (!this.isInitialized) {
             const currentPath = process.cwd();
             const registry = readRegistry();
-            const isRegistered = registry.some(p => isPathInside(currentPath, p.path));
+            // A project mounted at startup (`--path`, or an anchor above the
+            // working directory) is still indexing: wait for it rather than
+            // report it uninitialized because the working directory is elsewhere.
+            const isMounted = this.workspaceManager.getAllContexts().length > 0;
+            const isRegistered = isMounted || registry.some(p => isPathInside(currentPath, p.path));
             if (!isRegistered) {
                 throw new McpError(ErrorCode.InvalidRequest, "Project not initialized. Please use 'initialize_project' first.");
             }

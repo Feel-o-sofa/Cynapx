@@ -7,6 +7,7 @@ import Parser from 'tree-sitter';
 import * as fs from 'fs';
 import * as path from 'path';
 import { RawCodeEdge } from '../types';
+import { Visibility } from '../../types';
 import { toCanonical } from '../../utils/paths';
 
 /** How many directories above the including file a quoted include is looked for in. */
@@ -64,4 +65,30 @@ export function pushIncludeEdge(node: Parser.SyntaxNode, fromQName: string, edge
 export function blankExportMacros(source: string): string {
     return source.replace(/\b(class|struct|union)(\s+)([A-Z][A-Z0-9_]*[A-Z0-9])(\s+)(?=[A-Za-z_]\w*\s*(?:final\s*)?[:{])/g,
         (_m, keyword: string, gap: string, macro: string, after: string) => `${keyword}${gap}${' '.repeat(macro.length)}${after}`);
+}
+
+/**
+ * C/C++ visibility a definition declares by its place: a `static` function
+ * outside a class, or anything in an anonymous namespace, is private to its
+ * file; a member defined in a class body has the access of the last
+ * `public:` / `protected:` / `private:` before it (a class starts private,
+ * a struct public). An out-of-line definition shows none of this: undefined.
+ */
+export function cVisibilityOf(defNode: Parser.SyntaxNode): Visibility | undefined {
+    for (let p = defNode.parent; p; p = p.parent) {
+        if (p.type === 'namespace_definition' && !p.childForFieldName('name')) return 'private';
+        if (p.type === 'field_declaration_list') break;
+    }
+    const body = defNode.parent;
+    if (body?.type === 'field_declaration_list') {
+        let access: string | undefined;
+        for (const sibling of body.namedChildren) {
+            if (sibling.startIndex >= defNode.startIndex) break;
+            if (sibling.type === 'access_specifier') access = sibling.text.replace(/:$/, '').trim();
+        }
+        access ??= body.parent?.type === 'class_specifier' ? 'private' : 'public';
+        return access === 'private' || access === 'protected' ? access : 'public';
+    }
+    const isStatic = defNode.namedChildren.some(c => c.type === 'storage_class_specifier' && c.text === 'static');
+    return isStatic ? 'private' : undefined;
 }

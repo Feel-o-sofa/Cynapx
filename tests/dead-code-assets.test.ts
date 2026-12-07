@@ -91,3 +91,28 @@ describe('find_dead_code on a code + data-asset project (#21)', () => {
         expect(specCount).toBe(1);
     });
 });
+
+describe('find_dead_code on C++ (4.9.0)', () => {
+    it('reports an unused static function as HIGH, but not constructors, destructors or operators', async () => {
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cynapx-deadcpp-'));
+        const manager = new DatabaseManager(':memory:');
+        try {
+            fs.writeFileSync(path.join(dir, 'box.h'), 'class Box {\n public:\n  Box();\n  ~Box();\n private:\n  Box& operator=(const Box&) = delete;\n  void unusedMember() {}\n};\n');
+            fs.writeFileSync(path.join(dir, 'box.cc'), '#include "box.h"\nstatic void unusedHelper() {}\nBox::Box() {}\nBox::~Box() {}\n');
+            const db = manager.getDb();
+            const nodeRepo = new NodeRepository(db);
+            const edgeRepo = new EdgeRepository(db);
+            const pipeline = new UpdatePipeline(db, nodeRepo, edgeRepo, createDefaultParser());
+            (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+            await pipeline.processBatch(['box.h', 'box.cc'].map(f => ({ event: 'ADD' as const, file_path: path.join(dir, f), commit: 'c' })), 1);
+            const report = await new OptimizationEngine(new GraphEngine(nodeRepo, edgeRepo)).findDeadCode();
+            const member = (n: { qualified_name: string }) => n.qualified_name.slice(n.qualified_name.indexOf('#') + 1);
+            expect(report.high.map(member).sort()).toEqual(['box.unusedmember', 'unusedhelper']);
+            const all = [...report.high, ...report.medium, ...report.low].map(member);
+            for (const implicit of ['box.box', 'box.~box', 'box.operator=']) expect(all).not.toContain(implicit);
+        } finally {
+            manager.close?.();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});

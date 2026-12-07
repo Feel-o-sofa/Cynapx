@@ -4,7 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import { LanguageDescriptor } from './descriptor';
-import { blankExportMacros, pushIncludeEdge } from './c-include';
+import { blankExportMacros, cVisibilityOf, pushIncludeEdge } from './c-include';
 
 export const cDescriptor: LanguageDescriptor = {
     name: 'c',
@@ -18,6 +18,7 @@ export const cDescriptor: LanguageDescriptor = {
     defaultSymbolType: 'field',
     decisionPoints: ['if_statement', 'for_statement', 'while_statement', 'case_statement'],
     preprocessSource: blankExportMacros,
+    visibilityOf: cVisibilityOf,
     resolveImport(node, fromQName, edges, _captureName, absFilePath) {
         pushIncludeEdge(node, fromQName, edges, absFilePath);
     }

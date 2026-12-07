@@ -166,7 +166,10 @@ export class GraphEngine {
         if (this.qnameCache.has(qualifiedName)) {
             return this.qnameCache.get(qualifiedName)!;
         }
-        const node = this.nodeRepo.getNodeByQualifiedName(qualifiedName);
+        // Qnames are stored canonical (lowercase, `/`); an agent may write the
+        // path as it appears on disk (`/src/App.php#App.handle`).
+        const node = this.nodeRepo.getNodeByQualifiedName(qualifiedName)
+            ?? (toCanonical(qualifiedName) !== qualifiedName ? this.nodeRepo.getNodeByQualifiedName(toCanonical(qualifiedName)) : null);
         if (node && node.id) {
             this.qnameCache.set(qualifiedName, node);
             this.nodeCache.set(node.id, node);

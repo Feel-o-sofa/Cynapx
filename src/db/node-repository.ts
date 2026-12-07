@@ -23,10 +23,18 @@ export function extractSymbolName(qualifiedName: string): string {
 /** Symbol types whose call fan-in can show them unused. */
 const DEAD_CODE_SYMBOL_TYPES = ['function', 'method'];
 
-/** Names a runtime calls implicitly: constructors, Python dunders, Go `init`, entry `main`. */
+/**
+ * Names a runtime calls implicitly: constructors (`constructor`, or named
+ * after their class as in C++ `Writer::Writer` and Java), destructors
+ * (`~Writer`), operators (`operator=`, run by `a = b`), Python dunders, Go
+ * `init`, entry `main`.
+ */
 function isImplicitlyCalled(node: CodeNode): boolean {
-    const name = (extractSymbolName(node.qualified_name).split('.').pop() ?? '').toLowerCase();
-    return name === 'constructor' || name === 'main' || name === 'init' || /^__\w+__$/.test(name);
+    const path = extractSymbolName(node.qualified_name).toLowerCase().split('.');
+    const name = path.pop() ?? '';
+    const owner = path.pop();
+    return name === 'constructor' || name === 'main' || name === 'init' || /^__\w+__$/.test(name)
+        || name.startsWith('~') || /^operator\W/.test(name) || name === 'operator' || (owner !== undefined && name === owner);
 }
 
 /**

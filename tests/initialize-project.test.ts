@@ -112,6 +112,23 @@ describe('initialize_project: mode validation', () => {
 // mode=current — boundary matrix
 // ---------------------------------------------------------------------------
 
+describe('initialize_project: zero pollution', () => {
+    it('writes nothing into the project when zero_pollution is omitted (its default is true)', async () => {
+        const target = path.join(fakeHome, 'proj-clean');
+        fs.mkdirSync(target, { recursive: true });
+        const result = await executeTool('initialize_project', { path: target, mode: 'current' }, makeDeps());
+        expect(result.isError).toBeUndefined();
+        expect(fs.readdirSync(target)).toEqual([]);
+    });
+
+    it('writes the anchor only when zero_pollution is false', async () => {
+        const target = path.join(fakeHome, 'proj-anchored');
+        fs.mkdirSync(target, { recursive: true });
+        await executeTool('initialize_project', { path: target, mode: 'current', zero_pollution: false }, makeDeps());
+        expect(fs.readdirSync(target)).toEqual(['.cynapx-config']);
+    });
+});
+
 describe('initialize_project: mode=current', () => {
     it('allows a path under the home directory and runs full init', async () => {
         const target = path.join(fakeHome, 'proj-a');

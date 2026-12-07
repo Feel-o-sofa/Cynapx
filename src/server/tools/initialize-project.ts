@@ -58,7 +58,7 @@ export const initializeProjectHandler: ToolHandler = {
             }
             const target = resolvedPath;
             if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (!args.zero_pollution) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
             addToRegistry(target);
             await progress.report(1, 4, 'Registered project; indexing source');
             if (deps.onInitialize) await deps.onInitialize(target);
@@ -89,7 +89,7 @@ export const initializeProjectHandler: ToolHandler = {
             }
             // Not yet initialized — fall through to normal initialization
             if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (!args.zero_pollution) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
             addToRegistry(target);
             await progress.report(1, 4, 'Registered project; indexing source');
             if (deps.onInitialize) await deps.onInitialize(target);
@@ -104,7 +104,7 @@ export const initializeProjectHandler: ToolHandler = {
             // Still apply the symlink fix (realpathSync already applied above).
             const target = resolvedPath;
             if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (!args.zero_pollution) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
             addToRegistry(target);
             await progress.report(1, 4, 'Registered project; indexing source');
             if (deps.onInitialize) await deps.onInitialize(target);

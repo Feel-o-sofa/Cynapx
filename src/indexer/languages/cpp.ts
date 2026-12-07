@@ -7,7 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
-import { blankExportMacros, pushIncludeEdge } from './c-include';
+import { blankExportMacros, cVisibilityOf, pushIncludeEdge } from './c-include';
 
 const GTEST_MACROS = new Set(['TEST', 'TEST_F', 'TEST_P', 'TYPED_TEST']);
 
@@ -92,6 +92,7 @@ export const cppDescriptor: LanguageDescriptor = {
     implicitMemberCalls: true,
     ownerTypeName: outOfLineOwner,
     preprocessSource: blankExportMacros,
+    visibilityOf: cVisibilityOf,
     decisionPoints: ['if_statement', 'for_statement', 'while_statement', 'catch_clause'],
     resolveImport(node, fromQName, edges, captureName, absFilePath) {
         if (captureName === 'relation.inherits') {

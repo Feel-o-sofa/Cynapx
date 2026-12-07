@@ -28,7 +28,7 @@ export const findDeadCodeHandler: ToolHandler = {
         text += `\nAnalyzed ${report.summary.totalSymbols} functions and methods | Share without callers: ${report.summary.optimizationPotential}\n`;
         text += `Not analyzed: ${report.summary.notAnalyzed} other symbols (data assets such as JSON/YAML keys and Markdown sections, fields, imports, types) — call fan-in cannot show them unused.\n`;
         text += `Set aside: ${report.summary.referencedByName} more have no callers but their name occurs elsewhere in the project (callbacks, decorators, aliases, config entries, dynamic dispatch).\n`;
-        text += `Excluded as called implicitly: constructors, __dunder__ methods, init/main, decorated or annotated definitions, overrides, local functions, test files. Names built at runtime (e.g. getattr(obj, 'handle_' + kind)) cannot be seen, so verify before deleting.\n`;
+        text += `Excluded as called implicitly: constructors, destructors, operators, __dunder__ methods, init/main, decorated or annotated definitions, overrides, local functions, test files. Names built at runtime (e.g. getattr(obj, 'handle_' + kind)) cannot be seen, so verify before deleting.\n`;
 
         if (report.high.length > 0) text += `\nHIGH confidence (review first):\n${list(report.high)}`;
         if (report.medium.length > 0) text += `\nMEDIUM confidence:\n${list(report.medium)}`;

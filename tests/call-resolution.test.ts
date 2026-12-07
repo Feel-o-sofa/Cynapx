@@ -507,3 +507,34 @@ describe('precision fixes from real projects (4.9.0)', () => {
         expect(fileLevel).toEqual([]);
     });
 });
+
+describe('C/C++ visibility (4.9.0)', () => {
+    it('reads static functions, anonymous namespaces and access sections as visibility', async () => {
+        const { nodes } = await new TreeSitterParser().parse(write('v.cpp', `static void helper() {}
+namespace {
+void hidden() {}
+}
+namespace api {
+void open() {}
+}
+class Box {
+  void implicitPrivate() {}
+ public:
+  void put() {}
+  static void make() {}
+ protected:
+  void guard() {}
+};
+struct Pod {
+  void open() {}
+};
+void Box::outOfLine() {}
+`), 'c', 1);
+        const vis = Object.fromEntries(nodes.map(n => [n.qualified_name.slice(n.qualified_name.indexOf('#') + 1), n.visibility]));
+        expect(vis).toMatchObject({
+            helper: 'private', hidden: 'private', open: 'public',
+            'box.implicitprivate': 'private', 'box.put': 'public', 'box.make': 'public', 'box.guard': 'protected',
+            'pod.open': 'public', 'box.outofline': 'public'
+        });
+    });
+});

@@ -48,4 +48,19 @@ describe('McpServer.waitUntilReady (H-1)', () => {
         await expect((server as any).waitUntilReady()).rejects.toThrow(McpError);
         expect(server.isReady).toBe(false);
     });
+
+    it('waits for a project mounted at startup even when the working directory is elsewhere', async () => {
+        const { readRegistry } = await import('../src/utils/paths');
+        (readRegistry as any).mockReturnValueOnce([{ path: '/some/other/project', name: 'other' }]);
+        // `cynapx --path /some/other/project`: mounted, still indexing.
+        const workspace = { getAllContexts: () => [{ projectPath: '/some/other/project' }], getActiveContext: () => undefined } as any;
+        const server = new McpServer(workspace);
+        let resolved = false;
+        const waitPromise = (server as any).waitUntilReady().then(() => { resolved = true; });
+        await new Promise(r => setImmediate(r));
+        expect(resolved).toBe(false);
+        server.markReady(true);
+        await waitPromise;
+        expect(resolved).toBe(true);
+    });
 });

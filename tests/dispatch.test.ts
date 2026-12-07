@@ -76,6 +76,13 @@ describe('dispatch-aware callers and impact', () => {
         });
     }
 
+    it('finds a symbol by the path as written on disk, not only its canonical qname', async () => {
+        const root = path.join(GOLDSET, 'cpp');
+        const ix = await index(root);
+        // GOLDSET lies under /home/user/Cynapx: the canonical form is lowercase.
+        expect(ix.engine.getNodeByQualifiedName(`${root}/src/repo.cpp#filerepo.save`)?.qualified_name).toBe(ix.q('src/repo.cpp#filerepo.save'));
+    });
+
     it('cpp: an out-of-line override reaches the base method defined out of line too', async () => {
         const ix = await index(path.join(GOLDSET, 'cpp'));
         expect(ix.engine.overriddenMethods(ix.node('src/repo.cpp#filerepo.setup')).map(m => ix.rel(m.qualified_name))).toEqual(['src/repo.cpp#base.setup']);
