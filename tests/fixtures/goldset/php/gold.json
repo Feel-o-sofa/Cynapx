@@ -1,0 +1,67 @@
+{
+  "language": "php",
+  "edges": [
+    [
+      "src/Client.php:12 Client.configure",
+      "src/Util.php:7 Util.format"
+    ],
+    [
+      "src/Client.php:17 Client.run",
+      "src/Client.php:12 Client.configure"
+    ],
+    [
+      "src/Util.php:16 Util.factorial",
+      "src/Util.php:16 Util.factorial"
+    ],
+    [
+      "src/Repo.php:12 Base.setup",
+      "src/Util.php:12 Util.log"
+    ],
+    [
+      "src/Repo.php:24 FileRepo.setup",
+      "src/Repo.php:12 Base.setup"
+    ],
+    [
+      "src/Main.php:16 Main.useClient",
+      "src/Client.php:12 Client.configure"
+    ],
+    [
+      "src/Main.php:16 Main.useClient",
+      "src/Client.php:5 configure"
+    ],
+    [
+      "src/Main.php:16 Main.useClient",
+      "src/Util.php:12 Util.log"
+    ],
+    [
+      "src/Main.php:16 Main.useClient",
+      "src/Util.php:7 Util.format"
+    ],
+    [
+      "src/Main.php:16 Main.useClient",
+      "src/Util.php:16 Util.factorial"
+    ],
+    [
+      "src/Main.php:23 Main.viaLocal",
+      "src/Client.php:17 Client.run"
+    ],
+    [
+      "src/Main.php:29 Main.viaField",
+      "src/Client.php:17 Client.run"
+    ],
+    [
+      "src/Main.php:29 Main.viaField",
+      "src/Repo.php:7 Repo.save"
+    ]
+  ],
+  "cases": {
+    "receiver_vs_free": "c.configure() on a Client targets the method; the bare configure() targets the same-named free function.",
+    "self_call": "this/self call inside the class resolves to the sibling method.",
+    "cross_file": "Calls to functions and static members defined in another file.",
+    "recursion": "factorial calls itself.",
+    "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
+    "member_and_static_calls": "$c->configure(), $this->configure(), Util::format(), self::factorial(), parent::setup().",
+    "typed_properties": "private Repo $repo; private Client $client; used as $this->repo->save().",
+    "typed_local": "$other = new Client(); $other->run()."
+  }
+}

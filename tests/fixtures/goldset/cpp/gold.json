@@ -1,0 +1,69 @@
+{
+  "language": "cpp",
+  "edges": [
+    [
+      "src/client.cpp:10 Client::configure",
+      "src/util.cpp:5 format"
+    ],
+    [
+      "src/client.cpp:14 Client::run",
+      "src/client.cpp:10 Client::configure"
+    ],
+    [
+      "src/util.cpp:12 factorial",
+      "src/util.cpp:12 factorial"
+    ],
+    [
+      "src/repo.cpp:6 Base::setup",
+      "src/util.cpp:9 log"
+    ],
+    [
+      "src/repo.cpp:13 FileRepo::setup",
+      "src/repo.cpp:6 Base::setup"
+    ],
+    [
+      "src/main.cpp:9 useClient",
+      "src/client.cpp:10 Client::configure"
+    ],
+    [
+      "src/main.cpp:9 useClient",
+      "src/client.cpp:6 configure"
+    ],
+    [
+      "src/main.cpp:9 useClient",
+      "src/util.cpp:9 log"
+    ],
+    [
+      "src/main.cpp:9 useClient",
+      "src/util.cpp:5 format"
+    ],
+    [
+      "src/main.cpp:9 useClient",
+      "src/util.cpp:12 factorial"
+    ],
+    [
+      "src/main.cpp:15 viaLocal",
+      "src/client.cpp:14 Client::run"
+    ],
+    [
+      "src/main.cpp:20 viaPointer",
+      "src/repo.h:8 Repo::save"
+    ],
+    [
+      "src/main.cpp:24 viaList",
+      "src/client.cpp:10 Client::configure"
+    ]
+  ],
+  "cases": {
+    "receiver_vs_free": "c.configure() on a Client targets the method; the bare configure() targets the same-named free function.",
+    "self_call": "this/self call inside the class resolves to the sibling method.",
+    "cross_file": "Calls to functions and static members defined in another file.",
+    "recursion": "factorial calls itself.",
+    "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
+    "definitions": "A call targets the definition (the .cpp body), not the declaration in the header. Only a pure virtual method with no definition is targeted at its declaration.",
+    "headers": "Headers are .h, as is common for C++, not only .hpp.",
+    "out_of_line": "Client::configure is defined outside its class, in client.cpp.",
+    "qualified_base_call": "Base::setup() from FileRepo::setup.",
+    "typed_local_pointer_loop": "Client other; Repo* r; for (const auto& c : cs) over std::vector<Client>."
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "language": "c",
+  "edges": [
+    [
+      "src/util.c:7 format",
+      "src/util.c:3 twice"
+    ],
+    [
+      "src/util.c:14 factorial",
+      "src/util.c:14 factorial"
+    ],
+    [
+      "src/main.c:8 run",
+      "src/util.c:11 log_msg"
+    ],
+    [
+      "src/main.c:8 run",
+      "src/util.c:7 format"
+    ],
+    [
+      "src/main.c:8 run",
+      "src/util.c:14 factorial"
+    ],
+    [
+      "src/main.c:8 run",
+      "src/main.c:4 twice"
+    ]
+  ],
+  "cases": {
+    "cross_file": "Calls to functions and static members defined in another file.",
+    "recursion": "factorial calls itself.",
+    "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
+    "static_functions": "Each file has its own static twice(): a call targets the one in the caller's file.",
+    "prototypes": "util.h only declares; calls target the definitions in util.c."
+  }
+}

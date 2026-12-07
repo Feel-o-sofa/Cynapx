@@ -1,0 +1,85 @@
+{
+  "language": "kotlin",
+  "edges": [
+    [
+      "src/gold/Client.kt:8 Client.configure",
+      "src/gold/Util.kt:4 Util.format"
+    ],
+    [
+      "src/gold/Client.kt:12 Client.run",
+      "src/gold/Client.kt:8 Client.configure"
+    ],
+    [
+      "src/gold/Util.kt:11 Util.factorial",
+      "src/gold/Util.kt:11 Util.factorial"
+    ],
+    [
+      "src/gold/Repo.kt:8 Base.setup",
+      "src/gold/Util.kt:8 Util.log"
+    ],
+    [
+      "src/gold/Repo.kt:17 FileRepo.setup",
+      "src/gold/Repo.kt:8 Base.setup"
+    ],
+    [
+      "src/gold/Main.kt:3 Main",
+      "src/gold/Client.kt:7 Client"
+    ],
+    [
+      "src/gold/Main.kt:6 Main.useClient",
+      "src/gold/Client.kt:8 Client.configure"
+    ],
+    [
+      "src/gold/Main.kt:6 Main.useClient",
+      "src/gold/Client.kt:3 configure"
+    ],
+    [
+      "src/gold/Main.kt:6 Main.useClient",
+      "src/gold/Util.kt:8 Util.log"
+    ],
+    [
+      "src/gold/Main.kt:6 Main.useClient",
+      "src/gold/Util.kt:4 Util.format"
+    ],
+    [
+      "src/gold/Main.kt:6 Main.useClient",
+      "src/gold/Util.kt:11 Util.factorial"
+    ],
+    [
+      "src/gold/Main.kt:12 Main.viaLocal",
+      "src/gold/Client.kt:7 Client"
+    ],
+    [
+      "src/gold/Main.kt:12 Main.viaLocal",
+      "src/gold/Client.kt:12 Client.run"
+    ],
+    [
+      "src/gold/Main.kt:17 Main.viaField",
+      "src/gold/Client.kt:12 Client.run"
+    ],
+    [
+      "src/gold/Main.kt:17 Main.viaField",
+      "src/gold/Repo.kt:4 Repo.save"
+    ],
+    [
+      "src/gold/Main.kt:22 Main.viaList",
+      "src/gold/Client.kt:8 Client.configure"
+    ],
+    [
+      "src/gold/Main.kt:22 Main.viaList",
+      "src/gold/Client.kt:12 Client.run"
+    ]
+  ],
+  "cases": {
+    "receiver_vs_free": "c.configure() on a Client targets the method; the bare configure() targets the same-named free function.",
+    "self_call": "this/self call inside the class resolves to the sibling method.",
+    "cross_file": "Calls to functions and static members defined in another file.",
+    "recursion": "factorial calls itself.",
+    "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
+    "object": "Util is an `object`: Util.format() is a call on its member.",
+    "constructor_property": "class Main(private val repo: Repo): the constructor property types repo.",
+    "construction": "Client() is a call that constructs a Client (the property initializer's caller is the class).",
+    "super_and_interface": "super.setup() targets Base.setup; repo.save() on a Repo targets the interface method.",
+    "typed_local_and_list": "val other = Client(); for (c in cs) and cs[0] over List<Client>."
+  }
+}
