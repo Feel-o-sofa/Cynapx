@@ -194,13 +194,18 @@ CI 신규 워크플로가 수동 트리거로 1회 성공.
     (PHP 1/13, C++ 1/13, Kotlin 8/17, C# 12/14, C 6/6) → 63/63, 10개 언어 171/171. PHP는 메서드 호출 자체를
     캡처하지 않았고, C++은 `.h`를 C로 파싱했으며 클래스 밖 정의(`Client::run`)를 클래스에 묶지 못했다.
     실코드(node-tree-sitter·better-sqlite3 C++ 바인딩) 대조에서 매크로 오탐 1건을 찾아 고쳤다.
-12. **다음 후보 — 남은 갭** (기대 효용 순):
-    - C++ 클래스 밖 정의 안의 필드 타입: 클래스가 헤더에 있으면 `memberTypesOf`가 다른 파일을 못 본다
-      (`repo_->save()`가 미해소). 파이프라인에서 `self.attr`를 헤더의 필드 선언으로 푸는 경로가 필요하다.
-    - 디스패치(`overriddenMethods`)는 `${class}.${method}`를 클래스 파일에서만 찾는다 — C++ 클래스 밖 정의는
-      구현체로 잡히지 않는다. `outOfLineMember`와 같은 규칙으로 넓히면 된다.
-    - Kotlin `companion object` 멤버, C# `partial` 클래스, PHP 네임스페이스 함수의 `use function` 임포트.
-    - PHP·Kotlin·C#은 이 컨테이너에 실코드가 없어 골드셋으로만 검증됐다. 실프로젝트로 오탐을 한 번 대조하라.
+12. ✅ **실전 배치 전 점검** (2026-12-07 완료, 4.9.0): 실프로젝트 5개(Slim·league/container·KotlinPoet·MediatR·
+    leveldb)로 오탐 감사와 MCP stdio 종단 스모크를 돌렸다. 4.8.0 시점의 C++ 갭 두 개(헤더/소스 간 필드 타입,
+    클래스 밖 정의로의 디스패치)를 해소했고, 서버 버그 4건
+    (zero_pollution 기본값 무시로 프로젝트에 파일을 씀, `--path` 인덱싱 중 도구 실패, get_callers에 defines 엣지,
+    대소문자 qname)을 고쳤다. 재현 도구: 스크래치의 `audit.ts`(엣지 감사)·`smoke.js`(MCP 클라이언트) — 다음
+    세션엔 없으니 필요하면 WORKLOG 설명대로 다시 만든다.
+13. **다음 후보** (기대 효용 순):
+    - 오너의 실제 프로젝트에 배치해 쓰면서 나오는 문제를 받는다(가장 큰 남은 불확실성).
+    - 아키텍처 기본 정책: 선언(`cynapx.architecture.json`)이 없을 때도 휴리스틱 태그로 위반을 낸다 — leveldb에서
+      `util → data` 위반이 나왔다. 선언이 없으면 위반 대신 "선언 없음"을 우선 알리는 게 맞는지 결정 필요.
+    - 오버로드는 qname 하나로 합쳐진다(C#·Kotlin·C++ 자기 호출 루프로 보임).
+    - 롱테일 해소 갭: Kotlin `companion object` 멤버, C# `partial` 클래스, PHP `use function` 임포트.
 
 ---
 
@@ -280,3 +285,8 @@ CI 신규 워크플로가 수동 트리거로 1회 성공.
     `Client::run`은 `cpp.ts`의 `outOfLineOwner`가 붙인 `Client.run`이다(소문자 스코프는 네임스페이스로 본다).
     `.h`는 `isCppHeader`가 내용을 보고 C++/C를 고른다 — C `struct x {`를 C++ 표지로 넣었다가 테스트에 잡혔다.
     `findNodesBySymbolName`은 대소문자를 무시하므로 C/C++의 전부 대문자 호출(매크로)은 버린다.
+20. **JSON 스키마의 `default`는 서버가 적용하지 않는다**: 인자가 빠지면 `undefined`다. `if (!args.x)`로 쓰면
+    기본값 `true`가 `false`처럼 동작한다(4.9.0 이전 zero_pollution이 이래서 프로젝트에 파일을 썼다).
+    불리언 기본값은 `args.x === false` / `args.x !== false`로 비교하라.
+21. **소스 전처리는 오프셋과 줄 수를 바꾸면 안 된다** (`preprocessSource`): 같은 길이로 치환만 한다. 줄을 합치면
+    그 뒤 모든 심볼의 `start_line`이 밀린다 — Kotlin 생성자 줄 합치기에서 실제로 겪었다(줄바꿈을 괄호 안으로 옮김).

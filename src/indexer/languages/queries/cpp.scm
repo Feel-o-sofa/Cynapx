@@ -26,8 +26,9 @@
     default_value: (number_literal) @_pure
     (#eq? @_pure "0")
 ) @function.def
-(class_specifier name: (type_identifier) @class.name) @class.def
-(struct_specifier name: (type_identifier) @class.name) @class.def
+; A forward declaration `class Options;` has no body and is not a definition.
+(class_specifier name: (type_identifier) @class.name body: (_)) @class.def
+(struct_specifier name: (type_identifier) @class.name body: (_)) @class.def
 
 (base_class_clause [(type_identifier) (qualified_identifier)] @relation.inherits)
 

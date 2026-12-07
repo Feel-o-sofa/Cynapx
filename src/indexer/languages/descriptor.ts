@@ -66,6 +66,12 @@ export interface LanguageDescriptor {
      * type's name, which qualifies the definition as `file#Type.method`.
      * Definitions nested in a captured class need no hook.
      */
+    /**
+     * Rewrites source text before it is parsed, keeping every character's
+     * offset (replace, never insert or delete). C/C++ blank out export macros
+     * the grammar cannot read: `class LEVELDB_EXPORT Iterator {`.
+     */
+    preprocessSource?: (source: string) => string;
     ownerTypeName?: (defNode: Parser.SyntaxNode) => string | undefined;
     /**
      * Optional name of a method's receiver variable when the language lets the
@@ -141,6 +147,10 @@ export function createLanguageProvider(descriptor: LanguageDescriptor): Language
 
     if (descriptor.ownerTypeName) {
         provider.ownerTypeName = descriptor.ownerTypeName;
+    }
+
+    if (descriptor.preprocessSource) {
+        provider.preprocessSource = descriptor.preprocessSource;
     }
 
     if (descriptor.receiverName) {

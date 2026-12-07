@@ -315,6 +315,9 @@ export function registerToolHandlers(sdkServer: SdkMcpServer, deps: ToolDeps): v
     });
 }
 
+/** Tools that answer without waiting for the project's index to be ready. */
+const NO_WAIT_TOOLS = new Set(['get_setup_context']);
+
 export async function executeTool(
     name: string,
     args: any,
@@ -336,7 +339,8 @@ export async function executeTool(
         // (see ipc-coordinator.ts) — Terminal-forwarded tools report no progress.
         return deps.getTerminalCoordinator()!.forwardExecuteTool(name, args);
     }
-    await deps.waitUntilReady();
+    // Setup status needs no engine and is what a client asks while waiting.
+    if (!NO_WAIT_TOOLS.has(name)) await deps.waitUntilReady();
     try {
         return await handler.execute(args, deps, progress);
     } catch (err) {

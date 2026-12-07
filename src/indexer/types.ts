@@ -73,6 +73,12 @@ export interface LanguageProvider {
     getDecisionPoints(): string[];
     normalizeDocstring?: (raw: string) => string;
     extractTestSpecs?: (root: Parser.SyntaxNode, filePath: string, fileQname: string) => TestSpec[];
+    /**
+     * Rewrites source text before it is parsed, keeping every character's
+     * offset (replace, never insert or delete). C/C++ blank out export macros
+     * the grammar cannot read: `class LEVELDB_EXPORT Iterator {`.
+     */
+    preprocessSource?: (source: string) => string;
     ownerTypeName?: (defNode: Parser.SyntaxNode) => string | undefined;
     receiverName?: (defNode: Parser.SyntaxNode) => string | undefined;
     implicitMemberCalls?: boolean;

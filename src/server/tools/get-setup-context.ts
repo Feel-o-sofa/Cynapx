@@ -10,7 +10,14 @@ import { ToolHandler, ToolResult } from './_types.js';
 export const getSetupContextHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         const registry = readRegistry();
-        const setupCtx = deps.getContext();
+        // Called first, often before any project is registered: there is no
+        // active context to read then, and that is the answer, not an error.
+        let setupCtx: ReturnType<ToolDeps['getContext']> | undefined;
+        try {
+            setupCtx = deps.getContext();
+        } catch {
+            setupCtx = undefined;
+        }
         const storageDir = getCentralStorageDir();
         const diskUsageMB = Math.round(getDirSizeMB(storageDir) * 10) / 10;
         const diskWarning = diskUsageMB >= DISK_THRESHOLD_MB

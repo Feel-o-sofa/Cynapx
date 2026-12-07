@@ -12,6 +12,7 @@ import { calculateChecksum } from '../utils/checksum';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
 import { MetricsCalculator } from './metrics-calculator';
+import { includePathText, resolveQuotedInclude } from './languages/c-include';
 
 /**
  * AST node types that wrap a callee name when the call goes through a receiver
@@ -538,9 +539,37 @@ function namedType(text: string): string | undefined {
     const optional = /^Optional\[(.+)\]$/s.exec(t);
     if (optional) t = optional[1];
     t = t.replace(/^\?/, '').replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
-    const name = t.split(/::|\./).pop() ?? '';
+    // Type arguments of an enclosing type are not part of its path: `SkipList<K, C>::Iterator`.
+    const segments = splitTypePath(t);
+    const name = segments.pop() ?? '';
     // Type names are capitalized; this also skips primitives such as `int`.
-    return /^[A-Z]\w*$/.test(name) ? name : undefined;
+    if (!/^[A-Z]\w*$/.test(name)) return undefined;
+    // A nested type keeps the enclosing types it is written with: `SkipList.Iterator`,
+    // `Map.Entry`. A lowercase segment is a module or namespace and ends the path.
+    const outer: string[] = [];
+    while (segments.length > 0 && /^[A-Z]\w*$/.test(segments[segments.length - 1])) outer.unshift(segments.pop()!);
+    return [...outer, name].join('.');
+}
+
+/** `a::B<K, C>::D` → [`a`, `B`, `D`]; type arguments of the last segment are kept. */
+function splitTypePath(text: string): string[] {
+    const parts: string[] = [];
+    let depth = 0, current = '';
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '<' || ch === '[') depth++;
+        else if (ch === '>' || ch === ']') depth--;
+        const sep = depth === 0 && (ch === '.' ? 1 : ch === ':' && text[i + 1] === ':' ? 2 : 0);
+        if (sep) {
+            parts.push(current.replace(/\s*[<\[].*$/s, '').trim());
+            current = '';
+            i += sep - 1;
+            continue;
+        }
+        current += ch;
+    }
+    parts.push(current.trim());
+    return parts;
 }
 
 /**
@@ -579,6 +608,11 @@ function normalizeQualifier(qualifier: string): string {
     return (constructed ? constructed[1] : qualifier.trim()).replace(/::|\??->/g, '.');
 }
 
+function hasErrorAncestor(node: Parser.SyntaxNode): boolean {
+    for (let p = node.parent; p; p = p.parent) if (p.type === 'ERROR') return true;
+    return false;
+}
+
 /** Languages whose all-caps calls are preprocessor macros. */
 const MACRO_CALL_LANGUAGES = new Set(['c', 'cpp']);
 
@@ -602,6 +636,53 @@ export class TreeSitterParser implements CodeParser {
     constructor() {
         this.parser = new Parser();
         this.registry = LanguageRegistry.getInstance();
+    }
+
+    /** Parsed headers, by path, for the field types of classes declared in them. */
+    private static headerTrees = new Map<string, { mtimeMs: number; root: Parser.SyntaxNode }>();
+
+    /**
+     * The definitions of class `name` in the headers a C/C++ file includes
+     * with quotes, and in the headers those include, two levels deep.
+     */
+    private includedTypeNodes(root: Parser.SyntaxNode, filePath: string, name: string, provider: LanguageProvider): Parser.SyntaxNode[] {
+        const found: Parser.SyntaxNode[] = [];
+        const seen = new Set<string>([filePath]);
+        let frontier: Array<{ root: Parser.SyntaxNode; file: string }> = [{ root, file: filePath }];
+        for (let depth = 0; depth < 2 && found.length === 0; depth++) {
+            const next: Array<{ root: Parser.SyntaxNode; file: string }> = [];
+            for (const { root: r, file } of frontier) {
+                for (const include of r.descendantsOfType('preproc_include')) {
+                    const pathNode = include.childForFieldName('path');
+                    const { text, quoted } = pathNode ? includePathText(pathNode) : { text: '', quoted: false };
+                    const header = quoted ? resolveQuotedInclude(file, text) : undefined;
+                    if (!header || seen.has(header)) continue;
+                    seen.add(header);
+                    const headerRoot = this.parseHeader(header, provider);
+                    if (!headerRoot) continue;
+                    found.push(...headerRoot.descendantsOfType(['class_specifier', 'struct_specifier'])
+                        .filter(c => c.childForFieldName('name')?.text === name && c.childForFieldName('body')));
+                    next.push({ root: headerRoot, file: header });
+                }
+            }
+            frontier = next;
+        }
+        return found;
+    }
+
+    private parseHeader(file: string, provider: LanguageProvider): Parser.SyntaxNode | undefined {
+        try {
+            const mtimeMs = fs.statSync(file).mtimeMs;
+            const cached = TreeSitterParser.headerTrees.get(file);
+            if (cached && cached.mtimeMs === mtimeMs) return cached.root;
+            const source = fs.readFileSync(file, 'utf8');
+            const root = this.parser.parse(provider.preprocessSource ? provider.preprocessSource(source) : source).rootNode;
+            if (TreeSitterParser.headerTrees.size >= 256) TreeSitterParser.headerTrees.delete(TreeSitterParser.headerTrees.keys().next().value!);
+            TreeSitterParser.headerTrees.set(file, { mtimeMs, root });
+            return root;
+        } catch {
+            return undefined;
+        }
     }
 
     public supports(filePath: string): boolean {
@@ -650,7 +731,7 @@ export class TreeSitterParser implements CodeParser {
         this.parser.setLanguage(provider.getLanguage());
 
         const sourceCode = fs.readFileSync(normalizedFilePath, 'utf8');
-        const tree = this.parser.parse(sourceCode);
+        const tree = this.parser.parse(provider.preprocessSource ? provider.preprocessSource(sourceCode) : sourceCode);
         
         let query: Parser.Query;
         try {
@@ -729,6 +810,12 @@ export class TreeSitterParser implements CodeParser {
             return owners;
         };
 
+        // Each definition's name as written: qnames are lowercase, and `Env()`
+        // must not resolve to a function `env` (PHP names are case-insensitive).
+        const spelledAs = new Map<string, string>();
+        const sameSpelling = (hit: string | undefined, name: string) =>
+            hit !== undefined && (provider.languageName === 'php' || spelledAs.get(hit) === undefined || spelledAs.get(hit) === name) ? hit : undefined;
+
         // Member paths (the part after '#') that name a type, for scope lookup.
         const typeScopes = new Set<string>();
         for (const def of definitions) {
@@ -770,6 +857,7 @@ export class TreeSitterParser implements CodeParser {
             });
 
             nodeToSymbolMap.set(node.id, qname);
+            spelledAs.set(qname, name);
         }
 
         // Build member path → qname index for intra-file call resolution (P8-2)
@@ -826,14 +914,20 @@ export class TreeSitterParser implements CodeParser {
             const receiverType = provider.ownerTypeName?.(defNode);
             return receiverType ? { name: receiverType } : undefined;
         };
+        // C/C++: a class whose methods are defined here is usually declared in
+        // an included header, and its fields with it.
+        const typeNodesOf = (typeName: string): Parser.SyntaxNode[] => {
+            const local = definitions.filter(d => d.name === typeName && OWNER_SYMBOL_TYPES.has(d.type)).map(d => d.node);
+            if (local.length > 0 || !MACRO_CALL_LANGUAGES.has(provider.languageName)) return local;
+            return this.includedTypeNodes(tree.rootNode, normalizedFilePath, typeName.split('.').pop()!, provider);
+        };
         const memberTypeCache = new Map<string, Map<string, string>>();
         const memberTypesOf = (typeName: string) => {
             let types = memberTypeCache.get(typeName);
             if (!types) {
                 // Every definition of the type in this file: a Rust struct and
                 // its impl blocks, or a Go type and its methods' receiver.
-                const nodes = definitions.filter(d => d.name === typeName && OWNER_SYMBOL_TYPES.has(d.type)).map(d => d.node);
-                memberTypeCache.set(typeName, types = memberTypes(nodes));
+                memberTypeCache.set(typeName, types = memberTypes(typeNodesOf(typeName)));
             }
             return types;
         };
@@ -841,10 +935,7 @@ export class TreeSitterParser implements CodeParser {
         const memberRawTypeCache = new Map<string, Map<string, string>>();
         const memberRawTypesOf = (typeName: string) => {
             let types = memberRawTypeCache.get(typeName);
-            if (!types) {
-                const nodes = definitions.filter(d => d.name === typeName && OWNER_SYMBOL_TYPES.has(d.type)).map(d => d.node);
-                memberRawTypeCache.set(typeName, types = memberRawTypes(nodes));
-            }
+            if (!types) memberRawTypeCache.set(typeName, types = memberRawTypes(typeNodesOf(typeName)));
             return types;
         };
         const localTypesOf = (defNode: Parser.SyntaxNode) => {
@@ -928,6 +1019,10 @@ export class TreeSitterParser implements CodeParser {
                     // resolving it here to a same-named local function would
                     // fabricate a wrong edge. Lookups are lowercased because
                     // localSymbolMap keys come from canonical (lowercase) qnames.
+                    // A call outside any definition, inside a region the grammar could
+                    // not parse, is usually a misread declaration (Kotlin's
+                    // `: Builder<Builder> {` header read as a call with a lambda).
+                    if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
                     // C/C++ `INIT(x)`, `REQUIRE_OPEN(db)`: a macro, which is not
                     // indexed. Names are matched without case, so it would
@@ -938,7 +1033,7 @@ export class TreeSitterParser implements CodeParser {
                     let freeFallback: string | undefined;
                     if (callee.qualifier === undefined) {
                         if (!isReceiverQualifiedCall(targetNode)) {
-                            localTarget = resolveLocal(callee.name.toLowerCase(), fromQName);
+                            localTarget = sameSpelling(resolveLocal(callee.name.toLowerCase(), fromQName), callee.name);
                             // Java `shared()` in a subclass: an inherited member.
                             const owner = callerNode ? ownerOf(callerNode) : undefined;
                             if (!localTarget && provider.implicitMemberCalls && owner?.name) {
@@ -958,7 +1053,7 @@ export class TreeSitterParser implements CodeParser {
                             && localTypesOf(callerNode).has(qualifier);
                         if (isStaticSelfReceiver(targetNode)) qualifier = 'self';
                         if (isSelf(qualifier) && !shadowed) {
-                            localTarget = resolveOwnMember(callee.name.toLowerCase(), fromQName);
+                            localTarget = sameSpelling(resolveOwnMember(callee.name.toLowerCase(), fromQName), callee.name);
                             // Not defined on the caller's own type here: it may be
                             // inherited, or defined in another file of a Go package.
                             if (owner?.name) qualifier = owner.name;

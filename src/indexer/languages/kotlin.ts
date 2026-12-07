@@ -33,6 +33,39 @@ function collectKotlinAsserts(fn: Parser.SyntaxNode): string[] {
     return out;
 }
 
+/**
+ * `class CodeBlock⏎private constructor(...)`, the layout ktfmt produces: the
+ * grammar cannot read a primary constructor that starts on its own line, and
+ * the whole class is lost to a parse error. The line break is moved into the
+ * constructor's parameter list (to its first space), where breaks are
+ * allowed. Offsets and the line count are unchanged, and so is every line
+ * after the header.
+ */
+export function joinConstructorLine(source: string): string {
+    const header = /(\bclass\s+\w+(?:\s*<[^>{}()]*>)?)([ \t]*\r?\n[ \t]*)((?:(?:private|internal|protected|public|@\w+(?:\([^()]*\))?)\s+)*constructor\s*\()/g;
+    const out = source.split('');
+    for (const m of source.matchAll(header)) {
+        const gapStart = m.index! + m[1].length;
+        const paramsStart = gapStart + m[2].length + m[3].length;
+        // The first space inside the parameter list takes the line break.
+        let space = -1;
+        for (let i = paramsStart, depth = 1; i < source.length && depth > 0; i++) {
+            const ch = source[i];
+            if (ch === '(') depth++;
+            else if (ch === ')') depth--;
+            else if ((ch === ' ' || ch === '\t') && depth === 1) { space = i; break; }
+        }
+        if (space < 0) continue;
+        const breaks = (m[2].match(/\n/g) ?? []).length;
+        if (breaks !== 1) continue;
+        for (let i = gapStart; i < gapStart + m[2].length; i++) if (out[i] === '\n' || out[i] === '\r') out[i] = ' ';
+        out[space] = '\n';
+    }
+    // Newer syntax the grammar predates, rewritten to the same length:
+    // `0..<n` (until) as `0.. n`, and binary literals `0b1011` as `001011`.
+    return out.join('').replace(/\.\.</g, '.. ').replace(/\b0[bB](?=[01_]+\b)/g, '00');
+}
+
 export const kotlinDescriptor: LanguageDescriptor = {
     name: 'kotlin',
     extensions: ['kt', 'kts'],
@@ -43,6 +76,7 @@ export const kotlinDescriptor: LanguageDescriptor = {
     ],
     defaultSymbolType: 'function',
     implicitMemberCalls: true,
+    preprocessSource: joinConstructorLine,
     decisionPoints: ['if_expression', 'for_statement', 'while_statement', 'catch_block'],
     normalizeDocstring(raw: string): string {
         // KDoc block (/** ... */) or plain line comments (// ...).

@@ -6,6 +6,24 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-07 (night) — 4.9.0: real-project check before deployment (HANDOVER §5 item 12)
+
+- Owner asked to test everything testable before real deployment, fix it, and deploy quickly.
+- Edge audit on Slim + league/container (PHP), KotlinPoet, MediatR (C#), leveldb (C++): index each, list resolved
+  calls with the call-site line, flag lines that do not contain the target name, sample the rest by hand.
+  PHP and C# clean. Found: forward declarations as classes, export macros (`class LEVELDB_EXPORT X`), case-insensitive
+  matches (`env()`→`Env`, Go `new()`→`New`, 3 Go stdlib FPs removed), nested `SkipList::Iterator` taken for
+  `Iterator`, Kotlin ktfmt headers unparsed (28 of 128 files had errors; 11 after). Python/Go stdlib otherwise unchanged.
+- C++ fields across header/source and dispatch to out-of-line overrides: leveldb 2,039 → 3,946 resolved calls.
+- MCP stdio smoke (`smoke.js`: SDK client, 20 tools in sequence, separate HOME) on all four languages. Found:
+  `initialize_project` wrote `.cynapx-config` into the project when `zero_pollution` was omitted (schema default
+  not applied); tools failed during `--path` startup indexing; `get_setup_context` threw with no project;
+  `get_callers` included the `defines` edge; capitalized qnames not found; C++ dead code all LOW and full of
+  constructors/destructors (93 → 6, the one HIGH is code under `#if 0`).
+- Tests 972 → 987. Gold set 174/174.
+
+---
+
 ## 2026-12-07 (latest) — 4.8.0: Kotlin, C#, PHP, C and C++ measured (HANDOVER §5 item 11)
 
 - Gold sets for five more languages. First measurement 28/63: PHP 1/13 (member and static calls were never

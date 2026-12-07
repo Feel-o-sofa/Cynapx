@@ -7,7 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
-import { pushIncludeEdge } from './c-include';
+import { blankExportMacros, cVisibilityOf, pushIncludeEdge } from './c-include';
 
 const GTEST_MACROS = new Set(['TEST', 'TEST_F', 'TEST_P', 'TYPED_TEST']);
 
@@ -43,9 +43,10 @@ function collectGtestAsserts(fn: Parser.SyntaxNode): string[] {
 
 /**
  * The class an out-of-line definition belongs to: `Client::configure` → `Client`,
- * `ns::Client::run` → `Client`. A lowercase scope is taken as a namespace
- * (`util::helper`), as the update pipeline reads only capitalized qualifiers
- * as types.
+ * `ns::Client::run` → `Client`, and a nested class by its path:
+ * `SkipList<K, C>::Iterator::Valid` → `SkipList.Iterator`. Lowercase scopes
+ * are taken as namespaces (`util::helper`), as the update pipeline reads only
+ * capitalized qualifiers as types.
  */
 function outOfLineOwner(defNode: Parser.SyntaxNode): string | undefined {
     if (defNode.type !== 'function_definition') return undefined;
@@ -55,9 +56,26 @@ function outOfLineOwner(defNode: Parser.SyntaxNode): string | undefined {
     }
     const name = declarator?.childForFieldName('declarator');
     if (name?.type !== 'qualified_identifier') return undefined;
-    const segments = name.text.split('::');
-    const scope = segments[segments.length - 2]?.replace(/<.*>$/s, '').trim();
-    return scope && /^[A-Z]\w*$/.test(scope) ? scope : undefined;
+    const scopes = splitScopes(name.text).slice(0, -1).map(s => s.replace(/<.*>$/s, '').trim());
+    // The type path is the run of capitalized scopes that ends at the name.
+    let start = scopes.length;
+    while (start > 0 && /^[A-Z]\w*$/.test(scopes[start - 1])) start--;
+    return start < scopes.length ? scopes.slice(start).join('.') : undefined;
+}
+
+/** `a::B<x::y>::c` → [`a`, `B<x::y>`, `c`]: `::` inside template arguments does not split. */
+function splitScopes(text: string): string[] {
+    const parts: string[] = [];
+    let depth = 0, current = '';
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '<') depth++;
+        else if (ch === '>') depth--;
+        if (depth === 0 && ch === ':' && text[i + 1] === ':') { parts.push(current); current = ''; i++; continue; }
+        current += ch;
+    }
+    parts.push(current);
+    return parts;
 }
 
 export const cppDescriptor: LanguageDescriptor = {
@@ -73,6 +91,8 @@ export const cppDescriptor: LanguageDescriptor = {
     defaultSymbolType: 'field',
     implicitMemberCalls: true,
     ownerTypeName: outOfLineOwner,
+    preprocessSource: blankExportMacros,
+    visibilityOf: cVisibilityOf,
     decisionPoints: ['if_statement', 'for_statement', 'while_statement', 'catch_clause'],
     resolveImport(node, fromQName, edges, captureName, absFilePath) {
         if (captureName === 'relation.inherits') {
