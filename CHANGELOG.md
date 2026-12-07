@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.9.0] - 2026-12-07
+
+**Tested on real projects before deployment.** The MCP server was run end to end over stdio on Slim and league/container (PHP), KotlinPoet, MediatR (C#) and leveldb (C++), and their call graphs were audited for false positives. **The index rebuilds automatically on first start.**
+
+### Fixed
+- **`initialize_project` wrote `.cynapx-config` into the project** whenever `zero_pollution` was omitted, although its documented default is `true`. It now writes only for an explicit `false`
+- **Tools failed with "Project not initialized" while a project given with `--path` was still indexing**, when the working directory was elsewhere. They now wait for it. `get_setup_context` answers at once, also before any project is registered (it threw then)
+- **`get_callers` listed the file's `defines` edge as a caller**; it lists calls only
+- **A qname written with the path as on disk** (with capitals) is found
+- **False call edges** found in the audit: C++ forward declarations (`class Options;`) were indexed as classes; `class LEVELDB_EXPORT Iterator {` was read as a function; names are matched without case, so `env()` reached `class Env` and Go's built-in `new()` reached `func New`; a nested `SkipList<K>::Iterator` was taken for the top-level `Iterator`; Kotlin class headers the grammar could not read produced calls
+- **`find_dead_code`** no longer reports destructors, operators or constructors named after their class
+
+### Added
+- **C/C++ field types across header and source**: `repo_->save()` in a method defined in `.cc` resolves through the field declared in the included header. Quoted includes are found through ancestor directories and their `include/`, as in leveldb's `"db/db_impl.h"`
+- **Dispatch to C++ out-of-line overrides**: `get_callers` / `analyze_impact` on `DBImpl::Write` report callers of `DB::Write`
+- **C/C++ visibility**: `static` functions, anonymous namespaces and `public:` / `protected:` / `private:` sections, so `find_dead_code` can rank them
+- **Kotlin classes formatted by ktfmt** (`class CodeBlock⏎private constructor(...)`), `..<` and binary literals parse; KotlinPoet went from 1,908 to 4,134 resolved calls
+
 ## [4.8.0] - 2026-12-07
 
 **Five more languages measured.** Kotlin, C#, PHP, C and C++ now have gold sets, as Go, Java, Python, Rust and TypeScript already did. On first measurement they found 28 of 63 calls: PHP 1/13, C++ 1/13, Kotlin 8/17, C# 12/14, C 6/6. All 63 are found now (171/171 across ten languages, no false positives). A check on real C++ code (the node-tree-sitter and better-sqlite3 bindings) found one false positive, from macros, which is fixed. **The index rebuilds automatically on first start.**
