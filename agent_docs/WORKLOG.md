@@ -6,6 +6,14 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-07 (late night) — 4.10.0: architecture check reports a missing declaration (decision D14)
+
+- Owner decided: with no declared architecture, `check_architecture_violations` reports "no declaration" instead
+  of heuristic violations. The heuristic run stays available behind `include_heuristic: true` (no feature removed),
+  its findings labelled `heuristic: true`. Declared projects unchanged. Tests 987 → 990.
+
+---
+
 ## 2026-12-07 (night) — 4.9.0: real-project check before deployment (HANDOVER §5 item 12)
 
 - Owner asked to test everything testable before real deployment, fix it, and deploy quickly.

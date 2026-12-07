@@ -1,4 +1,4 @@
-# 🧠 Cynapx v4.9.0 — User Guide
+# 🧠 Cynapx v4.10.0 — User Guide
 
 > Complete how-to reference for the AI-native Code Knowledge Engine
 
@@ -933,11 +933,17 @@ Drift detected (1):
 
 #### `check_architecture_violations`
 
-Detect structural rule violations across the entire project using the `layer:*`, `role:*`, and `domain:*` tags assigned during indexing.
+Check the code against the project's **declared** architecture (`cynapx.architecture.json`, see `get_architecture`; the older `arch-rules.json` also counts).
 
-**Parameters:** none
+Without a declaration there is nothing to violate, so the tool says that first instead of reporting violations: `{ "declared": false, "status": "NO_DECLARED_ARCHITECTURE", "message": … }` (since 4.10.0). The built-in policies, which infer `layer:*`, `role:*` and `domain:*` from paths and names, still run on request with `include_heuristic: true`; their findings are marked `"heuristic": true` because they are guesses, not violations of a declared rule.
 
-**Returns:** Array of violation objects.
+**Parameters:**
+
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `include_heuristic` | boolean | `false` | With no declared architecture, run the built-in heuristic policies anyway |
+
+**Returns:** `{ declared, violations, customRulesLoaded }` (plus `heuristic`, `note` for a heuristic run), where `violations` is an array of violation objects.
 
 | Field | Type | Description |
 |-------|------|-------------|
