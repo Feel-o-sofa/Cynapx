@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.10.0] - 2026-12-07
+
+### Changed
+- **`check_architecture_violations` reports a missing declaration instead of heuristic violations.** A project with no `cynapx.architecture.json` (or `arch-rules.json`) declares no rules to violate, yet the built-in policies, which guess layers from paths and names, reported "violations" such as `util → data` on leveldb. Now the tool answers `{ "declared": false, "status": "NO_DECLARED_ARCHITECTURE", … }` with how to declare one. The heuristic check is kept: `include_heuristic: true` runs it, and its findings are marked `"heuristic": true`. Projects with a declaration are checked as before. No re-index is needed for this change, but the minor version bump triggers one
+
 ## [4.9.0] - 2026-12-07
 
 **Tested on real projects before deployment.** The MCP server was run end to end over stdio on Slim and league/container (PHP), KotlinPoet, MediatR (C#) and leveldb (C++), and their call graphs were audited for false positives. **The index rebuilds automatically on first start.**

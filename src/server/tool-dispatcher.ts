@@ -140,8 +140,13 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "check_architecture_violations",
-        description: "Detect layer or role violations in the codebase.",
-        inputSchema: { type: "object", properties: {} }
+        description: "Check the code against the project's declared architecture (cynapx.architecture.json). Without a declaration it says so instead of reporting violations; include_heuristic: true runs the built-in, path-and-name based layer policies.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                include_heuristic: { type: "boolean", default: false, description: "With no declared architecture, run the built-in heuristic layer policies anyway (their findings are guesses, not violations of a declared rule)." }
+            }
+        }
     },
     {
         name: "get_remediation_strategy",

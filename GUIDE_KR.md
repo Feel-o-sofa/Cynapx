@@ -1,4 +1,4 @@
-# 🧠 Cynapx v4.9.0 — 사용자 가이드
+# 🧠 Cynapx v4.10.0 — 사용자 가이드
 
 > AI-Native 코드 지식 엔진 완전 레퍼런스
 
@@ -900,11 +900,17 @@ Drift detected (1):
 
 #### `check_architecture_violations`
 
-인덱싱 중에 할당된 `layer:*`, `role:*`, `domain:*` 태그를 사용하여 프로젝트 전체의 구조적 규칙 위반을 탐지합니다.
+코드를 프로젝트에 **선언된** 아키텍처(`cynapx.architecture.json` — 형식은 `get_architecture` 참조. 구형 `arch-rules.json`도 인정)와 대조합니다.
 
-**파라미터:** 없음
+선언이 없으면 어길 규칙도 없으므로, 위반을 보고하는 대신 그 사실을 먼저 알립니다: `{ "declared": false, "status": "NO_DECLARED_ARCHITECTURE", "message": … }` (4.10.0부터). 경로·이름에서 `layer:*`, `role:*`, `domain:*`를 추정하는 내장 정책은 `include_heuristic: true`로 요청하면 그대로 실행되며, 그 결과에는 선언된 규칙 위반이 아닌 추정이라는 뜻으로 `"heuristic": true`가 붙습니다.
 
-**반환값:** 위반 객체 배열.
+**파라미터:**
+
+| 이름 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| `include_heuristic` | boolean | `false` | 선언된 아키텍처가 없어도 내장 휴리스틱 정책을 실행 |
+
+**반환값:** `{ declared, violations, customRulesLoaded }` (휴리스틱 실행 시 `heuristic`, `note` 추가). `violations`는 위반 객체 배열.
 
 | 필드 | 타입 | 설명 |
 |------|------|------|

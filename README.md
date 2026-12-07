@@ -1,9 +1,9 @@
-# 🧠 Cynapx v4.9.0
+# 🧠 Cynapx v4.10.0
 ### High-Performance AI-Native Code Knowledge Engine for AI Agents
 
 **Cynapx** transforms a codebase into a persistent, queryable knowledge graph of symbols and relationships — giving AI agents real structural understanding that survives session boundaries, context resets, and model restarts.
 
-> **v4.0.0** refocuses Cynapx on what AI agents cannot do on their own — cross-session memory, symbol history, declared-architecture checks, reverse call relationships and deterministic metrics. The default `frontier` profile serves 21 tools; `CYNAPX_TOOL_PROFILE=full` keeps all 27 for smaller local models. See [RELEASE_NOTES_v4.0.0.md](./RELEASE_NOTES_v4.0.0.md). **v4.1.0** makes the call graph behind `get_callers` and `analyze_impact` measurably more accurate — see the [CHANGELOG](./CHANGELOG.md#410---2026-10-12). **v4.2.0** makes `find_dead_code` report only what nothing calls or names, and keeps annotations across `purge_index`. **v4.3.0** follows calls through typed local variables, `super` and inheritance; **v4.4.0** through return values, fields and Go embedding. **v4.5.0** makes `get_callers` and `analyze_impact` report callers that reach a method through an interface; **v4.6.0** follows generic bounds, Rust unwraps and loop variables; **v4.7.0** local collections, element access and injected dependencies. **v4.8.0** measures Kotlin, C#, PHP, C and C++ for the first time and resolves their calls as accurately as the other five languages; **v4.9.0** fixes what running the server on real projects in those languages turned up.
+> **v4.0.0** refocuses Cynapx on what AI agents cannot do on their own — cross-session memory, symbol history, declared-architecture checks, reverse call relationships and deterministic metrics. The default `frontier` profile serves 21 tools; `CYNAPX_TOOL_PROFILE=full` keeps all 27 for smaller local models. See [RELEASE_NOTES_v4.0.0.md](./RELEASE_NOTES_v4.0.0.md). **v4.1.0** makes the call graph behind `get_callers` and `analyze_impact` measurably more accurate — see the [CHANGELOG](./CHANGELOG.md#410---2026-10-12). **v4.2.0** makes `find_dead_code` report only what nothing calls or names, and keeps annotations across `purge_index`. **v4.3.0** follows calls through typed local variables, `super` and inheritance; **v4.4.0** through return values, fields and Go embedding. **v4.5.0** makes `get_callers` and `analyze_impact` report callers that reach a method through an interface; **v4.6.0** follows generic bounds, Rust unwraps and loop variables; **v4.7.0** local collections, element access and injected dependencies. **v4.8.0** measures Kotlin, C#, PHP, C and C++ for the first time and resolves their calls as accurately as the other five languages; **v4.9.0** fixes what running the server on real projects in those languages turned up; **v4.10.0** makes `check_architecture_violations` report a missing architecture declaration instead of heuristic violations.
 
 ---
 
@@ -135,7 +135,7 @@ Tools marked † are served only under the `full` profile.
 | Tool | Description |
 |---|---|
 | `get_architecture` | Declared architecture intent + drift report against the real graph |
-| `check_architecture_violations` | Detect illegal layer/domain crossings and circular dependencies |
+| `check_architecture_violations` | Check the code against the declared architecture; says so when none is declared (`include_heuristic` runs the built-in layer guesses) |
 | `get_remediation_strategy` † | Generate a 3-step, prioritized fix plan for a detected violation |
 | `discover_latent_policies` † | Surface implicit architectural patterns encoded in the graph |
 

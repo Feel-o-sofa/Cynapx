@@ -342,6 +342,51 @@ describe('executeTool: H-1 requireEngine guard (EngineNotReadyError)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// check_architecture_violations — a missing declaration comes first
+// ---------------------------------------------------------------------------
+
+describe('executeTool: check_architecture_violations', () => {
+    const violation = { source: { qualified_name: '/p/util/env.cc#env.f' }, target: { qualified_name: '/p/db/x.cc#g' }, policyId: 'clean-architecture' };
+    const withArch = (intent: object | null, customRules: boolean) => {
+        const archEngine = {
+            getIntent: vi.fn().mockReturnValue(intent),
+            hasCustomRules: customRules,
+            checkViolations: vi.fn().mockResolvedValue([violation]),
+        };
+        const deps = makeDeps();
+        (deps.getContext as any)().archEngine = archEngine;
+        return { deps, archEngine };
+    };
+
+    it('says the project declares no architecture instead of reporting heuristic violations', async () => {
+        const { deps, archEngine } = withArch(null, false);
+        const result = await executeTool('check_architecture_violations', {}, deps);
+        const parsed = JSON.parse(result.content[0].text);
+        expect(parsed).toMatchObject({ declared: false, status: 'NO_DECLARED_ARCHITECTURE' });
+        expect(parsed.message).toMatch(/cynapx\.architecture\.json/);
+        expect(parsed).not.toHaveProperty('violations');
+        expect(archEngine.checkViolations).not.toHaveBeenCalled();
+    });
+
+    it('runs the heuristic policies when asked, and labels their findings as heuristic', async () => {
+        const { deps } = withArch(null, false);
+        const parsed = JSON.parse((await executeTool('check_architecture_violations', { include_heuristic: true }, deps)).content[0].text);
+        expect(parsed).toMatchObject({ declared: false, heuristic: true });
+        expect(parsed.violations).toHaveLength(1);
+    });
+
+    it('checks a declared architecture (cynapx.architecture.json or arch-rules.json) as before', async () => {
+        for (const [intent, rules] of [[{ layers: [], rules: [] }, false], [null, true]] as const) {
+            const { deps } = withArch(intent, rules);
+            const parsed = JSON.parse((await executeTool('check_architecture_violations', {}, deps)).content[0].text);
+            expect(parsed.declared).toBe(true);
+            expect(parsed.violations).toHaveLength(1);
+            expect(parsed).not.toHaveProperty('heuristic');
+        }
+    });
+});
+
+// ---------------------------------------------------------------------------
 // get_setup_context — embeddings field
 // ---------------------------------------------------------------------------
 
