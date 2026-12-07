@@ -100,6 +100,22 @@
     [
       "pkg/generic.py:10 configure_all",
       "pkg/client.py:9 Client.configure"
+    ],
+    [
+      "pkg/local.py:9 persist_typed",
+      "pkg/store.py:6 Repo.save"
+    ],
+    [
+      "pkg/local.py:13 persist_local",
+      "pkg/store.py:6 Repo.save"
+    ],
+    [
+      "pkg/local.py:19 first_client",
+      "pkg/client.py:9 Client.configure"
+    ],
+    [
+      "pkg/local.py:27 Service.run",
+      "pkg/store.py:6 Repo.save"
     ]
   ],
   "cases": {
@@ -114,6 +130,9 @@
     "return_type": "c = make_client() with `-> Client`, and the chained make_client().configure(): the declared return type types the result.",
     "attribute_type": "self.client = Client() in __init__ types self.client in other methods.",
     "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
-    "element_type": "for r in rs, with rs: list[Repo]: the loop variable takes the collection's element type."
+    "element_type": "for r in rs, with rs: list[Repo]: the loop variable takes the collection's element type.",
+    "typevar_bound": "R = TypeVar('R', bound=Repo); r: R: the TypeVar's bound types the receiver.",
+    "local_collection": "items: list[Repo] = [] then a loop, and cs[0] on list[Client]: the element type.",
+    "injected_attribute": "self.repo = repo in __init__(self, repo: Repo): the attribute takes the parameter's declared type."
   }
 }

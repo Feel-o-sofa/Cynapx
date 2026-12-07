@@ -76,6 +76,22 @@
     [
       "generic.go:25 (*Group).Save",
       "store.go:4 Repo.Save"
+    ],
+    [
+      "local.go:5 ConfigureLocal",
+      "client/client.go:11 (*Client).Configure"
+    ],
+    [
+      "local.go:12 SaveMade",
+      "store.go:4 Repo.Save"
+    ],
+    [
+      "local.go:19 ConfigureFirst",
+      "client/client.go:11 (*Client).Configure"
+    ],
+    [
+      "local.go:19 ConfigureFirst",
+      "store.go:4 Repo.Save"
     ]
   ],
   "cases": {
@@ -91,6 +107,7 @@
     "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
     "generic_bound": "func PersistAny[R Repo](r R): the type parameter's constraint types the receiver.",
     "element_type": "for _, c := range cs over []*client.Client (and over a map's values): the element type.",
-    "shadowed_receiver": "for _, r := range r.Repos { r.Save() }: the loop variable shadows the receiver r, so the call is Repo.Save, not a recursive (*Group).Save."
+    "shadowed_receiver": "for _, r := range r.Repos { r.Save() }: the loop variable shadows the receiver r, so the call is Repo.Save, not a recursive (*Group).Save.",
+    "local_collection": "cs := []*client.Client{} and make([]Repo, 0) then a loop; cs[0] and m[\"a\"]: the element (or map value) type."
   }
 }

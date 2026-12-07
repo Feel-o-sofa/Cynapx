@@ -18,3 +18,4 @@ mod service;
 mod factory;
 mod store;
 mod generic;
+mod local;
