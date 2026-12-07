@@ -1,7 +1,10 @@
 (class_declaration 
     [(type_identifier) (simple_identifier)] @class.name
-    (delegation_specifier [(user_type) (constructor_invocation)] @relation.inherits)?
 ) @class.def
+(class_declaration
+    (delegation_specifier [(user_type) (constructor_invocation)] @relation.inherits)
+)
+(object_declaration (type_identifier) @class.name) @class.def
 (function_declaration 
     (simple_identifier) @function.name
     (function_value_parameters) @function.params

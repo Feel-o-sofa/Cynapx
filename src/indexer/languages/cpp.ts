@@ -7,6 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
+import { pushIncludeEdge } from './c-include';
 
 const GTEST_MACROS = new Set(['TEST', 'TEST_F', 'TEST_P', 'TYPED_TEST']);
 
@@ -40,6 +41,25 @@ function collectGtestAsserts(fn: Parser.SyntaxNode): string[] {
     return out;
 }
 
+/**
+ * The class an out-of-line definition belongs to: `Client::configure` → `Client`,
+ * `ns::Client::run` → `Client`. A lowercase scope is taken as a namespace
+ * (`util::helper`), as the update pipeline reads only capitalized qualifiers
+ * as types.
+ */
+function outOfLineOwner(defNode: Parser.SyntaxNode): string | undefined {
+    if (defNode.type !== 'function_definition') return undefined;
+    let declarator = defNode.childForFieldName('declarator');
+    while (declarator && declarator.type !== 'function_declarator') {
+        declarator = declarator.childForFieldName('declarator') ?? declarator.namedChildren.find(c => c.type.endsWith('declarator')) ?? null;
+    }
+    const name = declarator?.childForFieldName('declarator');
+    if (name?.type !== 'qualified_identifier') return undefined;
+    const segments = name.text.split('::');
+    const scope = segments[segments.length - 2]?.replace(/<.*>$/s, '').trim();
+    return scope && /^[A-Z]\w*$/.test(scope) ? scope : undefined;
+}
+
 export const cppDescriptor: LanguageDescriptor = {
     name: 'cpp',
     extensions: ['cpp', 'cc', 'hpp', 'hxx'],
@@ -52,23 +72,14 @@ export const cppDescriptor: LanguageDescriptor = {
     ],
     defaultSymbolType: 'field',
     implicitMemberCalls: true,
+    ownerTypeName: outOfLineOwner,
     decisionPoints: ['if_statement', 'for_statement', 'while_statement', 'catch_clause'],
-    resolveImport(node, fromQName, edges, captureName) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath) {
         if (captureName === 'relation.inherits') {
             edges.push({ from_qname: fromQName, to_qname: node.text, edge_type: 'inherits', dynamic: false });
             return;
         }
-
-        const pathNode = node.descendantsOfType('string_content')[0] || node;
-        if (pathNode) {
-            const headerPath = pathNode.text.replace(/[<">]/g, '');
-            edges.push({
-                from_qname: fromQName,
-                to_qname: `header:${headerPath}`,
-                edge_type: 'depends_on',
-                dynamic: false
-            });
-        }
+        pushIncludeEdge(node, fromQName, edges, absFilePath);
     },
     extractTestSpecs(root, filePath, fileQname): TestSpec[] {
         const specs: TestSpec[] = [];

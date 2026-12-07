@@ -1,0 +1,72 @@
+{
+  "language": "csharp",
+  "edges": [
+    [
+      "src/Client.cs:5 Client.Configure",
+      "src/Util.cs:5 Util.Format"
+    ],
+    [
+      "src/Client.cs:10 Client.Run",
+      "src/Client.cs:5 Client.Configure"
+    ],
+    [
+      "src/Util.cs:14 Util.Factorial",
+      "src/Util.cs:14 Util.Factorial"
+    ],
+    [
+      "src/Repo.cs:10 Base.Setup",
+      "src/Util.cs:10 Util.Log"
+    ],
+    [
+      "src/Repo.cs:22 FileRepo.Setup",
+      "src/Repo.cs:10 Base.Setup"
+    ],
+    [
+      "src/Main.cs:16 Main.UseClient",
+      "src/Client.cs:5 Client.Configure"
+    ],
+    [
+      "src/Main.cs:16 Main.UseClient",
+      "src/Util.cs:10 Util.Log"
+    ],
+    [
+      "src/Main.cs:16 Main.UseClient",
+      "src/Util.cs:5 Util.Format"
+    ],
+    [
+      "src/Main.cs:16 Main.UseClient",
+      "src/Util.cs:14 Util.Factorial"
+    ],
+    [
+      "src/Main.cs:22 Main.ViaLocal",
+      "src/Client.cs:10 Client.Run"
+    ],
+    [
+      "src/Main.cs:28 Main.ViaField",
+      "src/Client.cs:10 Client.Run"
+    ],
+    [
+      "src/Main.cs:28 Main.ViaField",
+      "src/Repo.cs:5 IRepo.Save"
+    ],
+    [
+      "src/Main.cs:34 Main.ViaList",
+      "src/Client.cs:5 Client.Configure"
+    ],
+    [
+      "src/Main.cs:34 Main.ViaList",
+      "src/Client.cs:10 Client.Run"
+    ]
+  ],
+  "cases": {
+    "receiver_vs_free": "c.configure() on a Client targets the method; the bare configure() targets the same-named free function.",
+    "self_call": "this/self call inside the class resolves to the sibling method.",
+    "cross_file": "Calls to functions and static members defined in another file.",
+    "recursion": "factorial calls itself.",
+    "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
+    "base_call": "base.Setup() targets Base.Setup.",
+    "fields": "client and repo are fields (one assigned in the constructor); repo.Save() targets the interface method.",
+    "typed_local_and_list": "var other = new Client(); foreach (var c in cs) and cs[0] over List<Client>.",
+    "namespace": "Everything sits inside `namespace Gold { }`."
+  }
+}

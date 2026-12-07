@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.8.0] - 2026-12-07
+
+**Five more languages measured.** Kotlin, C#, PHP, C and C++ now have gold sets, as Go, Java, Python, Rust and TypeScript already did. On first measurement they found 28 of 63 calls: PHP 1/13, C++ 1/13, Kotlin 8/17, C# 12/14, C 6/6. All 63 are found now (171/171 across ten languages, no false positives). A check on real C++ code (the node-tree-sitter and better-sqlite3 bindings) found one false positive, from macros, which is fixed. **The index rebuilds automatically on first start.**
+
+### Added
+- **PHP method calls** — `$c->run()`, `$c?->run()`, `Util::format()`, `self::`, `static::` and `parent::` calls were not captured at all. Receivers are typed from parameters, typed properties, constructor-promoted properties, `$this->x = new X()` and `$x = new X()`
+- **C# `base.Setup()`** resolves on the base class, and `foreach (var c in cs)` takes the element type
+- **Kotlin `object` declarations** own their members (`Util.format`). `val`/`var` constructor parameters and `for (c in cs)` variables are typed. A bare call that is not a member of the caller's class resolves to a top-level function or class (`configure()`, `Client()`) and never to another class's member
+- **C++ headers** — a `.h` file written in C++ (classes, namespaces, templates, `virtual`, `::`, C++ standard includes) is parsed as C++; a C header stays C. `#include "x.h"` resolves to the header file
+- **C++ out-of-line definitions** — `void Client::run() {}` is the member `Client.run`, and a call on a `Client` declared in a header reaches it through the file that includes the header. Pure virtual declarations are call targets. Parameters, locals, `new`, pointers (`r->save()`) and range-for variables are typed. A free function behind an included `util.h` is found in `util.cpp`
+
+### Changed
+- **C++ namespaces no longer qualify symbol names**: `util.cpp#gold.format` is now `util.cpp#format`, since a namespace is open and its members are called unqualified; `client.cpp#gold.client::run` is now `client.cpp#client.run`. Annotations move to the new names during the re-index. Kotlin `object` members gain their object's name (`util.kt#format` → `util.kt#util.format`); their annotations move as the 4.1.0 rename's did
+- **Kotlin classes with several supertypes** were indexed once per supertype; now once
+
+### Fixed
+- **C/C++ all-caps macro calls** (`INIT(x)`) were resolved to a same-named function ignoring case. They are skipped
+
 ## [4.7.0] - 2026-12-07
 
 **Collections, element access and injected dependencies.** The gold set gained 12 cases, and all are found now (108/108, no false positives). Against 4.6.1, Go `text/template` gained 1 correct edge and Python `email` is unchanged; nothing was removed. **The index rebuilds automatically on first start.**
