@@ -62,6 +62,8 @@ describe('dispatch-aware callers and impact', () => {
         ['rust', 'src/store.rs#filerepo.save', 'src/store.rs#repo.save', 'src/store.rs#persist'],
         ['python', 'pkg/store.py#filerepo.save', 'pkg/store.py#repo.save', 'pkg/store.py#persist'],
         ['typescript', 'src/store.ts#filerepo.save', 'src/store.ts#repo.save', 'src/store.ts#persist'],
+        // FileRepo is declared in repo.h, its methods defined out of line in repo.cpp.
+        ['cpp', 'src/repo.cpp#filerepo.save', 'src/repo.h#repo.save', 'src/main.cpp#viapointer'],
     ];
 
     for (const [language, impl, declared, caller] of cases) {
@@ -73,6 +75,11 @@ describe('dispatch-aware callers and impact', () => {
             expect(impacted.find(r => r.node === ix.q(caller))).toMatchObject({ via_dispatch: true });
         });
     }
+
+    it('cpp: an out-of-line override reaches the base method defined out of line too', async () => {
+        const ix = await index(path.join(GOLDSET, 'cpp'));
+        expect(ix.engine.overriddenMethods(ix.node('src/repo.cpp#filerepo.setup')).map(m => ix.rel(m.qualified_name))).toEqual(['src/repo.cpp#base.setup']);
+    });
 
     it('go: a type missing one of the interface\'s methods does not implement it', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-dispatch-'));

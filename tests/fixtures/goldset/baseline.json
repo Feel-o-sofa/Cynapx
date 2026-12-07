@@ -1,7 +1,7 @@
 {
   "_comment": "Ratchet for tests/goldset.test.ts. truePositives may only go up and falsePositives only down. When a change improves a language, raise its numbers here in the same commit (npm run goldset prints them).",
   "c": { "truePositives": 6, "falsePositives": 0 },
-  "cpp": { "truePositives": 13, "falsePositives": 0 },
+  "cpp": { "truePositives": 16, "falsePositives": 0 },
   "csharp": { "truePositives": 14, "falsePositives": 0 },
   "go": { "truePositives": 23, "falsePositives": 0 },
   "java": { "truePositives": 21, "falsePositives": 0 },

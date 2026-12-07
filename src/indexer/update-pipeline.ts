@@ -26,6 +26,22 @@ import { Logger } from '../utils/logger';
 const CALLABLE_TYPES = new Set(['function', 'method', 'class']);
 const isCallable = (node: CodeNode) => CALLABLE_TYPES.has(node.symbol_type);
 
+/**
+ * Whether a bare call may construct a class of the same name. Names match
+ * without case, so `env()` would find `class Env`: only a name that starts
+ * (after `_`) with a capital, as types are written, may.
+ */
+const mayConstruct = (name: string) => /^[_$]*[A-Z]/.test(name);
+
+/**
+ * False when a function's signature shows it is spelled differently from the
+ * call (`env()` for a call `Env()`). Nodes without a signature, and PHP,
+ * whose function names are case-insensitive, always match.
+ */
+const spelledLike = (node: CodeNode, name: string) =>
+    !node.signature || node.language === 'php' || !node.signature.toLowerCase().startsWith(`${name.toLowerCase()}(`)
+    || node.signature.startsWith(name);
+
 const HEADER_FILE = /\.(?:h|hh|hpp|hxx)$/;
 const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
 
@@ -841,7 +857,9 @@ export class UpdatePipeline {
         if (target.includes('#')) {
             candidates = [];
         } else if (!qualified) {
-            candidates = this.nodeRepo.findNodesBySymbolName(target).filter(isCallable);
+            // Names match without case, and `env()` is not a call to `class Env`:
+            // only a capitalized call constructs a type.
+            candidates = this.nodeRepo.findNodesBySymbolName(target).filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(target)) && spelledLike(n, target));
         } else {
             const [, qualifier, name] = qualified;
             // `make().configure()`: the member of what the inner call returns.
@@ -859,7 +877,11 @@ export class UpdatePipeline {
                 // Find the type first, then the member on it or its bases. Matching
                 // `Type.member` by name alone would take a same-named member of a
                 // different type that happens to share the type's name.
-                const type = this.typeInScope(last, callerFile, imports);
+                // `SkipList.Iterator`, `Outer.Inner`: the nested type by its path first.
+                const nested = /^[A-Z]\w*(?:\.[A-Z]\w*)+$/.test(qualifier)
+                    ? pickInScope(this.nodeRepo.findNodesBySymbolName(qualifier).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface'), callerFile, imports)
+                    : undefined;
+                const type = nested ?? this.typeInScope(last, callerFile, imports);
                 if (type) {
                     return lookup(`${type.qualified_name}.${name}`) ?? this.outOfLineMember(type, name) ?? this.resolveInherited(type, name, new Set());
                 }
@@ -943,7 +965,8 @@ export class UpdatePipeline {
     private resolveFreeCall(fromQName: string, name: string, imports: ReadonlySet<string>): number | undefined {
         const callerFile = toCanonical(fromQName.split('#')[0]);
         const topLevel = this.nodeRepo.findNodesBySymbolName(name)
-            .filter(n => isCallable(n) && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
+            .filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(name)) && spelledLike(n, name)
+                && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
         return pickInScope(topLevel, callerFile, imports)?.id;
     }
 

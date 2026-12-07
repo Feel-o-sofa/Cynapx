@@ -448,3 +448,62 @@ class Main(private val repo: Repo, plain: Client) : Base(), Runner {
         expect(out.filter(e => e.includes('other/'))).toEqual([]);
     });
 });
+
+describe('precision fixes from real projects (4.9.0)', () => {
+    it('reads a class declared with an export macro, and skips forward declarations', async () => {
+        const { nodes } = await new TreeSitterParser().parse(write('iterator.h',
+            'namespace leveldb {\nclass Options;\nclass LEVELDB_EXPORT Iterator {\n public:\n  virtual bool Valid() const = 0;\n};\n}\n'), 'c', 1);
+        const members = nodes.map(n => n.qualified_name.slice(n.qualified_name.indexOf('#') + 1));
+        expect(members).toEqual(expect.arrayContaining(['iterator', 'iterator.valid']));
+        expect(members).not.toContain('options');
+        expect(members).not.toContain('leveldb_export');
+        // Blanking keeps line numbers.
+        expect(nodes.find(n => n.qualified_name.endsWith('#iterator'))!.start_line).toBe(3);
+    });
+
+    it('does not resolve a lowercase call to a class of the same name', async () => {
+        const env = write('env.h', 'class Env {\n public:\n  void Run();\n};\n');
+        const user = write('user.cpp', '#include "env.h"\nEnv* env() { return nullptr; }\nvoid f() { env(); }\nvoid g() { Env(); }\n');
+        const out = await indexCalls([env, user]);
+        expect(out).toContain('user.cpp#f -> user.cpp#env');
+        expect(out).toContain('user.cpp#g -> env.h#env');
+        expect(out.filter(e => e.startsWith('user.cpp#f') && e.endsWith('env.h#env'))).toEqual([]);
+    });
+
+    it('keeps a nested type apart from a top-level type of the same name', async () => {
+        const iter = write('iterator.h', 'class Iterator {\n public:\n  virtual bool Valid() const = 0;\n};\n');
+        const skip = write('skiplist.h', 'template <typename K>\nclass SkipList {\n public:\n  class Iterator {\n   public:\n    bool Valid() const;\n  };\n};\ntemplate <typename K>\ninline bool SkipList<K>::Iterator::Valid() const { return true; }\n');
+        const user = write('user.cpp', '#include "iterator.h"\n#include "skiplist.h"\nvoid a(Iterator* it) { it->Valid(); }\nvoid b() { SkipList<int>::Iterator it; it.Valid(); }\n');
+        const out = await indexCalls([iter, skip, user]);
+        expect(out).toContain('user.cpp#a -> iterator.h#iterator.valid');
+        expect(out).toContain('user.cpp#b -> skiplist.h#skiplist.iterator.valid');
+        expect(out).not.toContain('user.cpp#a -> skiplist.h#skiplist.iterator.valid');
+        expect(out).not.toContain('user.cpp#b -> iterator.h#iterator.valid');
+    });
+
+    it('finds a quoted include through the project include path and reads field types from it', async () => {
+        const header = write('include/lib/repo.h', 'class Repo {\n public:\n  virtual void Save() = 0;\n};\n');
+        const svcH = write('src/svc/service.h', '#include "lib/repo.h"\nclass Service {\n public:\n  void Serve();\n private:\n  Repo* repo_;\n};\n');
+        const svc = write('src/svc/service.cc', '#include "svc/service.h"\nvoid Service::Serve() { repo_->Save(); }\n');
+        const out = await indexCalls([header, svcH, svc]);
+        expect(out).toContain('src/svc/service.cc#service.serve -> include/lib/repo.h#repo.save');
+    });
+
+    it('reads a Kotlin class whose primary constructor starts on its own line', async () => {
+        const src = 'class CodeBlock\nprivate constructor(internal val parts: List<String>) {\n  fun f() { for (i in 0..<parts.size) { g(0b0101) } }\n  fun g(n: Int) {}\n}\nfun after() {}\n';
+        const { nodes, edges } = await new TreeSitterParser().parse(write('CodeBlock.kt', src), 'c', 1);
+        const at = (member: string) => nodes.find(n => n.qualified_name.endsWith(`#${member}`));
+        expect(at('codeblock')).toBeDefined();
+        expect(at('codeblock.f')!.start_line).toBe(3);
+        // Lines after the rewritten header keep their numbers.
+        expect(at('after')!.start_line).toBe(6);
+        expect(edges.filter(e => e.edge_type === 'calls').map(e => e.to_qname.slice(e.to_qname.indexOf('#') + 1))).toContain('codeblock.g');
+    });
+
+    it('drops calls at file scope inside a region the grammar could not parse', async () => {
+        const { edges } = await new TreeSitterParser().parse(write('Spec.kt',
+            'class Spec {\n  public class Builder internal constructor(\n    val name: String,\n  ) :\n    Holder.Builder<Builder> {\n    fun build() = Spec()\n  }\n}\n'), 'c', 1);
+        const fileLevel = edges.filter(e => e.edge_type === 'calls' && !e.from_qname.includes('#'));
+        expect(fileLevel).toEqual([]);
+    });
+});

@@ -7,6 +7,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository } from '../db/edge-repository';
 import { CodeNode, CodeEdge, EdgeType } from '../types';
 import { Logger } from '../utils/logger';
+import { toCanonical } from '../utils/paths';
 
 const log = new Logger('GraphEngine');
 
@@ -64,6 +65,9 @@ export function fisherYatesShuffle<T>(arr: T[], rng: () => number = Math.random)
 }
 
 /** Escapes LIKE wildcards so a name is matched literally (`ESCAPE '\\'`). */
+/** Languages whose methods are defined out of line, in a file that includes the class's header. */
+const C_FAMILY = new Set(['c', 'cpp']);
+
 function escapeLike(text: string): string {
     return text.replace(/[\\%_]/g, c => `\\${c}`);
 }
@@ -673,7 +677,10 @@ export class GraphEngine {
         if (method.symbol_type !== 'method' && method.symbol_type !== 'function') return [];
         if (dot < 0 || dot < qname.indexOf('#')) return [];
         const member = qname.slice(dot + 1);
-        const owner = this.getNodeByQualifiedName(qname.slice(0, dot)) ?? (method.language === 'go' ? this.goTypeInPackage(method, qname.slice(qname.indexOf('#') + 1, dot)) : null);
+        const ownerPath = qname.slice(qname.indexOf('#') + 1, dot);
+        const owner = this.getNodeByQualifiedName(qname.slice(0, dot))
+            ?? (method.language === 'go' ? this.goTypeInPackage(method, ownerPath)
+                : C_FAMILY.has(method.language) ? this.cTypeInIncludedHeader(method, ownerPath) : null);
         if (!owner || (owner.symbol_type !== 'class' && owner.symbol_type !== 'interface')) return [];
 
         const found: CodeNode[] = [];
@@ -683,13 +690,45 @@ export class GraphEngine {
             for (const base of this.basesOf(queue[head])) {
                 if (seen.has(base.id!)) continue;
                 seen.add(base.id!);
-                const own = this.getNodeByQualifiedName(`${base.qualified_name}.${member}`);
+                const own = this.getNodeByQualifiedName(`${base.qualified_name}.${member}`)
+                    ?? (C_FAMILY.has(base.language) ? this.cOutOfLineMember(base, member) : null);
                 if (own) found.push(own);
                 queue.push(base);
             }
         }
         if (method.language === 'go') found.push(...this.goInterfacesImplementedBy(owner, member).filter(m => !seen.has(m.id!)));
         return found;
+    }
+
+    /** Files a file includes (its resolved `depends_on` edges). */
+    private includedFiles(filePath: string): Set<string> {
+        const db = this.nodeRepo.getDb();
+        return new Set((db.prepare(`
+            SELECT t.qualified_name AS q FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+            WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(toCanonical(filePath)) as { q: string }[]).map(r => r.q));
+    }
+
+    /** The class a C++ method defined out of line belongs to, declared in a header its file includes. */
+    private cTypeInIncludedHeader(method: CodeNode, ownerPath: string): CodeNode | null {
+        const headers = this.includedFiles(method.file_path);
+        if (headers.size === 0) return null;
+        const row = (this.nodeRepo.getDb().prepare(
+            `SELECT * FROM nodes WHERE symbol_type IN ('class', 'interface') AND symbol_name = ?`
+        ).all(ownerPath) as any[]).find(r => headers.has(r.qualified_name.slice(0, r.qualified_name.indexOf('#'))));
+        return row ? this.nodeRepo.mapRowToNode(row) : null;
+    }
+
+    /** A C++ base's method defined out of line, in a file that includes the base's header. */
+    private cOutOfLineMember(base: CodeNode, member: string): CodeNode | null {
+        const basePath = base.qualified_name.slice(base.qualified_name.indexOf('#') + 1);
+        const header = toCanonical(base.file_path);
+        for (const row of this.nodeRepo.getDb().prepare(
+            `SELECT * FROM nodes WHERE symbol_type IN ('function', 'method') AND symbol_name = ?`
+        ).all(`${basePath}.${member}`) as any[]) {
+            const node = this.nodeRepo.mapRowToNode(row);
+            if (toCanonical(node.file_path) !== header && this.includedFiles(node.file_path).has(header)) return node;
+        }
+        return null;
     }
 
     /** A Go method's receiver type, declared in another file of the same package. */

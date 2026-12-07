@@ -52,6 +52,18 @@
     [
       "src/main.cpp:24 viaList",
       "src/client.cpp:10 Client::configure"
+    ],
+    [
+      "src/service.cpp:7 Service::serve",
+      "src/repo.h:8 Repo::save"
+    ],
+    [
+      "src/service.cpp:7 Service::serve",
+      "src/client.cpp:14 Client::run"
+    ],
+    [
+      "src/service.cpp:7 Service::serve",
+      "src/client.cpp:10 Client::configure"
     ]
   ],
   "cases": {
@@ -64,6 +76,7 @@
     "headers": "Headers are .h, as is common for C++, not only .hpp.",
     "out_of_line": "Client::configure is defined outside its class, in client.cpp.",
     "qualified_base_call": "Base::setup() from FileRepo::setup.",
-    "typed_local_pointer_loop": "Client other; Repo* r; for (const auto& c : cs) over std::vector<Client>."
+    "typed_local_pointer_loop": "Client other; Repo* r; for (const auto& c : cs) over std::vector<Client>.",
+    "fields_across_header": "Service declares Repo* repo_ and Client client_ in service.h; Service::serve in service.cpp calls through them, with and without this->."
   }
 }
