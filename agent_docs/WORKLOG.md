@@ -6,6 +6,13 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-07 — 4.6.1: critical cross-spawn advisory
+
+- Session start: `npm audit --omit=dev` showed a critical advisory in `cross-spawn` 7.0.6 (under the MCP SDK),
+  published after the 11-30 weekly run (which passed). Shipped alone as a patch before the next feature work.
+
+---
+
 ## 2026-11-29 (later) — 4.6.0: generics, unwraps, loops (HANDOVER §5 item 9)
 
 - Gold set: 17 new edges in all five languages; before 83/96, after 96/96.

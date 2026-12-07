@@ -1,4 +1,4 @@
-# 🧠 Cynapx v4.6.0
+# 🧠 Cynapx v4.6.1
 ### High-Performance AI-Native Code Knowledge Engine for AI Agents
 
 **Cynapx** transforms a codebase into a persistent, queryable knowledge graph of symbols and relationships — giving AI agents real structural understanding that survives session boundaries, context resets, and model restarts.
