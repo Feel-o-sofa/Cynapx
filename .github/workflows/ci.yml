@@ -12,15 +12,24 @@ on:
 
 jobs:
   build-and-test:
-    name: Build and Test (Node ${{ matrix.node-version }})
-    runs-on: ubuntu-latest
+    name: Build and Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        # Phase 35 (TASK-020): Windows joins the test matrix so platform
+        # assumptions (path roots, separators, line endings) are caught in CI.
+        os: [ubuntu-latest, windows-latest]
         # P13-1: Node 20 is EOL (2026-04-30); engines requires >=22
         node-version: [22, 24]
       fail-fast: false
 
     steps:
+      # Keep LF in the checkout so snapshots and fixtures match the repository
+      # bytes (must run before actions/checkout).
+      - name: Disable autocrlf (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v5
 
