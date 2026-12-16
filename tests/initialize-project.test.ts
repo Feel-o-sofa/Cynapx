@@ -9,7 +9,11 @@
  * Covers mode (current / existing / custom) × path (allowed / denied):
  *   - current/existing: explicit paths must live under home dir or cwd.
  *   - custom: home/cwd boundary check is skipped, but system paths are
- *     still rejected via isSystemPath() inside addToRegistry().
+ *     still rejected via isSystemPath().
+ *
+ * S-2 (Phase 35): the system-path / file-system-root check now runs BEFORE any
+ * file-system write (mkdir, anchor file) or project mount. System-path samples
+ * are platform-specific so the suite never creates C:\etc or C:\usr on Windows.
  *
  * HOME is stubbed to a temp dir so the registry (~/.cynapx/registry.json)
  * and any anchor files are written into a throwaway sandbox.
@@ -19,7 +23,33 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
-import { isSystemPath, readRegistry } from '../src/utils/paths';
+import { isFilesystemRoot, isSystemPath, readRegistry } from '../src/utils/paths';
+
+const IS_WIN = process.platform === 'win32';
+
+// S-2: ESM module namespaces cannot be spied on, so `fs` is mocked file-wide
+// with passthrough wrappers. While `fsBlock.active` is true the wrappers record
+// the call and do NOT touch the disk.
+const fsBlock = vi.hoisted(() => ({ active: false, calls: [] as string[] }));
+vi.mock('fs', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('fs')>();
+    const wrap = (name: 'mkdirSync' | 'writeFileSync') => (...args: any[]) => {
+        if (fsBlock.active) {
+            fsBlock.calls.push(name);
+            return undefined;
+        }
+        return (actual[name] as any)(...args);
+    };
+    const overrides = { mkdirSync: wrap('mkdirSync'), writeFileSync: wrap('writeFileSync') };
+    return { ...actual, ...overrides, default: { ...actual, ...overrides } };
+});
+
+/** An existing top-level system directory on this platform. */
+const SYS_DIR = IS_WIN ? 'C:\\Windows' : '/etc';
+/** An existing nested system directory on this platform. */
+const SYS_NESTED = IS_WIN ? 'C:\\Windows\\System32' : '/usr/lib';
+/** The file-system root of the current drive. */
+const FS_ROOT = path.parse(process.cwd()).root;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -74,12 +104,60 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('isSystemPath', () => {
-    it('flags OS-managed directories', () => {
+    it.skipIf(IS_WIN)('flags POSIX OS-managed directories', () => {
         expect(isSystemPath('/etc')).toBe(true);
         expect(isSystemPath('/etc/nginx')).toBe(true);
         expect(isSystemPath('/usr/lib/foo')).toBe(true);
         expect(isSystemPath('/proc/1')).toBe(true);
         expect(isSystemPath('/bin')).toBe(true);
+    });
+
+    it.runIf(IS_WIN)('flags Windows system directories on every drive', () => {
+        expect(isSystemPath('C:\\Windows')).toBe(true);
+        expect(isSystemPath('c:\\windows\\system32')).toBe(true);
+        expect(isSystemPath('C:\\Program Files\\x')).toBe(true);
+        expect(isSystemPath('C:\\Program Files (x86)')).toBe(true);
+        expect(isSystemPath('C:\\ProgramData\\foo')).toBe(true);
+        expect(isSystemPath('D:\\Windows')).toBe(true);
+        expect(isSystemPath('E:\\Program Files\\app')).toBe(true);
+    });
+
+    it.runIf(IS_WIN)('does not treat POSIX prefixes as system paths on Windows (C:\\etc)', () => {
+        expect(isSystemPath('/etc')).toBe(false);
+        expect(isSystemPath('C:\\etc')).toBe(false);
+        expect(isSystemPath('C:\\usr\\lib')).toBe(false);
+    });
+
+    it.runIf(IS_WIN)('does not false-positive on prefix-similar Windows paths', () => {
+        expect(isSystemPath('C:\\WindowsCustom')).toBe(false);
+        expect(isSystemPath('C:\\Program Files Extra\\x')).toBe(false);
+        expect(isSystemPath('C:\\Users\\me\\Windows')).toBe(false);
+    });
+
+    it.runIf(IS_WIN)('honours %SystemRoot% / %ProgramFiles% on a non-standard location', () => {
+        vi.stubEnv('SystemRoot', 'Z:\\OS\\Win\\');
+        vi.stubEnv('ProgramFiles', '  ');
+        expect(isSystemPath('Z:\\OS\\Win')).toBe(true);
+        expect(isSystemPath('Z:\\OS\\Win\\System32')).toBe(true);
+        expect(isSystemPath('Z:\\OS\\WinX')).toBe(false);
+        expect(isSystemPath('Z:\\OS')).toBe(false);
+    });
+
+    it.runIf(IS_WIN)('ignores an env var that points at a drive root', () => {
+        vi.stubEnv('ProgramData', 'C:\\');
+        expect(isSystemPath(fakeHome)).toBe(false);
+    });
+
+    it('flags file-system roots', () => {
+        expect(isFilesystemRoot(FS_ROOT)).toBe(true);
+        expect(isSystemPath(FS_ROOT)).toBe(true);
+        if (IS_WIN) {
+            expect(isSystemPath('C:\\')).toBe(true);
+            expect(isSystemPath('D:\\')).toBe(true);
+        } else {
+            expect(isSystemPath('/')).toBe(true);
+        }
+        expect(isFilesystemRoot(fakeHome)).toBe(false);
     });
 
     it('allows user-writable directories (home, tmp)', () => {
@@ -88,7 +166,7 @@ describe('isSystemPath', () => {
         expect(isSystemPath(process.cwd())).toBe(false);
     });
 
-    it('does not false-positive on prefix-similar paths (/etcetera)', () => {
+    it.skipIf(IS_WIN)('does not false-positive on prefix-similar paths (/etcetera)', () => {
         expect(isSystemPath('/etcetera/project')).toBe(false);
         expect(isSystemPath('/usrland')).toBe(false);
     });
@@ -178,7 +256,7 @@ describe('initialize_project: mode=current', () => {
         const deps = makeDeps();
         const result = await executeTool(
             'initialize_project',
-            { path: '/etc', mode: 'current', zero_pollution: true },
+            { path: SYS_DIR, mode: 'current', zero_pollution: true },
             deps
         );
         expect(result.isError).toBe(true);
@@ -263,24 +341,83 @@ describe('initialize_project: mode=custom', () => {
         expect(readRegistry().some(p => p.path === target)).toBe(true);
     });
 
-    it('still blocks system paths via isSystemPath (addToRegistry guard)', async () => {
+    it('still blocks system paths via isSystemPath', async () => {
         const deps = makeDeps();
-        // '/etc' exists, so no mkdir happens; zero_pollution skips the anchor
-        // file write; the registration guard must refuse the system path.
         await expect(
-            executeTool('initialize_project', { path: '/etc', mode: 'custom', zero_pollution: true }, deps)
+            executeTool('initialize_project', { path: SYS_DIR, mode: 'custom', zero_pollution: true }, deps)
         ).rejects.toThrow(/Refusing to register system path/i);
         expect(deps.onInitialize).not.toHaveBeenCalled();
         expect(deps.markReady).not.toHaveBeenCalled();
-        expect(readRegistry().some(p => p.path === '/etc')).toBe(false);
+        expect(readRegistry().some(p => p.path.toLowerCase() === path.resolve(SYS_DIR).toLowerCase())).toBe(false);
     });
 
-    it('blocks nested system paths too (/usr/lib/...)', async () => {
+    it('blocks nested system paths too', async () => {
         const deps = makeDeps();
-        // Use an existing nested system dir so no directory creation occurs.
         await expect(
-            executeTool('initialize_project', { path: '/usr/lib', mode: 'custom', zero_pollution: true }, deps)
+            executeTool('initialize_project', { path: SYS_NESTED, mode: 'custom', zero_pollution: true }, deps)
         ).rejects.toThrow(/Refusing to register system path/i);
+        expect(deps.onInitialize).not.toHaveBeenCalled();
+    });
+
+    it('blocks the file-system root', async () => {
+        const deps = makeDeps();
+        await expect(
+            executeTool('initialize_project', { path: FS_ROOT, mode: 'custom', zero_pollution: false }, deps)
+        ).rejects.toThrow(/Refusing to register system path.*file-system root/i);
+        expect(deps.onInitialize).not.toHaveBeenCalled();
+    });
+});
+
+// ---------------------------------------------------------------------------
+// S-2: the guard runs before ANY file-system write or project mount
+// ---------------------------------------------------------------------------
+
+describe('initialize_project: system-path guard runs before writes (S-2)', () => {
+    afterEach(() => {
+        fsBlock.active = false;
+        fsBlock.calls.length = 0;
+        vi.restoreAllMocks();
+    });
+
+    it('refuses a non-existent system sub-path without calling mkdirSync/writeFileSync', async () => {
+        const rand = Math.random().toString(36).slice(2, 10);
+        const target = IS_WIN
+            ? `C:\\Windows\\cynapx-nonexistent-${rand}`
+            : `/usr/lib/cynapx-nonexistent-${rand}`;
+        // The fs mock never calls through while active: even if the guard
+        // regressed, nothing would be created on disk.
+        fsBlock.active = true;
+        const deps = makeDeps();
+        await expect(
+            executeTool('initialize_project', { path: target, mode: 'custom', zero_pollution: false }, deps)
+        ).rejects.toThrow(/Refusing to register system path/i);
+        fsBlock.active = false;
+        expect(fsBlock.calls).toEqual([]);
+        expect(deps.onInitialize).not.toHaveBeenCalled();
+    });
+
+    it('sanity: the fs mock does record writes when the guard passes', async () => {
+        const target = path.join(fakeHome, 'proj-fs-mock-sanity');
+        fsBlock.active = true;
+        // The registry's atomic rename fails because its temp file was never
+        // written (blocked) — that error is expected and irrelevant here.
+        await executeTool('initialize_project', { path: target, mode: 'custom', zero_pollution: false }, makeDeps())
+            .catch(() => undefined);
+        fsBlock.active = false;
+        expect(fsBlock.calls).toContain('mkdirSync');
+        expect(fsBlock.calls).toContain('writeFileSync');
+    });
+
+    it('mode=existing checks the path before mountProject', async () => {
+        // cwd is inside the allowed boundary; make the guard see it as a system path
+        // by pointing cwd at the file-system root.
+        const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(FS_ROOT);
+        const deps = makeDeps();
+        await expect(
+            executeTool('initialize_project', { mode: 'existing' }, deps)
+        ).rejects.toThrow(/Refusing to register system path/i);
+        expect(cwdSpy).toHaveBeenCalled();
+        expect(deps.workspaceManager.mountProject).not.toHaveBeenCalled();
         expect(deps.onInitialize).not.toHaveBeenCalled();
     });
 });

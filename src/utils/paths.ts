@@ -11,27 +11,61 @@ import * as fs from 'fs';
 export const ANCHOR_FILE = '.cynapx-config';
 
 /**
- * Known system directory prefixes that should never be registered as projects.
- * These are OS-managed directories (binaries, config, kernel interfaces) that
- * no user project should live inside. User-writable dirs like /tmp and /var
- * are intentionally excluded so that test fixtures and temp workspaces work.
- * Stored as lowercase for case-insensitive comparison.
+ * Known POSIX system directory prefixes that should never be registered as
+ * projects. These are OS-managed directories (binaries, config, kernel
+ * interfaces) that no user project should live inside. User-writable dirs like
+ * /tmp and /var are intentionally excluded so that test fixtures and temp
+ * workspaces work. Stored as lowercase for case-insensitive comparison.
+ *
+ * Only applied when NOT running on win32: on Windows `/etc` resolves to
+ * `C:\etc`, which is an ordinary user-creatable directory.
  */
-const SYSTEM_PATH_PREFIXES: string[] = [
-    // Windows system directories
-    path.normalize('C:\\Windows').toLowerCase(),
-    path.normalize('C:\\Program Files').toLowerCase(),
-    path.normalize('C:\\Program Files (x86)').toLowerCase(),
-    // Unix / macOS OS-managed directories (not user-writable temp dirs)
+const POSIX_SYSTEM_PATH_PREFIXES: string[] = [
     '/usr', '/bin', '/sbin', '/etc', '/lib', '/lib64',
     '/proc', '/sys', '/dev',
     '/system', '/library',
 ];
 
 /**
- * Returns true if the given path is a known system/OS directory that should
- * never be treated as a user project root.
+ * Windows OS-managed top-level directory names, blocked on EVERY drive
+ * (`<drive>:\Windows`, `<drive>:\Program Files`, ...). Lowercase.
  */
+const WINDOWS_SYSTEM_DIR_NAMES: string[] = [
+    'windows',
+    'program files',
+    'program files (x86)',
+    'programdata',
+];
+
+/**
+ * Environment variables that may point at Windows system directories that are
+ * not at a drive's top level (or are on an unusual drive).
+ */
+const WINDOWS_SYSTEM_DIR_ENV_VARS: string[] = [
+    'SystemRoot', 'windir', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData',
+];
+
+/** Lowercase, forward-slash, no trailing separator (except a bare root). */
+function normalizeForCompare(p: string): string {
+    let n = p.toLowerCase().replace(/\\/g, '/');
+    while (n.length > 1 && n.endsWith('/') && !/^[a-z]:\/$/.test(n)) n = n.slice(0, -1);
+    return n;
+}
+
+/** Segment-boundary prefix match on normalized paths. */
+function isSameOrUnder(normalized: string, prefix: string): boolean {
+    return normalized === prefix || normalized.startsWith(prefix.endsWith('/') ? prefix : prefix + '/');
+}
+
+/**
+ * Returns true if `p` resolves to a file-system root (`/`, `C:\`, `D:\`, a UNC
+ * share root). Registering a whole drive as a project is never intended.
+ */
+export function isFilesystemRoot(p: string): boolean {
+    const abs = path.resolve(p);
+    return path.parse(abs).root === abs;
+}
+
 /**
  * H-7: Returns true if `child` is the same path as `parent` or a true
  * descendant of it. Both paths are resolved to absolute first. Containment is
@@ -58,12 +92,37 @@ export function isPathInside(child: string, parent: string): boolean {
     return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+/**
+ * Returns true if the given path is a file-system root or a known system/OS
+ * directory that should never be treated as a user project root.
+ *
+ * - every platform: file-system roots (`/`, `C:\`, `D:\`, ...)
+ * - win32: `Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`
+ *   at the top of any drive, plus `%SystemRoot%` / `%ProgramFiles%` / ... when set
+ * - other platforms: the POSIX prefixes in POSIX_SYSTEM_PATH_PREFIXES
+ */
 export function isSystemPath(p: string): boolean {
-    const normalized = path.resolve(p).toLowerCase().replace(/\\/g, '/');
-    return SYSTEM_PATH_PREFIXES.some(sp => {
-        const spNorm = sp.replace(/\\/g, '/');
-        return normalized === spNorm || normalized.startsWith(spNorm + '/');
-    });
+    if (isFilesystemRoot(p)) return true;
+    const normalized = normalizeForCompare(path.resolve(p));
+
+    if (process.platform === 'win32') {
+        const drive = /^[a-z]:\/(.*)$/.exec(normalized);
+        if (drive) {
+            const rest = drive[1];
+            if (WINDOWS_SYSTEM_DIR_NAMES.some(name => isSameOrUnder(rest, name))) return true;
+        }
+        for (const envName of WINDOWS_SYSTEM_DIR_ENV_VARS) {
+            const value = process.env[envName];
+            if (!value || !value.trim()) continue;
+            const envNorm = normalizeForCompare(path.resolve(value.trim()));
+            // Never let a misconfigured env var (e.g. `C:\`) block a whole drive.
+            if (isFilesystemRoot(envNorm)) continue;
+            if (isSameOrUnder(normalized, envNorm)) return true;
+        }
+        return false;
+    }
+
+    return POSIX_SYSTEM_PATH_PREFIXES.some(sp => isSameOrUnder(normalized, sp));
 }
 
 export function getCentralStorageDir(): string {

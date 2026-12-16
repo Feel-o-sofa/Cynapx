@@ -6,10 +6,23 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { addToRegistry, ANCHOR_FILE, getProjectHash, isPathInside } from '../../utils/paths.js';
+import { addToRegistry, ANCHOR_FILE, getProjectHash, isFilesystemRoot, isPathInside, isSystemPath } from '../../utils/paths.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { ProgressReporter, NOOP_PROGRESS } from './_progress.js';
+
+/**
+ * S-2: refuse system paths and file-system roots BEFORE any file-system write
+ * (mkdir, anchor file) or project mount. `addToRegistry` keeps its own
+ * isSystemPath guard as a second line of defence; this check uses the same
+ * message prefix so callers and tests see one contract.
+ */
+function assertRegistrablePath(target: string): void {
+    if (isSystemPath(target)) {
+        const reason = isFilesystemRoot(target) ? ' (file-system root)' : '';
+        throw new Error(`Refusing to register system path as a project: ${path.resolve(target)}${reason}`);
+    }
+}
 
 // H-6: Module-level mutex flag to prevent concurrent initialization across sessions
 let initializationInProgress = false;
@@ -57,6 +70,7 @@ export const initializeProjectHandler: ToolHandler = {
                 }
             }
             const target = resolvedPath;
+            assertRegistrablePath(target);
             if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
             if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
             addToRegistry(target);
@@ -78,6 +92,7 @@ export const initializeProjectHandler: ToolHandler = {
                 }
             }
             const target = resolvedPath;
+            assertRegistrablePath(target);
             // Mount the project but skip full init if DB already has data.
             await deps.workspaceManager.mountProject(target);
             const hash = getProjectHash(target);
@@ -103,6 +118,7 @@ export const initializeProjectHandler: ToolHandler = {
             // Use args.projectPath / args.path as-is. Skip home/cwd boundary check.
             // Still apply the symlink fix (realpathSync already applied above).
             const target = resolvedPath;
+            assertRegistrablePath(target);
             if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
             if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
             addToRegistry(target);
