@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agent_docs/phase35-plan.md).
+
+### Changed (behaviour changes)
+- **Code bodies are no longer sent to remote embedding providers by default** (S-3) — with `CYNAPX_EMBED_PROVIDER=openai` (any endpoint, including a local one) or an Ollama endpoint that is not `localhost` / `127.x` / `[::1]`, index-time snippets carry the symbol name, type, signature, tags and docstring but not the code body. Set `CYNAPX_EMBED_SEND_SOURCE=1` (exactly `1`) to send bodies again. Bodies are read only from files whose real path is inside the project, so symlinks pointing out of it are not followed. The jina sidecar and loopback Ollama are unchanged. One warning is logged at startup when a remote provider runs without the opt-in. **Remote-provider users who re-embed get vectors without code bodies, so semantic search results can change.**
+- **User language plugins are opt-in** (S-1) — `~/.cynapx/plugins` is loaded only when the server runs with `CYNAPX_ENABLE_PLUGINS=1`. Only `.js` files are loaded (`.ts` is ignored). With the variable unset and the folder present, one warning is logged at startup. **If you use plugins, set `CYNAPX_ENABLE_PLUGINS=1`.**
+- **File-system roots and Windows system directories cannot be registered** (S-2) — `/`, `C:\`, any drive root, and `Windows` / `Program Files` / `Program Files (x86)` / `ProgramData` on every drive (plus `%SystemRoot%`, `%ProgramFiles%`, …) are refused. POSIX system prefixes such as `/etc` now apply only on non-Windows hosts.
+- **`get_setup_context` reports `ALREADY_INITIALIZED` only when a project is active** (S-7) — while the server is PENDING it now reports `INITIALIZATION_REQUIRED`, where it used to report `ALREADY_INITIALIZED`.
+
+### Fixed
+- `initialize_project` checks for system paths before creating the directory, writing the anchor file or mounting the project (S-2); previously a refused path could still be created on disk.
+- `cynapx-admin restore` refuses a backup whose `backup-meta.json` points outside the central storage directory (S-4); `cynapx-admin unregister` updates the registry atomically (S-4).
+- OpenAI and Ollama embedding requests time out after 30 s (`CYNAPX_EMBED_TIMEOUT_MS` to change); a timed-out semantic search falls back to keyword results (S-3).
+- The TypeScript parser re-parses a changed file on Windows (script cache keys normalized).
+
+### Quality
+- CI `build-and-test` runs on `ubuntu-latest` and `windows-latest` (Node 22 and 24).
+- Platform-dependent tests fixed for Windows; `*.snap` pinned to LF via `.gitattributes`. The stdio lifecycle test runs tsx through `node` (no `.cmd` shim) and gives the spawned server a temporary home.
+- Windows local run: 1062 passed, 3 skipped (POSIX-only), 0 failed across 70 files; `tsc --noEmit` clean; integration test 76/76.
+
 ## [4.10.0] - 2026-12-07
 
 ### Changed
