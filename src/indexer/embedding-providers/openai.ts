@@ -31,6 +31,8 @@ function embedTimeoutMs(): number {
  * etc.). Uses native fetch — no SDK dependency.
  */
 export class OpenAIEmbeddingProvider implements EmbeddingProvider {
+    /** S-3: always treated as remote, whatever the endpoint. */
+    readonly isRemote = true;
     private endpoint: string;
     private model: string;
     private apiKey: string;

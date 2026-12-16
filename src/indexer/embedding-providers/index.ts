@@ -74,4 +74,4 @@ export function createEmbeddingProviderFromEnv(env: NodeJS.ProcessEnv = process.
 }
 
 export { OpenAIEmbeddingProvider } from './openai';
-export { OllamaEmbeddingProvider } from './ollama';
+export { OllamaEmbeddingProvider, isLoopbackEndpoint } from './ollama';

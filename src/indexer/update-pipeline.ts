@@ -169,7 +169,8 @@ export class UpdatePipeline {
         private projectPath?: string,
         private graphEngine?: GraphEngine
     ) {
-        this.embeddingManager = new EmbeddingManager(this.db, this.nodeRepo, createEmbeddingProviderFromEnv());
+        // S-3: projectPath bounds which files may be read into embedding snippets.
+        this.embeddingManager = new EmbeddingManager(this.db, this.nodeRepo, createEmbeddingProviderFromEnv(), undefined, this.projectPath);
         if (this.projectPath) {
             this.crossProjectResolver = new CrossProjectResolver(this.nodeRepo, this.projectPath);
         }

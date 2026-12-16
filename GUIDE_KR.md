@@ -241,6 +241,7 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 | `CYNAPX_EMBED_API_KEY` | API 키 (OpenAI 호환 제공자) | `sk-...` |
 | `CYNAPX_EMBED_ENDPOINT` | 베이스 URL 오버라이드 (Azure / vLLM / LM Studio / 자체 호스팅) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | 임베딩 차원 수 | `1536` |
+| `CYNAPX_EMBED_SEND_SOURCE` | `1`이면 **원격** 제공자(OpenAI 호환은 항상, Ollama는 엔드포인트가 `localhost`·`127.x`·`[::1]`이 아닐 때)에 코드 본문(심볼당 최대 1000자)을 보냄. 설정하지 않으면 이름, 시그니처, docstring만 보냄 | `1` |
 
 **지원 제공자:**
 

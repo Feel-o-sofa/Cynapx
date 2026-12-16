@@ -11,6 +11,10 @@ import * as readline from 'readline';
 import * as path from 'path';
 import * as fs from 'fs';
 import { Logger } from '../utils/logger';
+import { isPathInside } from '../utils/paths';
+
+/** S-3: opt-in switch for sending code bodies to a remote embedding provider. */
+export const SEND_SOURCE_ENV_VAR = 'CYNAPX_EMBED_SEND_SOURCE';
 
 /**
  * Reads the source code body for a node directly from its file.
@@ -18,10 +22,21 @@ import { Logger } from '../utils/logger';
  * CodeNode does not store its source, so the body is read at snippet-creation
  * time using file_path/start_line/end_line. Returns null if the file cannot be
  * read (e.g. deleted before re-index). Truncated to maxChars with a '...' suffix.
+ *
+ * S-3: when `realProjectRoot` (an already realpath'd project root) is given,
+ * the file's real path must lie inside it; symlinks that point outside the
+ * project, and file paths outside it, yield null.
  */
-function readSourceBody(node: CodeNode, maxChars: number = 1000): string | null {
+function readSourceBody(node: CodeNode, maxChars: number = 1000, realProjectRoot?: string): string | null {
     try {
-        const content = fs.readFileSync(node.file_path, 'utf8');
+        let filePath = node.file_path;
+        if (realProjectRoot !== undefined) {
+            const absolute = path.isAbsolute(filePath) ? filePath : path.resolve(realProjectRoot, filePath);
+            const realFile = fs.realpathSync(absolute);
+            if (!isPathInside(realFile, realProjectRoot)) return null;
+            filePath = realFile;
+        }
+        const content = fs.readFileSync(filePath, 'utf8');
         const lines = content.split('\n');
         const bodyLines = lines.slice(node.start_line - 1, node.end_line);
         const body = bodyLines.join('\n');
@@ -70,6 +85,10 @@ export interface EmbeddingProvider {
     // H-5: providers backed by external processes (e.g. PythonEmbeddingProvider)
     // implement this to terminate child processes on shutdown.
     dispose?(): void;
+    // S-3: true when the provider sends text off this machine. Code bodies are
+    // then left out of snippets unless CYNAPX_EMBED_SEND_SOURCE=1. Undefined
+    // means local (the jina sidecar, the null provider).
+    readonly isRemote?: boolean;
 }
 
 /**
@@ -377,13 +396,51 @@ export class EmbeddingManager {
         return this._available;
     }
 
+    /** S-3: realpath of projectPath; null when it is missing or cannot be resolved. */
+    private readonly realProjectRoot: string | null;
+    private readonly providerIsRemote: boolean;
+
     constructor(
         private db: Database,
         private nodeRepo: NodeRepository,
         provider?: EmbeddingProvider,
-        private onProviderFallback?: () => void
+        private onProviderFallback?: () => void,
+        projectPath?: string
     ) {
         this.provider = provider || new PythonEmbeddingProvider();
+        this.providerIsRemote = this.provider.isRemote === true;
+        let root: string | null = null;
+        if (projectPath) {
+            try {
+                root = fs.realpathSync(projectPath);
+            } catch {
+                root = null;
+            }
+        }
+        this.realProjectRoot = root;
+        if (this.providerIsRemote && !EmbeddingManager.sendSourceOptIn()) {
+            log.warn(`Remote embedding provider ${this.provider.getModelName()}: code bodies are not sent; set ${SEND_SOURCE_ENV_VAR}=1 to include them.`);
+        }
+    }
+
+    /** S-3: exactly "1" opts in; any other value (0, true, ...) does not. */
+    private static sendSourceOptIn(): boolean {
+        return process.env[SEND_SOURCE_ENV_VAR] === '1';
+    }
+
+    /**
+     * S-3: decides whether a code body may go into a snippet, and under which
+     * boundary. Returns `false` to leave the body out, or the realpath'd
+     * project root to check against (`undefined` = no boundary, the pre-S-3
+     * behaviour, kept for local providers built without a project path).
+     */
+    private sourceBodyBoundary(): string | undefined | false {
+        if (this.providerIsRemote) {
+            if (!EmbeddingManager.sendSourceOptIn()) return false;
+            // A remote provider never gets a body without a project boundary.
+            return this.realProjectRoot ?? false;
+        }
+        return this.realProjectRoot ?? undefined;
     }
 
     public createSnippet(node: CodeNode): string {
@@ -404,9 +461,14 @@ export class EmbeddingManager {
         // P9-1: include a truncated code body for symbols where it adds semantic
         // signal. File/module/package nodes are skipped since they'd embed entire
         // files. Kept last so it has lower attention priority and stays bounded.
+        // S-3: for a remote provider the body is sent only with
+        // CYNAPX_EMBED_SEND_SOURCE=1, and only from inside the project.
         if (node.symbol_type !== 'file' && node.symbol_type !== 'module' && node.symbol_type !== 'package') {
-            const body = readSourceBody(node, 1000);
-            if (body) snippet += `Code:\n${body}\n`;
+            const boundary = this.sourceBodyBoundary();
+            if (boundary !== false) {
+                const body = readSourceBody(node, 1000, boundary);
+                if (body) snippet += `Code:\n${body}\n`;
+            }
         }
 
         return snippet;

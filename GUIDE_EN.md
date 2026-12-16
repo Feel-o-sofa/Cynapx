@@ -241,6 +241,7 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 | `CYNAPX_EMBED_API_KEY` | API key (OpenAI-compatible providers) | `sk-...` |
 | `CYNAPX_EMBED_ENDPOINT` | Base URL override (Azure / vLLM / LM Studio / self-hosted) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | Embedding dimensionality | `1536` |
+| `CYNAPX_EMBED_SEND_SOURCE` | `1` sends code bodies (up to 1000 chars per symbol) to a **remote** provider (OpenAI-compatible always; Ollama unless its endpoint is `localhost` / `127.x` / `[::1]`). Unset: only names, signatures and docstrings are sent | `1` |
 
 **Supported providers:**
 

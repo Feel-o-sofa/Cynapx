@@ -26,10 +26,31 @@ function embedTimeoutMs(): number {
 }
 
 /**
+ * S-3: true only when `endpoint` is a URL whose host is loopback: `localhost`
+ * (any case, optional trailing dot), 127.0.0.0/8, or `[::1]`. Fail-closed:
+ * anything else — including an unparsable URL, `0.0.0.0` and `[::]` — is
+ * remote. WHATWG URL canonicalises IPv4/IPv6 forms (`127.1`, `0x7f.1`,
+ * `[0:0::1]`), so the hostname is compared after parsing, never the raw text.
+ */
+export function isLoopbackEndpoint(endpoint: string): boolean {
+    let host: string;
+    try {
+        host = new URL(endpoint).hostname.toLowerCase();
+    } catch {
+        return false;
+    }
+    if (host === 'localhost' || host === 'localhost.') return true;
+    if (host === '[::1]') return true;
+    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
  * P9-0: Ollama embedding provider. Talks to a local (or remote) Ollama daemon
  * via its `/api/embed` endpoint. Uses native fetch — no SDK dependency.
  */
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
+    /** S-3: remote unless the endpoint host is loopback. */
+    readonly isRemote: boolean;
     private endpoint: string;
     private model: string;
     private dims: number;
@@ -38,6 +59,7 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
         this.endpoint = config.endpoint ?? 'http://localhost:11434';
         this.model = config.model ?? 'nomic-embed-text';
         this.dims = config.dimensions ?? 768;
+        this.isRemote = !isLoopbackEndpoint(this.endpoint);
     }
 
     async generate(text: string): Promise<number[]> {
