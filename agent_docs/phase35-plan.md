@@ -70,3 +70,16 @@ v2에 있던 `zero_pollution` 기본값, PENDING `get_setup_context` 예외, tre
 - **통합 시험 Phase 미추가**: 반출 게이트는 원격 제공자를 설정해야만 동작이 갈려, `scripts/integration-test.js`에 Phase를 더하지 않았다(workflow §6.4와 다름). 단위 시험이 판정 행렬을 덮는다. 추가 여부는 PM이 정한다.
 - `CYNAPX_EMBED_TIMEOUT_MS`는 README·GUIDE의 환경 변수 표에 아직 없다(커밋 8은 코드만).
 - https 강제, 제공자 단일화(`profile.embedding`), 사이드카 중복은 묶음 B, 교차 프로젝트 오탐은 묶음 C, S-5(API 서버)와 `paths.ts` 대소문자 정책 통일은 다음 묶음 후보다.
+
+## 7. 후속: 첫 master CI의 Windows 실패 2건 (2026-12-17)
+
+CI run 49919616190(`9f60882`)에서 windows Node 22와 24가 서로 다른 이유로 실패했다. 브랜치 `fix/phase35-windows-ci-followup`.
+
+- **B. Node 24 job, 시험 13건: 제품 버그.** `UpdatePipeline.resolveNodeId`가 qname의 첫 `:` 앞을 타입 힌트(`class:Base`)로 떼면서 `c:/proj/a.py#f`의 드라이브까지 떼었다. 남은 `/proj/a.py#f`에는 `toCanonical`이 `process.cwd()`의 드라이브를 붙인다. 그래서 cwd와 프로젝트의 드라이브가 같을 때만 우연히 맞았고, 다르면 모든 엣지가 조용히 버려졌다. CI는 저장소가 `D:`, 임시 폴더가 `C:`다.
+  - Node 24와 8.3 단축 이름은 원인이 아니다. Node 22.16.0에서 임시 폴더만 `D:`로 옮기면 CI와 같은 13건이 실패한다.
+  - 수정: 절대 경로로 시작하는 qname에서는 힌트를 떼지 않는다. `toCanonical`의 드라이브 보정은 영향 범위가 넓어 그대로 두었다.
+  - `tests/cross-drive-edges.test.ts`는 stub 파서와 cwd에 없는 드라이브를 써서 임시 폴더 위치와 무관하게 버그를 잡는다(수정 전 2/2 실패 확인).
+  - 이미 엣지 없이 만들어진 인덱스는 major/minor 버전이 바뀔 때만 자동으로 다시 만들어진다. 패치 릴리스로 내면 `--force`가 필요하다.
+- **A. Node 22 job, `npm ci`**: Node 22의 npm에 든 node-gyp 11.5.0이 Visual Studio 2026을 찾지 못한다. prebuild가 없는 `tree-sitter-kotlin`을 컴파일하지 못해 실패했다. `build-native`와 같이 `windows-2022`로 고정했다. Node 24 job도 같은 이미지로 옮겨진다.
+- **검증**(Windows 11, Node 22.16.0): `tsc --noEmit` 통과. 전체 시험은 임시 폴더가 같은 드라이브일 때와 다른 드라이브일 때 모두 71파일, 1064 passed / 3 skipped / 0 failed. 통합 시험 76/76(Docker는 SKIP). 원문은 `C:\Workspace\.collab\results\TASK-020\claude-plan\ci-fix-*.txt`.
+- **미검증**: A의 수정과 Node 24는 push 뒤 CI에서만 확인된다.

@@ -20,9 +20,10 @@ Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agen
 - `cynapx-admin restore` refuses a backup whose `backup-meta.json` points outside the central storage directory (S-4); `cynapx-admin unregister` updates the registry atomically (S-4).
 - OpenAI and Ollama embedding requests time out after 30 s (`CYNAPX_EMBED_TIMEOUT_MS` to change); a timed-out semantic search falls back to keyword results (S-3).
 - The TypeScript parser re-parses a changed file on Windows (script cache keys normalized).
+- **Windows: a project on another drive than the server's working directory got no edges.** Symbols were indexed, but no calls, imports or inheritance, so callers, impact and dead-code results were empty or wrong. An index built that way stays incomplete until it is rebuilt: a major or minor version change rebuilds it on first start, otherwise start once with `--force`.
 
 ### Quality
-- CI `build-and-test` runs on `ubuntu-latest` and `windows-latest` (Node 22 and 24).
+- CI `build-and-test` runs on `ubuntu-latest` and `windows-2022` (Node 22 and 24).
 - Platform-dependent tests fixed for Windows; `*.snap` pinned to LF via `.gitattributes`. The stdio lifecycle test runs tsx through `node` (no `.cmd` shim) and gives the spawned server a temporary home.
 - Windows local run: 1062 passed, 3 skipped (POSIX-only), 0 failed across 70 files; `tsc --noEmit` clean; integration test 76/76.
 
