@@ -79,7 +79,7 @@ CI run 49919616190(`9f60882`)에서 windows Node 22와 24가 서로 다른 이�
   - Node 24와 8.3 단축 이름은 원인이 아니다. Node 22.16.0에서 임시 폴더만 `D:`로 옮기면 CI와 같은 13건이 실패한다.
   - 수정: 절대 경로로 시작하는 qname에서는 힌트를 떼지 않는다. `toCanonical`의 드라이브 보정은 영향 범위가 넓어 그대로 두었다.
   - `tests/cross-drive-edges.test.ts`는 stub 파서와 cwd에 없는 드라이브를 써서 임시 폴더 위치와 무관하게 버그를 잡는다(수정 전 2/2 실패 확인).
-  - 이미 엣지 없이 만들어진 인덱스는 major/minor 버전이 바뀔 때만 자동으로 다시 만들어진다. 패치 릴리스로 내면 `--force`가 필요하다.
-- **A. Node 22 job, `npm ci`**: Node 22의 npm에 든 node-gyp 11.5.0이 Visual Studio 2026을 찾지 못한다. prebuild가 없는 `tree-sitter-kotlin`을 컴파일하지 못해 실패했다. `build-native`와 같이 `windows-2022`로 고정했다. Node 24 job도 같은 이미지로 옮겨진다.
+  - 이미 엣지 없이 만들어진 인덱스는 major/minor 버전이 바뀔 때만 자동으로 다시 만들어진다. 패치 릴리스로 내면 `check_consistency`(`repair: true, force: true`)를 한 번 불러야 한다(엣지를 지운 인덱스에서 복구 확인). `--force`는 `syncWithGit`이 HEAD가 같으면 바로 돌아오므로 아무것도 다시 만들지 않는다. 이것은 4.10.0부터 있던 별도 결함이며 이번 범위 밖이다.
+- **A. Node 22 job, `npm ci`**: Node 22의 npm에 든 node-gyp 11.5.0이 Visual Studio 2026을 찾지 못한다. prebuild가 없는 `tree-sitter-kotlin`을 컴파일하지 못해 실패했다. `build-native`와 같이 `windows-2022`로 고정했다(그 job은 run 49713476253 등에서 Node 22 `npm ci`를 통과했다). Node 24 job도 같은 이미지로 옮겨진다.
 - **검증**(Windows 11, Node 22.16.0): `tsc --noEmit` 통과. 전체 시험은 임시 폴더가 같은 드라이브일 때와 다른 드라이브일 때 모두 71파일, 1064 passed / 3 skipped / 0 failed. 통합 시험 76/76(Docker는 SKIP). 원문은 `C:\Workspace\.collab\results\TASK-020\claude-plan\ci-fix-*.txt`.
 - **미검증**: A의 수정과 Node 24는 push 뒤 CI에서만 확인된다.
