@@ -1878,8 +1878,9 @@ interface ParseResult {
 ### Installation
 
 1. Implement the interface in TypeScript (or compile to `.js`)
-2. Place the compiled `.js` file in `~/.cynapx/plugins/`
-3. Restart Cynapx — the plugin registry auto-discovers and loads all providers in that directory
+2. Place the compiled `.js` file in `~/.cynapx/plugins/` (`.ts` files there are ignored)
+3. Set `CYNAPX_ENABLE_PLUGINS=1` in the server's environment (for example in the `env` block of your MCP client config). Without it, the folder is not loaded and one warning is logged at startup
+4. Restart Cynapx — the plugin registry then discovers and loads all providers in that directory
 
 ### Example
 

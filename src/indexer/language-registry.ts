@@ -43,6 +43,8 @@ export function isCppHeader(filePath: string): boolean {
     }
 }
 
+/** S-1: opt-in switch for loading user plugins from ~/.cynapx/plugins. */
+export const PLUGIN_ENV_VAR = 'CYNAPX_ENABLE_PLUGINS';
 export class LanguageRegistry {
     private static instance: LanguageRegistry;
     private providers: Map<string, LanguageProvider> = new Map();
@@ -63,12 +65,23 @@ export class LanguageRegistry {
             }
         }
 
-        // Automatically scan ~/.cynapx/plugins if it exists
+        // S-1: ~/.cynapx/plugins is scanned only when the user opts in with
+        // CYNAPX_ENABLE_PLUGINS=1. Plugins are loaded with require() and run
+        // in-process, so loading whatever sits in that folder must not be the
+        // default.
         const userPluginDir = path.join(process.env.USERPROFILE || process.env.HOME || '', '.cynapx', 'plugins');
         if (fs.existsSync(userPluginDir)) {
-            this.pluginDirs.push(userPluginDir);
+            if (LanguageRegistry.pluginsEnabled()) {
+                this.pluginDirs.push(userPluginDir);
+            } else {
+                log.warn(`LanguageRegistry: plugin directory ${userPluginDir} exists but plugin loading is disabled. Set ${PLUGIN_ENV_VAR}=1 to load plugins from it.`);
+            }
         }
         this.scanPlugins();
+    }
+
+    private static pluginsEnabled(): boolean {
+        return process.env[PLUGIN_ENV_VAR] === '1';
     }
 
     public static getInstance(): LanguageRegistry {
@@ -85,7 +98,9 @@ export class LanguageRegistry {
             try {
                 const files = fs.readdirSync(dir);
                 for (const file of files) {
-                    if (file.endsWith('.js') || file.endsWith('.ts')) {
+                    // S-1: only compiled `.js` — a `.ts` file cannot be require()d
+                    // by the compiled runtime.
+                    if (file.endsWith('.js')) {
                         const fullPath = path.join(dir, file);
                         this.tryRegisterPlugin(fullPath);
                     }

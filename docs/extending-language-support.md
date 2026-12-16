@@ -27,7 +27,9 @@ Cynapx uses [tree-sitter](https://tree-sitter.github.io/tree-sitter/) to parse s
 - A mapping from query capture names to Cynapx `SymbolType` values
 - (Optionally) import-resolution logic for cross-file dependency edges
 
-The `LanguageRegistry` at startup automatically scans `~/.cynapx/plugins/` and loads any `.js` or `.ts` files it finds there. Every exported class that satisfies the `LanguageProvider` interface is registered automatically — no configuration file is required.
+When plugin loading is enabled, the `LanguageRegistry` scans `~/.cynapx/plugins/` at startup and loads every `.js` file it finds there. Every exported class that satisfies the `LanguageProvider` interface is registered automatically — no configuration file is required.
+
+> **Plugin loading is off by default.** Plugins run inside the Cynapx process with full access, so Cynapx loads them only when you opt in by setting the environment variable `CYNAPX_ENABLE_PLUGINS=1` for the Cynapx server (for example in the `env` block of your MCP client configuration). Any other value, or no value, leaves plugins unloaded; if `~/.cynapx/plugins/` exists in that case, Cynapx logs one warning at startup.
 
 ---
 
@@ -41,7 +43,7 @@ Place your compiled provider file in:
 
 On Windows, `~` resolves to `%USERPROFILE%` (e.g., `C:\Users\yourname`).
 
-The directory is created by you; Cynapx will not create it automatically, but will silently skip it if it does not exist. Only `.js` and `.ts` files are scanned. The registry loads them with `require()`, so compiled CommonJS modules (`.js`) are the most reliable format.
+The directory is created by you; Cynapx will not create it automatically, and skips it if it does not exist. Only `.js` files are scanned: the registry loads them with `require()`, so a plugin must be a compiled CommonJS module. `.ts` files are ignored — compile them first.
 
 ---
 
@@ -287,7 +289,7 @@ When Cynapx successfully loads providers from a plugin file it logs to stderr:
 LanguageRegistry: Registered 1 provider(s) from /home/user/.cynapx/plugins/exemplar-provider.js
 ```
 
-If no such message appears, the file was either not found, failed to `require()`, or exported no class that satisfies the `LanguageProvider` duck-type check.
+If no such message appears, check first that `CYNAPX_ENABLE_PLUGINS=1` is set for the server process; otherwise the file was either not found, failed to `require()`, or exported no class that satisfies the `LanguageProvider` duck-type check.
 
 The registry validates providers with a duck-type check — it verifies that the instance has:
 - An `extensions` array

@@ -97,7 +97,7 @@ Key points:
 
 ## Adding Language Support
 
-Cynapx supports new programming languages through a **language provider** plugin system. A language provider is a class that implements the `LanguageProvider` interface and is installed in `~/.cynapx/plugins/`. The registry scans that directory at startup and automatically registers any valid provider it finds — no configuration file is required.
+Cynapx supports new programming languages through a **language provider** plugin system. A language provider is a class that implements the `LanguageProvider` interface and is installed as a compiled `.js` file in `~/.cynapx/plugins/`. Plugins run in the Cynapx process, so that directory is scanned only when the server starts with `CYNAPX_ENABLE_PLUGINS=1`; the registry then registers any valid provider it finds there — no configuration file is required.
 
 For full instructions, interface documentation, tree-sitter query conventions, and a complete worked example, see:
 
