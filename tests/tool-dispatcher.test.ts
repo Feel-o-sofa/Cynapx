@@ -411,6 +411,27 @@ describe('executeTool: get_setup_context', () => {
         expect(parsed.status).toBe('INITIALIZATION_REQUIRED');
         expect(parsed.embeddings).toBe('disabled');
     });
+
+    // S-7 (TASK-020): PENDING — no active project, but the host is already marked ready.
+    it('reports INITIALIZATION_REQUIRED in PENDING even though getIsInitialized() is true', async () => {
+        const deps = makeDeps({
+            getContext: vi.fn().mockImplementation(() => { throw new Error('No active project in workspace.'); }),
+            getIsInitialized: vi.fn().mockReturnValue(true),
+        } as any);
+        const result = await executeTool('get_setup_context', {}, deps);
+        expect(result.isError).toBeUndefined();
+        expect(JSON.parse(result.content[0].text).status).toBe('INITIALIZATION_REQUIRED');
+    });
+
+    it('reports ALREADY_INITIALIZED and the embeddings state when a project is active', async () => {
+        const deps = makeDeps({
+            getContext: vi.fn().mockReturnValue({ updatePipeline: { embeddingsAvailable: true } }),
+            getIsInitialized: vi.fn().mockReturnValue(false),
+        } as any);
+        const parsed = JSON.parse((await executeTool('get_setup_context', {}, deps)).content[0].text);
+        expect(parsed.status).toBe('ALREADY_INITIALIZED');
+        expect(parsed.embeddings).toBe('enabled');
+    });
 });
 
 // ---------------------------------------------------------------------------

@@ -25,7 +25,10 @@ export const getSetupContextHandler: ToolHandler = {
             : undefined;
 
         const payload: Record<string, unknown> = {
-            status: deps.getIsInitialized() ? 'ALREADY_INITIALIZED' : 'INITIALIZATION_REQUIRED',
+            // S-7: decided by whether a project is actually active. getIsInitialized()
+            // is already true in PENDING (bootstrap marks the host ready before any
+            // project is mounted), which used to report ALREADY_INITIALIZED wrongly.
+            status: setupCtx ? 'ALREADY_INITIALIZED' : 'INITIALIZATION_REQUIRED',
             current_path: process.cwd(),
             registered_projects: registry,
             embeddings: setupCtx?.updatePipeline?.embeddingsAvailable ? 'enabled' : 'disabled',
