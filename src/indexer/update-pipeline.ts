@@ -42,6 +42,8 @@ const spelledLike = (node: CodeNode, name: string) =>
     !node.signature || node.language === 'php' || !node.signature.toLowerCase().startsWith(`${name.toLowerCase()}(`)
     || node.signature.startsWith(name);
 
+/** A qname that starts with a file path: `c:/proj/a.py#f`, `/proj/a.py#f`. */
+const ABSOLUTE_PATH = /^(?:[a-zA-Z]:)?[\\/]/;
 const HEADER_FILE = /\.(?:h|hh|hpp|hxx)$/;
 const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
 
@@ -719,7 +721,10 @@ export class UpdatePipeline {
         }
         let qname = side === 'from' ? edge.from_qname : edge.to_qname;
         let typeHint: string | undefined;
-        if (qname.includes(':')) {
+        // `class:Base`, `package:react`. The colon of an absolute path is not a
+        // hint: cutting `c:` off made toCanonical() put the drive of
+        // process.cwd() back, so a project on another drive got no edges.
+        if (qname.includes(':') && !ABSOLUTE_PATH.test(qname)) {
             const parts = qname.split(':');
             typeHint = parts[0];
             qname = parts.slice(1).join(':');
