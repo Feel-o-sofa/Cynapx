@@ -32,6 +32,8 @@ import {
     readRegistry,
     getRegistryPath,
     getDatabasePath,
+    isValidRestoreTarget,
+    removeFromRegistry,
     ProjectEntry
 } from '../utils/paths';
 import { AuditLogger, AuditEvent } from '../utils/audit-logger';
@@ -377,11 +379,9 @@ function cmdUnregister(name: string, opts: { yes?: boolean }): void {
         return;
     }
 
-    const newRegistry = registry.filter(e => e !== entry);
-    const registryPath = getRegistryPath();
-    const tmpPath = registryPath + '.tmp';
-    fs.writeFileSync(tmpPath, JSON.stringify(newRegistry, null, 2), 'utf8');
-    fs.renameSync(tmpPath, registryPath);
+    // S-4: atomic read-modify-write with a unique temp file and retry-on-conflict
+    // (a fixed `.tmp` name could be clobbered by a concurrent registry writer).
+    removeFromRegistry(entry.path);
 
     new AuditLogger().log('unregister', { project: entry.path });
     console.log(green(`✓ Removed '${entry.name}' from registry.`));
@@ -492,6 +492,14 @@ function cmdRestore(backupPath: string, opts: { yes?: boolean; force?: boolean }
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
         project: string; path: string; db_path: string; created_at: string;
     };
+
+    // S-4: the restore target comes from backup-meta.json, which a backup
+    // directory can carry from anywhere. Only allow a project index DB file
+    // directly inside the central storage dir — checked before the prompt.
+    if (!isValidRestoreTarget(meta.db_path)) {
+        console.error(red(`Refusing to restore: target DB path in backup-meta.json is not a Cynapx index DB in the central storage directory: ${String(meta.db_path)}`));
+        process.exit(1);
+    }
 
     if (!opts.yes) {
         console.log(yellow(`This will restore backup for '${meta.project}' (created ${meta.created_at})`));

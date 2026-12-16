@@ -341,6 +341,28 @@ export function getDatabasePath(projectPath: string): string {
     return path.join(storageDir, `${hash}_v2.db`);
 }
 
+/** File name of a project index DB, as produced by getDatabasePath(). */
+const INDEX_DB_BASENAME = /^[0-9a-f]{32}_v2\.db$/;
+
+/**
+ * S-4: true only if `dbPath` is a plausible project index DB location: a file
+ * named `<md5-hex>_v2.db` DIRECTLY inside the central storage dir (no
+ * sub-directories, no `..` escapes). Used by `cynapx-admin restore` to refuse a
+ * backup whose metadata points the restore at an arbitrary file.
+ */
+export function isValidRestoreTarget(dbPath: unknown): boolean {
+    if (typeof dbPath !== 'string' || dbPath.trim() === '') return false;
+    const resolved = path.resolve(dbPath);
+    if (!INDEX_DB_BASENAME.test(path.basename(resolved))) return false;
+    let parent = path.dirname(resolved);
+    let storage = path.resolve(getCentralStorageDir());
+    if (isCaseInsensitiveFs()) {
+        parent = parent.toLowerCase();
+        storage = storage.toLowerCase();
+    }
+    return parent === storage;
+}
+
 export function toCanonical(s: string): string {
     if (!s) return '';
     let res = s.replace(/\\/g, '/');
