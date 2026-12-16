@@ -64,7 +64,9 @@ describe('P28-1: toCanonical transform behavior (key normalization)', () => {
     it('prepends the cwd root for a leading-slash path (no-op on POSIX) and lowercases', () => {
         // res.startsWith('/') && !startsWith('//') → path.join(root, res); on POSIX
         // the root is '/', so the prepend is idempotent. Lowercasing still applies.
-        expect(toCanonical('/Abs/Path/File.TS')).toBe('/abs/path/file.ts');
+        // On Windows the root is the cwd's drive (e.g. 'C:\\' → 'c:/abs/...').
+        const root = path.parse(process.cwd()).root.toLowerCase().replace(/\\/g, '/');
+        expect(toCanonical('/Abs/Path/File.TS')).toBe(root + 'abs/path/file.ts');
     });
 
     it('guards a // (UNC-like) prefix from cwd prepend and collapses to a single leading slash', () => {

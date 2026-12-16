@@ -154,7 +154,10 @@ describe('isPathInside (H-7)', () => {
         expect(isPathInside(path.join(os.homedir(), '.ssh', 'id_rsa'), parent)).toBe(false);
     });
 
-    it('POSIX: differs by case → not inside (case-sensitive)', () => {
+    // Changing process.platform does not change the `path` module: on a win32
+    // host path.relative() is case-insensitive regardless, so this case can only
+    // be exercised on a POSIX host.
+    it.skipIf(process.platform === 'win32')('POSIX: differs by case → not inside (case-sensitive)', () => {
         vi.stubGlobal('process', { ...process, platform: 'linux' });
         expect(isPathInside(parent.toUpperCase(), parent)).toBe(false);
     });

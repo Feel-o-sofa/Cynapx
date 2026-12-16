@@ -1,0 +1,3 @@
+# Vitest snapshots are stored with LF; keep the working tree LF too so a
+# test run on a core.autocrlf=true checkout does not rewrite them.
+*.snap text eol=lf

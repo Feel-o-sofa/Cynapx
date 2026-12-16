@@ -24,11 +24,38 @@ import * as os from 'os';
 import * as path from 'path';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const TSX = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
+// Run tsx's CLI through the current node binary instead of the
+// `node_modules/.bin/tsx` shim: on Windows that shim is a `.cmd` file, which
+// `spawn` cannot start without a shell (ENOENT). Going through node directly
+// also means signals and stdin EOF reach the server process itself.
+const TSX_CLI = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+
+function spawnTsx(args: string[], env: NodeJS.ProcessEnv) {
+    return spawn(process.execPath, [TSX_CLI, ...args], {
+        cwd: REPO_ROOT,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+    });
+}
 
 let projectDir: string;
+// The spawned server registers projects in ~/.cynapx/registry.json; give it a
+// throwaway home (HOME for POSIX, USERPROFILE for os.homedir() on Windows) so
+// the suite never writes to the developer's real registry.
+let sandboxHome: string;
+
+function serverEnv(): NodeJS.ProcessEnv {
+    return {
+        ...process.env,
+        HOME: sandboxHome,
+        USERPROFILE: sandboxHome,
+        CYNAPX_EMBED_PROVIDER: 'null',
+        CYNAPX_LOG_LEVEL: 'silent',
+    };
+}
 
 beforeAll(() => {
+    sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-stdio-home-'));
     // No .cynapx-config anchor: the server starts in PENDING mode, which keeps
     // the test fast and leaves no index behind.
     projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-stdio-'));
@@ -36,14 +63,11 @@ beforeAll(() => {
 
 afterAll(() => {
     fs.rmSync(projectDir, { recursive: true, force: true });
+    fs.rmSync(sandboxHome, { recursive: true, force: true });
 });
 
 function startServer() {
-    return spawn(TSX, ['src/bootstrap.ts', '--path', projectDir, '--no-index', '--no-watch'], {
-        cwd: REPO_ROOT,
-        env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'silent' },
-        stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    return spawnTsx(['src/bootstrap.ts', '--path', projectDir, '--no-index', '--no-watch'], serverEnv());
 }
 
 describe('stdio MCP lifecycle (source runner)', () => {
@@ -106,11 +130,7 @@ describe('stdio MCP startup order', () => {
     it('connects the stdio transport before the initial index sync starts', async () => {
         // A first index can outlast a client's connect timeout (30 s in Claude
         // Code), so `initialize` must not wait for it. Tools gate on readiness.
-        const child = spawn(TSX, ['src/bootstrap.ts', '--path', indexedProject, '--no-watch'], {
-            cwd: REPO_ROOT,
-            env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'silent' },
-            stdio: ['pipe', 'pipe', 'pipe'],
-        });
+        const child = spawnTsx(['src/bootstrap.ts', '--path', indexedProject, '--no-watch'], serverEnv());
         let stderr = '';
         child.stderr.on('data', d => { stderr += d.toString(); });
         const exited = new Promise<number | null>(resolve => child.on('exit', code => resolve(code)));

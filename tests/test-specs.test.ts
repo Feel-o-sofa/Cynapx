@@ -19,6 +19,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { TypeScriptParser } from '../src/indexer/typescript-parser';
+import { toCanonical } from '../src/utils/paths';
 import { getRelatedTestsHandler } from '../src/server/tools/get-related-tests';
 import { getSymbolDetailsHandler } from '../src/server/tools/get-symbol-details';
 import type { CodeNode } from '../src/types';
@@ -146,7 +147,9 @@ describe('Calculator — arithmetic', () => {
         expect(titles).toContain('adds two numbers');
         expect(titles).toContain('multiplies');
         // Target resolves to the leading PascalCase identifier of the describe.
-        expect(specs[0].targetQname).toBe('/src/calc.ts#Calculator');
+        // The qname uses the canonical file key (on Windows the leading '/' gets
+        // the cwd drive prepended, e.g. 'c:/src/calc.ts').
+        expect(specs[0].targetQname).toBe(toCanonical('/src/calc.ts') + '#Calculator');
     });
 
     it('captures expect() assertions', () => {
@@ -199,7 +202,7 @@ describe('OuterThing', () => {
 `;
         const specs = extractSpecs(content, '/tests/calc.test.ts', '/src/calc.ts');
         const adds = specs.find(s => s.title === 'adds');
-        expect(adds.targetQname).toBe('/src/calc.ts#Calculator');
+        expect(adds.targetQname).toBe(toCanonical('/src/calc.ts') + '#Calculator');
     });
 
     it('does not leak assertions across sibling it() blocks', () => {
