@@ -385,4 +385,30 @@ describe('O-4: TypeScriptParser reuses an incremental Program', () => {
 
         fs.rmSync(dir, { recursive: true, force: true });
     });
+
+    it('re-parses after a change whether the path uses \\ or / separators', async () => {
+        // TASK-020: the host is queried with '/' paths while callers may pass
+        // native '\\' paths (Windows). Both forms must see the version bump.
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'o4-sep-'));
+        const f = writeTmp(dir, 'sep.ts', 'export function s1(): number { return 1; }\n');
+        // A '\\' path is only a valid path on Windows; on POSIX both forms are '/'.
+        const back = process.platform === 'win32' ? f.replace(/\//g, '\\') : f;
+        const fwd = f.replace(/\\/g, '/');
+
+        const parser = new TypeScriptParser();
+        const d1 = await parser.parse(back, 'c1', 1);
+        expect(d1.nodes.some(n => n.qualified_name.endsWith('#s1'))).toBe(true);
+
+        fs.writeFileSync(f, 'export function s2(): number { return 2; }\n', 'utf8');
+        const d2 = await parser.parse(back, 'c2', 2);
+        expect(d2.nodes.some(n => n.qualified_name.endsWith('#s2'))).toBe(true);
+        expect(d2.nodes.some(n => n.qualified_name.endsWith('#s1'))).toBe(false);
+
+        fs.writeFileSync(f, 'export function s3(): number { return 3; }\n', 'utf8');
+        const d3 = await parser.parse(fwd, 'c3', 3);
+        expect(d3.nodes.some(n => n.qualified_name.endsWith('#s3'))).toBe(true);
+        expect(d3.nodes.some(n => n.qualified_name.endsWith('#s2'))).toBe(false);
+
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
 });

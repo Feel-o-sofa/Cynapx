@@ -28,6 +28,18 @@ const PARSER_COMPILER_OPTIONS: ts.CompilerOptions = {
     lib: ['lib.esnext.d.ts']
 };
 
+/**
+ * Cache key for the LanguageService script maps. The host is queried with
+ * TypeScript's normalized file names ('/' separators), while callers pass native
+ * paths ('\\' on Windows). Without one shared key the host never saw a version
+ * bump on Windows and kept serving the stale snapshot. win32 file systems are
+ * case-insensitive, so the key is case-folded there too.
+ */
+function normalizeKey(p: string): string {
+    const slashed = p.replace(/\\/g, '/');
+    return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
+}
+
 export class TypeScriptParser implements CodeParser {
     private program: ts.Program | null = null;
     private typeChecker: ts.TypeChecker | null = null;
@@ -58,14 +70,15 @@ export class TypeScriptParser implements CodeParser {
 
         const host: ts.LanguageServiceHost = {
             getScriptFileNames: () => (this.currentFile ? [this.currentFile] : []),
-            getScriptVersion: (fileName) => this.scriptVersions.get(fileName) ?? '0',
+            getScriptVersion: (fileName) => this.scriptVersions.get(normalizeKey(fileName)) ?? '0',
             getScriptSnapshot: (fileName) => {
-                const cached = this.scriptSnapshots.get(fileName);
+                const key = normalizeKey(fileName);
+                const cached = this.scriptSnapshots.get(key);
                 if (cached) return cached;
                 if (!fs.existsSync(fileName)) return undefined;
                 try {
                     const snapshot = ts.ScriptSnapshot.fromString(fs.readFileSync(fileName, 'utf8'));
-                    this.scriptSnapshots.set(fileName, snapshot);
+                    this.scriptSnapshots.set(key, snapshot);
                     return snapshot;
                 } catch {
                     return undefined;
@@ -93,21 +106,23 @@ export class TypeScriptParser implements CodeParser {
      */
     private refreshProgram(filePath: string): void {
         const ls = this.ensureLanguageService();
-        this.currentFile = filePath;
+        // TypeScript's own file-name form ('/' separators, case preserved).
+        this.currentFile = filePath.replace(/\\/g, '/');
+        const key = normalizeKey(filePath);
 
         // Drop any cached snapshot for this file and re-read it, bumping the
         // version iff the content differs from what the service last parsed.
-        this.scriptSnapshots.delete(filePath);
+        this.scriptSnapshots.delete(key);
         let content = '';
         try {
             content = fs.readFileSync(filePath, 'utf8');
         } catch {
             content = '';
         }
-        this.scriptSnapshots.set(filePath, ts.ScriptSnapshot.fromString(content));
+        this.scriptSnapshots.set(key, ts.ScriptSnapshot.fromString(content));
         const versionKey = `len:${content.length}:hash:${this.cheapHash(content)}`;
-        if (this.scriptVersions.get(filePath) !== versionKey) {
-            this.scriptVersions.set(filePath, versionKey);
+        if (this.scriptVersions.get(key) !== versionKey) {
+            this.scriptVersions.set(key, versionKey);
         }
 
         this.program = ls.getProgram() ?? null;
