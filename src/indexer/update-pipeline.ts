@@ -544,6 +544,11 @@ export class UpdatePipeline {
             const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
             if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
         }
+        // One that is gone from disk gets its own DELETE event. The TypeScript
+        // parser would store it as an empty file until then.
+        for (const [key, event] of dependents) {
+            if (!fs.existsSync(event.file_path)) dependents.delete(key);
+        }
         if (dependents.size === 0) return [];
         log.info(`Resolving ${dependents.size} unchanged file(s) again that refer to symbols added, changed or removed.`);
         return (await this.parseEvents([...dependents.values()], version)).filter(r => r.status === 'success');
@@ -867,11 +872,15 @@ export class UpdatePipeline {
         const latest = new Map(events.map(e => [toCanonical(e.file_path), e]));
         return [...latest.values()].flatMap((event): FileChangeEvent[] => {
             const stored = this.nodeRepo.getNodesByFilePath(event.file_path);
-            if (!fs.existsSync(event.file_path)) {
-                return stored.length > 0 ? [{ ...event, event: 'DELETE' }] : [];
+            let onDisk: string | undefined;
+            try {
+                if (fs.statSync(event.file_path).isFile()) onDisk = calculateFileChecksum(event.file_path);
+            } catch {
+                // Gone, also when it went between the two calls. One such file
+                // must not cost the others their update.
             }
-            const checksum = stored.find(n => n.symbol_type === 'file')?.checksum;
-            if (checksum !== undefined && checksum === calculateFileChecksum(event.file_path)) return [];
+            if (!onDisk) return stored.length > 0 ? [{ ...event, event: 'DELETE' }] : [];
+            if (stored.find(n => n.symbol_type === 'file')?.checksum === onDisk) return [];
             return [{ ...event, event: event.event === 'DELETE' ? 'ADD' : event.event }];
         });
     }

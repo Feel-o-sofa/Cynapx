@@ -185,6 +185,18 @@ describe('incremental index equals a fresh index', () => {
         ]);
     });
 
+    it('a caller that is gone from disk, but not reported yet, is not stored as an empty file', async () => {
+        write(TS);
+        const index = openIndex();
+        await index.store({ 'util.ts': 'ADD', 'main.ts': 'ADD' });
+        fs.rmSync(at('main.ts'));
+        write({ 'util.ts': 'export function renamed() { return 1; }\n' });
+        await index.store({ 'util.ts': 'MODIFY' });
+        expect(index.fans().join()).toContain('main.ts#run');
+        await index.store({ 'main.ts': 'DELETE' });
+        expect(index.fans().join()).not.toContain('main.ts');
+    });
+
     it('the same file twice in one batch stores its edges once', async () => {
         write(PY);
         const index = openIndex();
