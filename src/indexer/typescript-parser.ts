@@ -5,6 +5,7 @@
  */
 import * as ts from 'typescript';
 import * as fs from 'fs';
+import * as path from 'path';
 import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
 
 /** Augments ts.Symbol with the optional `parent` property used internally by the TS compiler */
@@ -40,6 +41,15 @@ function normalizeKey(p: string): string {
     return process.platform === 'win32' ? slashed.toLowerCase() : slashed;
 }
 
+/** Directory of TypeScript's lib.*.d.ts files, as a cache key prefix. */
+const LIB_DIR = `${normalizeKey(path.dirname(ts.getDefaultLibFilePath(PARSER_COMPILER_OPTIONS)))}/`;
+
+/** Modification time and size of a file; undefined when it does not exist. */
+function diskStamp(fileName: string): string | undefined {
+    const stat = fs.statSync(fileName, { throwIfNoEntry: false });
+    return stat?.isFile() ? `${stat.mtimeMs}:${stat.size}` : undefined;
+}
+
 export class TypeScriptParser implements CodeParser {
     private program: ts.Program | null = null;
     private typeChecker: ts.TypeChecker | null = null;
@@ -60,6 +70,12 @@ export class TypeScriptParser implements CodeParser {
     private scriptVersions: Map<string, string> = new Map();
     // Snapshot/content cache keyed by file path for the current root file.
     private scriptSnapshots: Map<string, ts.IScriptSnapshot> = new Map();
+    // What was on disk (mtime and size) when a file's snapshot was taken.
+    private scriptStamps: Map<string, string> = new Map();
+    // Files compared with the disk during the current batch, and that batch's version.
+    private checkedScripts: Set<string> = new Set();
+    private checkedVersion: number | null = null;
+    private recheckImports = false;
 
     public supports(filePath: string): boolean {
         return filePath.endsWith('.ts') || filePath.endsWith('.js');
@@ -68,22 +84,21 @@ export class TypeScriptParser implements CodeParser {
     private ensureLanguageService(): ts.LanguageService {
         if (this.languageService) return this.languageService;
 
-        const host: ts.LanguageServiceHost = {
+        // The service reads hasInvalidatedResolutions, but its host type omits it.
+        const host: ts.LanguageServiceHost & Pick<ts.CompilerHost, 'hasInvalidatedResolutions'> = {
             getScriptFileNames: () => (this.currentFile ? [this.currentFile] : []),
-            getScriptVersion: (fileName) => this.scriptVersions.get(normalizeKey(fileName)) ?? '0',
-            getScriptSnapshot: (fileName) => {
-                const key = normalizeKey(fileName);
-                const cached = this.scriptSnapshots.get(key);
-                if (cached) return cached;
-                if (!fs.existsSync(fileName)) return undefined;
-                try {
-                    const snapshot = ts.ScriptSnapshot.fromString(fs.readFileSync(fileName, 'utf8'));
-                    this.scriptSnapshots.set(key, snapshot);
-                    return snapshot;
-                } catch {
-                    return undefined;
-                }
+            getScriptVersion: (fileName) => {
+                this.refreshImportedScript(fileName);
+                return this.scriptVersions.get(normalizeKey(fileName)) ?? '0';
             },
+            getScriptSnapshot: (fileName) => {
+                this.refreshImportedScript(fileName);
+                return this.scriptSnapshots.get(normalizeKey(fileName));
+            },
+            // An import that did not resolve may by now: its file was created.
+            // Without this the service reuses the failed lookup for as long as
+            // the importing file stays the same.
+            hasInvalidatedResolutions: () => this.recheckImports,
             getCurrentDirectory: () => process.cwd(),
             getCompilationSettings: () => PARSER_COMPILER_OPTIONS,
             getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
@@ -99,31 +114,70 @@ export class TypeScriptParser implements CodeParser {
     }
 
     /**
+     * Re-reads a file the parsed one imports when it changed on disk. It may
+     * have been edited or deleted since its snapshot was taken, and another
+     * worker may have been the one to parse it: with the old snapshot, calls
+     * into it resolve to what it used to contain. Compared once per batch.
+     */
+    private refreshImportedScript(fileName: string): void {
+        const key = normalizeKey(fileName);
+        if (this.checkedScripts.has(key)) return;
+        this.checkedScripts.add(key);
+        // The compiler's own lib files do not change under a running server.
+        if (this.scriptSnapshots.has(key) && key.startsWith(LIB_DIR)) return;
+        const stamp = diskStamp(fileName);
+        if (stamp !== undefined && stamp === this.scriptStamps.get(key)) return;
+        let content: string | undefined;
+        try {
+            content = stamp === undefined ? undefined : fs.readFileSync(fileName, 'utf8');
+        } catch {
+            content = undefined;
+        }
+        this.storeScript(key, content, stamp);
+    }
+
+    /** Records a file's content (undefined: it does not exist) and the version the service compares. */
+    private storeScript(key: string, content: string | undefined, stamp: string | undefined): void {
+        if (stamp === undefined) this.scriptStamps.delete(key); else this.scriptStamps.set(key, stamp);
+        if (content === undefined) {
+            this.scriptSnapshots.delete(key);
+            this.scriptVersions.set(key, 'missing');
+            return;
+        }
+        const version = `len:${content.length}:hash:${this.cheapHash(content)}`;
+        if (this.scriptSnapshots.has(key) && this.scriptVersions.get(key) === version) return;
+        this.scriptSnapshots.set(key, ts.ScriptSnapshot.fromString(content));
+        this.scriptVersions.set(key, version);
+    }
+
+    /**
      * O-4: points the persistent LanguageService at `filePath` as its single root
      * script and refreshes the cached Program/TypeChecker. The script version is
      * bumped when the file's content changes (or it is first seen) so the
      * incremental program re-parses only what actually changed.
      */
-    private refreshProgram(filePath: string): void {
+    private refreshProgram(filePath: string, version: number): void {
         const ls = this.ensureLanguageService();
         // TypeScript's own file-name form ('/' separators, case preserved).
         this.currentFile = filePath.replace(/\\/g, '/');
         const key = normalizeKey(filePath);
 
-        // Drop any cached snapshot for this file and re-read it, bumping the
-        // version iff the content differs from what the service last parsed.
-        this.scriptSnapshots.delete(key);
+        this.recheckImports = version !== this.checkedVersion;
+        if (version !== this.checkedVersion) {
+            this.checkedVersion = version;
+            this.checkedScripts.clear();
+        }
+        // The parsed file itself is always read. Its stamp is taken first: an
+        // edit between the two is then seen as a change next time.
+        const stamp = diskStamp(filePath);
         let content = '';
         try {
             content = fs.readFileSync(filePath, 'utf8');
         } catch {
             content = '';
         }
-        this.scriptSnapshots.set(key, ts.ScriptSnapshot.fromString(content));
-        const versionKey = `len:${content.length}:hash:${this.cheapHash(content)}`;
-        if (this.scriptVersions.get(key) !== versionKey) {
-            this.scriptVersions.set(key, versionKey);
-        }
+        this.storeScript(key, content, stamp);
+        this.checkedScripts.add(key);
 
         this.program = ls.getProgram() ?? null;
         this.typeChecker = this.program ? this.program.getTypeChecker() : null;
@@ -139,7 +193,7 @@ export class TypeScriptParser implements CodeParser {
     }
 
     public async parse(filePath: string, commit: string, version: number): Promise<DeltaGraph> {
-        this.refreshProgram(filePath);
+        this.refreshProgram(filePath, version);
         const sourceFile = this.program!.getSourceFile(filePath);
         if (!sourceFile) throw new Error(`Source file not found: ${filePath}`);
 
