@@ -22,6 +22,14 @@ export class DiffFailedError extends Error {
     }
 }
 
+/** Thrown when git cannot list files, so that a failure is not read as "no files". */
+export class ListFilesFailedError extends Error {
+    constructor(cause: unknown) {
+        super(`git ls-files failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        this.name = 'ListFilesFailedError';
+    }
+}
+
 /**
  * GitService provides information about git commits for files.
  */
@@ -177,25 +185,31 @@ export class GitService {
     }
 
     /**
-     * Paths of a `-z` listing, under their real names: without -z git quotes a
-     * non-ASCII name (`"\355\225\234.py"`), so the file was taken for one no
-     * parser handles. A file with a merge conflict is listed once per stage.
+     * Paths from `git ls-files -z`, under their real names: without -z git
+     * quotes a non-ASCII name (`"\355\225\234.py"`), so the file was taken for
+     * one no parser handles. A file with a merge conflict is listed once per
+     * stage. Throws {@link ListFilesFailedError} when git fails.
      */
-    private splitPaths(raw: string): string[] {
-        return [...new Set(raw.split('\0').filter(f => f.length > 0))];
+    private async listFiles(...args: string[]): Promise<string[]> {
+        try {
+            const raw = await this.git.raw(['ls-files', '-z', ...args]);
+            return [...new Set(raw.split('\0').filter(f => f.length > 0))];
+        } catch (error) {
+            throw new ListFilesFailedError(error);
+        }
     }
 
     /**
      * Returns all files currently tracked by git (git ls-files).
-     * Used for full initial indexing when no previous indexed commit exists.
+     * Used for a full scan, e.g. when no previous indexed commit exists.
      */
     public async getAllTrackedFiles(): Promise<string[]> {
-        try {
-            return this.splitPaths(await this.git.raw(['ls-files', '-z']));
-        } catch (error) {
-            log.error('Failed to list tracked files:', { detail: error });
-            return [];
-        }
+        return this.listFiles();
+    }
+
+    /** Returns the files git neither tracks nor ignores. */
+    public async getUntrackedFiles(): Promise<string[]> {
+        return this.listFiles('--others', '--exclude-standard');
     }
 
     /**

@@ -42,6 +42,7 @@ export class WorkerPool implements Disposable {
     private workerPath: string;
     /** When running from .ts source: a CJS bootstrap evaluated as the worker entry. */
     private workerSourceBootstrap?: string;
+    private _disposed = false;
 
     constructor(private size: number = os.cpus().length, { maxQueueSize = 100 }: { maxQueueSize?: number } = {}) {
         this._maxQueueSize = maxQueueSize;
@@ -69,6 +70,11 @@ export class WorkerPool implements Disposable {
      */
     public get maxQueueSize(): number {
         return this._maxQueueSize;
+    }
+
+    /** True once the pool is closed: tasks fail because of that, not because of their file. */
+    public get disposed(): boolean {
+        return this._disposed;
     }
 
     /**
@@ -141,6 +147,9 @@ export class WorkerPool implements Disposable {
     }
 
     public runTask(task: any): Promise<any> {
+        // With no worker left to take it, the task would stay pending forever.
+        if (this._disposed) return Promise.reject(new Error('WorkerPool disposed'));
+
         // Backpressure: reject immediately when the queue is full
         if (this.queue.length >= this._maxQueueSize) {
             return Promise.reject(new Error(
@@ -175,6 +184,7 @@ export class WorkerPool implements Disposable {
     }
 
     public dispose(): void {
+        this._disposed = true;
         // Cancel any queued tasks that never started
         for (const entry of this.queue) {
             if (!entry.settled) {

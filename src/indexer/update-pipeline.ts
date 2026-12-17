@@ -8,10 +8,12 @@ import * as path from 'path';
 import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
-import { GitService, DiffFailedError } from './git-service';
+import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
 import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
 import { toCanonical } from '../utils/paths';
+import { FileFilter } from '../utils/file-filter';
+import { loadProfile } from '../utils/profile';
 import { CrossProjectResolver } from './cross-project-resolver';
 import { StructuralTagger } from './structural-tagger';
 import { EmbeddingManager } from './embedding-manager';
@@ -149,6 +151,26 @@ function moduleNames(file: string): string[] {
 }
 
 const log = new Logger('UpdatePipeline');
+
+export type RefusalReason = 'git-list-failed' | 'no-files' | 'all-parses-failed' | 'pool-closed';
+
+/**
+ * How a sync ended. `refused` means nothing was written and the index is as it
+ * was: replacing it would have lost data. It is a value and not an exception
+ * because the server keeps serving the old index; an exception stays what it
+ * was, an unexpected failure.
+ */
+export type SyncOutcome =
+    | { status: 'complete'; failedFiles: string[] }
+    | { status: 'refused'; reason: RefusalReason; message: string };
+
+const COMPLETE: SyncOutcome = { status: 'complete', failedFiles: [] };
+
+function refuse(reason: RefusalReason, message: string): SyncOutcome {
+    log.error(`[UpdatePipeline] Index left unchanged: ${message}`);
+    return { status: 'refused', reason, message };
+}
+
 /**
  * UpdatePipeline manages the incremental update process for the knowledge graph.
  */
@@ -398,7 +420,17 @@ export class UpdatePipeline {
         }
     }
 
-    public async processBatch(events: FileChangeEvent[], version: number, targetCommit?: string): Promise<void> {
+    /**
+     * Parses the files of a batch, then stores them in one transaction.
+     *
+     * With `replaceAll` the events describe the whole project: the same
+     * transaction first empties the index, so a reader or a crash sees either
+     * the old index or the new one.
+     */
+    public async processBatch(
+        events: FileChangeEvent[], version: number, targetCommit?: string,
+        { replaceAll = false }: { replaceAll?: boolean } = {}
+    ): Promise<SyncOutcome> {
         log.error(`Processing batch of ${events.length} files...`);
 
         type BatchResult =
@@ -434,6 +466,13 @@ export class UpdatePipeline {
         }
 
         const results = allResults;
+        const failedFiles = results.filter(r => r.status === 'error').map(r => r.event.file_path);
+        const poolClosed = () => refuse('pool-closed', 'the server is shutting down.');
+        if (this.workerPool?.disposed) return poolClosed();
+        if (replaceAll && failedFiles.length > 0 && !results.some(r => r.status === 'success')) {
+            return refuse('all-parses-failed', `none of the ${failedFiles.length} file(s) could be parsed.`);
+        }
+
         const skipped = results.filter(r => r.status === 'skipped').length;
         if (skipped > 0) log.info(`Skipped ${skipped} file(s) with no parser.`);
 
@@ -449,6 +488,11 @@ export class UpdatePipeline {
         let resolveLock: () => void;
         this.writeLock = new Promise((resolve) => { resolveLock = resolve; });
         await previousLock;
+        // The pool closes right before the database does.
+        if (this.workerPool?.disposed) {
+            resolveLock!();
+            return poolClosed();
+        }
 
         const symbolCache = new Map<string, number>();
         // A-4: node ids touched by this batch (created/replaced nodes + endpoints
@@ -460,6 +504,7 @@ export class UpdatePipeline {
 
         try {
             this.db.prepare('BEGIN').run();
+            if (replaceAll) this.clearIndex();
 
             // Pass 1: Definitions
             for (const res of results) {
@@ -512,26 +557,27 @@ export class UpdatePipeline {
             // (the triggers already maintained them incrementally).
             this.recomputeFanMetrics(changedNodeIds);
 
+            // H-7: only advance the watermark if every file in the batch was
+            // processed. Failed files are left out of the new watermark so the
+            // next syncWithGit() retries them. Part of the transaction: a crash
+            // cannot leave new rows with an old watermark.
+            if (targetCommit && this.metadataRepo && failedFiles.length === 0) {
+                this.metadataRepo.setLastIndexedCommit(targetCommit);
+            }
+
             this.db.prepare('COMMIT').run();
             this.graphEngine?.invalidateCache();
 
-            // H-7: only advance the watermark once the transaction has committed
-            // successfully, and only if every file in the batch was processed.
-            // Failed files are left out of the new watermark so the next
-            // syncWithGit() retries them via the same diff range.
-            const failedFiles = results.filter((r): r is Extract<BatchResult, { status: 'error' }> => r.status === 'error');
-            if (targetCommit && this.metadataRepo) {
-                if (failedFiles.length === 0) {
-                    this.metadataRepo.setLastIndexedCommit(targetCommit);
-                } else {
-                    log.error(`[UpdatePipeline] Skipping lastIndexedCommit advance to ${targetCommit}: ${failedFiles.length} file(s) failed and will be retried — ${failedFiles.map(f => f.event.file_path).join(', ')}`);
-                }
+            if (targetCommit && failedFiles.length > 0) {
+                const retry = replaceAll ? 'the next start rebuilds the whole index' : 'they will be retried';
+                log.error(`[UpdatePipeline] Skipping lastIndexedCommit advance to ${targetCommit}: ${failedFiles.length} file(s) failed and ${retry} — ${failedFiles.join(', ')}`);
             }
 
             // Trigger embedding update in background
             this.embeddingManager.refreshAll().catch(err => {
                 log.error(`[UpdatePipeline] Background embedding refresh failed: ${err}`);
             });
+            return { status: 'complete', failedFiles };
         } catch (error) {
             if (this.db.inTransaction) this.db.prepare('ROLLBACK').run();
             throw error;
@@ -541,6 +587,25 @@ export class UpdatePipeline {
             this.crossProjectResolver?.endBatch();
             resolveLock!();
         }
+    }
+
+    /**
+     * Empties the index inside the caller's transaction. Annotations and the
+     * declared architecture are the user's, not derived from the code: they stay.
+     */
+    private clearIndex(): void {
+        this.db.prepare('DELETE FROM edges').run();
+        // O-9: node_embeddings (vec0) has no FK cascade — clear it explicitly.
+        try { this.db.prepare('DELETE FROM node_embeddings').run(); } catch (err) {
+            if (!(err instanceof Error) || !err.message.includes('no such table')) throw err;
+        }
+        for (const table of ['nodes', 'logical_clusters', 'test_specs']) {
+            this.db.prepare(`DELETE FROM ${table}`).run();
+        }
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit'").run();
+        // The triggers only subtract what was deleted, so a count that had
+        // drifted would stay off by the same amount.
+        this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
     }
 
     public async applyDelta(filePath: string, delta: DeltaGraph, type: ChangeType): Promise<void> {
@@ -637,46 +702,69 @@ export class UpdatePipeline {
         }
     }
 
-    public async syncWithGit(projectPath: string): Promise<void> {
-        if (!this.metadataRepo || !this.gitService) return;
+    /**
+     * Brings the index up to date with HEAD. `full` rebuilds it from every file
+     * even when HEAD has not moved. A full scan always replaces the index, also
+     * when it is a fallback: adding to the old rows would keep those of files
+     * deleted since.
+     */
+    public async syncWithGit(projectPath: string, { full = false }: { full?: boolean } = {}): Promise<SyncOutcome> {
+        if (!this.metadataRepo || !this.gitService) return COMPLETE;
 
         const lastCommit = this.metadataRepo.getLastIndexedCommit();
+        if (full || !lastCommit) return this.rebuild(projectPath);
+
         const currentHead = await this.gitService.getCurrentHead();
 
         // Already up to date — nothing to do
-        if (lastCommit && lastCommit === currentHead) return;
+        if (lastCommit === currentHead) return COMPLETE;
 
         // H-3: if a prior watermark exists but its commit was rewritten away
         // (rebase/force-push/shallow fetch), an incremental diff against it
         // would fail and the watermark would never advance again. Detect that
         // up front and fall back to a full scan to recover the watermark.
-        let useFullScan = !lastCommit;
-        if (lastCommit && !(await this.gitService.commitExists(lastCommit))) {
+        if (!(await this.gitService.commitExists(lastCommit))) {
             log.error(`[UpdatePipeline] lastIndexedCommit ${lastCommit} is missing from the repo (rebase/force-push?); falling back to full scan to recover.`);
-            useFullScan = true;
+            return this.rebuild(projectPath);
         }
 
         let result;
-        if (useFullScan) {
-            result = await new FullScanStrategy(this.gitService).buildEvents(projectPath);
-        } else {
-            try {
-                result = await new IncrementalSyncStrategy(this.gitService, lastCommit!, currentHead).buildEvents(projectPath);
-            } catch (err) {
-                if (err instanceof DiffFailedError) {
-                    // Secondary safety net: the diff failed for a reason the
-                    // up-front commitExists() check didn't catch. Recover via
-                    // full scan rather than stalling.
-                    log.error(`[UpdatePipeline] Incremental diff failed (${err.message}); falling back to full scan.`);
-                    result = await new FullScanStrategy(this.gitService).buildEvents(projectPath);
-                } else {
-                    throw err;
-                }
-            }
+        try {
+            result = await new IncrementalSyncStrategy(this.gitService, lastCommit, currentHead).buildEvents(projectPath);
+        } catch (err) {
+            if (!(err instanceof DiffFailedError)) throw err;
+            // Secondary safety net: the diff failed for a reason the
+            // up-front commitExists() check didn't catch. Recover via
+            // full scan rather than stalling.
+            log.error(`[UpdatePipeline] Incremental diff failed (${err.message}); falling back to full scan.`);
+            return this.rebuild(projectPath);
         }
-        if (!result) return;
+        if (!result) return COMPLETE;
 
-        await this.processBatch(result.events, Date.now(), result.head);
+        return this.processBatch(result.events, Date.now(), result.head);
+    }
+
+    /** Replaces the index with a scan of every file, or refuses and leaves it alone. */
+    private async rebuild(projectPath: string): Promise<SyncOutcome> {
+        const indexed = this.nodeRepo.getAllFilePaths();
+        const profile = loadProfile(projectPath);
+        const filter = new FileFilter(projectPath, {
+            excludePatterns: profile.excludePatterns,
+            maxFileSize: profile.maxFileSize,
+        });
+
+        let result;
+        try {
+            result = await new FullScanStrategy(this.gitService!, { paths: indexed, filter }).buildEvents(projectPath);
+        } catch (err) {
+            if (!(err instanceof ListFilesFailedError)) throw err;
+            return refuse('git-list-failed', err.message);
+        }
+        if (!result) {
+            if (indexed.length === 0) return COMPLETE; // a new, empty repository
+            return refuse('no-files', `git lists no files, but the index holds ${indexed.length}.`);
+        }
+        return this.processBatch(result.events, Date.now(), result.head, { replaceAll: true });
     }
 
     /**
