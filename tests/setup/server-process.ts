@@ -6,10 +6,11 @@
 import { spawn, ChildProcess } from 'child_process';
 import * as path from 'path';
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..');
+export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 // tsx's CLI through the current node binary: on Windows the node_modules/.bin
 // shim is a .cmd file, which spawn cannot start without a shell.
-const ENTRY = process.env.CYNAPX_TEST_SERVER
+/** Arguments for node that start the server. */
+export const ENTRY = process.env.CYNAPX_TEST_SERVER
     ? [path.resolve(REPO_ROOT, process.env.CYNAPX_TEST_SERVER)]
     : [path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'src/bootstrap.ts'];
 

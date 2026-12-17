@@ -4,11 +4,12 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
-import { Command } from 'commander';
 import * as crypto from 'crypto';
 import * as path from 'path';
 import * as os from 'os';
+import { parseStartArgs } from './cli/start-args';
 import { McpServer } from './server/mcp-server';
+import { listTools } from './server/tool-dispatcher';
 import { IpcCoordinator } from './server/ipc-coordinator';
 import { LockManager, LockHeldError, CONNECT_MAX_RETRIES, decideConnectFailureAction } from './utils/lock-manager';
 import { findProjectAnchor, addToRegistry, getDatabasePath, getCentralStorageDir } from './utils/paths';
@@ -41,28 +42,12 @@ process.on('uncaughtException', (err: Error) => {
 });
 
 async function bootstrap() {
-    const program = new Command();
-    program
-        .name('cynapx')
-        .description('High-performance isolated code knowledge engine for AI agents')
-        .version(getVersion())
-        .option('-p, --path <paths...>', 'Project paths to analyze', [process.cwd()])
-        .option('--api-port <number>', 'Port for the REST API server', '3000')
-        .option('--no-index', 'Do not index the given projects at start')
-        .option('--no-watch', 'Disable file watching')
-        .option('--interactive', 'Start in interactive REPL mode', false)
-        .option('--api', 'Start the REST API server', false)
-        .option('--https', 'Enable ephemeral HTTPS for API server', false)
-        .option('--force', 'Rebuild the index of the given projects from every file', false)
-        .option('--bind <address>', 'Bind address for the REST API server', '127.0.0.1')
-        .parse(process.argv);
-
-    const options = program.opts();
-    const args = process.argv.slice(2);
+    const { options, tool } = parseStartArgs(process.argv.slice(2), listTools(), getVersion());
 
     // [Restoration 1] MCP Mode Logging Protection
-    const isMcpMode = !options.api && !options.interactive && !args.some(a => !a.startsWith('-'));
-    if (isMcpMode) {
+    // stdout carries the protocol then, whatever other options are given.
+    const stdioMode = !options.interactive && !options.api && !tool;
+    if (stdioMode) {
         console.log = console.error;
         console.info = console.error;
         console.warn = console.error;
@@ -89,7 +74,7 @@ async function bootstrap() {
 
     const lifecycle = new LifecycleManager();
     const workspaceManager = lifecycle.track(new WorkspaceManager());
-    const projectPaths: string[] = options.path.map((p: string) => path.resolve(p));
+    const projectPaths: string[] = options.path.map(p => path.resolve(p));
 
     // Mount projects (Registration ONLY, no DB open yet)
     for (const p of projectPaths) {
@@ -439,23 +424,6 @@ async function bootstrap() {
         }
     };
 
-    // [Restoration 3] Dynamic One-Shot CLI Argument Parsing
-    let command: string | undefined;
-    const commandArgs: any = {};
-    for (let i = 0; i < args.length; i++) {
-        if (!args[i].startsWith('-')) {
-            if (i > 0 && (args[i-1] === '--path' || args[i-1] === '-p')) continue;
-            command = args[i];
-        } else if (args[i].startsWith('--')) {
-            const key = args[i].substring(2);
-            const val = args[i+1];
-            if (val && !val.startsWith('-')) {
-                commandArgs[key] = isNaN(Number(val)) ? val : Number(val);
-                i++;
-            } else { commandArgs[key] = true; }
-        }
-    }
-
     let shuttingDown = false;
     const shutdown = async () => {
         if (shuttingDown) return;
@@ -475,7 +443,6 @@ async function bootstrap() {
     // The transport also connects before the initial index sync: a first index
     // (or a start after many commits) can outlast a client's connect timeout,
     // and tools already block on readiness until markReady(true).
-    const stdioMode = !options.interactive && !options.api && !command;
     if (stdioMode) {
         process.stdin.once('end', shutdown);
         process.stdin.once('close', shutdown);
@@ -485,15 +452,15 @@ async function bootstrap() {
 
     await acquireAndRun();
 
-    if (command && !options.interactive && !options.api) {
-        console.error(`[*] One-Shot CLI: ${command}`);
+    if (tool) {
+        console.error(`[*] One-Shot CLI: ${tool.name}`);
         // O-10: a one-shot invocation must run the lifecycle dispose chain before
         // exiting so the DB is WAL-checkpointed and the lock released, instead of
         // bypassing cleanup with a bare process.exit() (which leaves the WAL
         // un-checkpointed and relies on stale-lock recovery).
         let exitCode = 0;
         try {
-            const result = await mcpServer.executeTool(command, commandArgs);
+            const result = await mcpServer.executeTool(tool.name, tool.args);
             if (result.isError) {
                 console.error("❌ Failed:");
                 console.log(JSON.stringify(result.content, null, 2));
