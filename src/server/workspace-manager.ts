@@ -51,7 +51,7 @@ export interface EngineContext {
     workerPool?: Disposable;
     /** Project-specific indexing/analysis profile (loaded from ~/.cynapx/profiles/{hash}.json) */
     profile?: ProjectProfile;
-    /** Set to true when a version mismatch auto-reindex was triggered at init */
+    /** Set at init when another version built the index: the next sync must rebuild it. */
     reindexTriggeredByVersion?: boolean;
 }
 
@@ -89,8 +89,9 @@ export class WorkspaceManager {
      * Should only be called by the Host process.
      *
      * Version check (Req-3): compares the Cynapx version stored in the DB against the
-     * running binary's version. On a major or minor version change the index is purged
-     * and a full reindex is requested by setting ctx.reindexTriggeredByVersion = true.
+     * running binary's version. On a major or minor version change a full reindex is
+     * requested by setting ctx.reindexTriggeredByVersion = true. The old index stays
+     * until that reindex replaces it, so a start that cannot rebuild it loses nothing.
      */
     public async initializeEngine(hash: string): Promise<EngineContext> {
         const ctx = this.contexts.get(hash);
@@ -146,16 +147,6 @@ export class WorkspaceManager {
                         storedVersion,
                         currentVersion
                     });
-                    // Purge existing index data
-                    db.transaction(() => {
-                        db.prepare('DELETE FROM edges').run();
-                        db.prepare('DELETE FROM nodes').run();
-                        db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit'").run();
-                        // O-9: node_embeddings (vec0) has no FK cascade — clear it explicitly.
-                        try { db.prepare('DELETE FROM node_embeddings').run(); } catch (err) {
-                            if (!(err instanceof Error) || !err.message.includes('no such table')) throw err;
-                        }
-                    })();
                     ctx.reindexTriggeredByVersion = true;
                 }
             }

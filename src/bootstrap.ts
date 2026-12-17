@@ -149,17 +149,28 @@ async function bootstrap() {
         if (!options.noIndex) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
-            if (head !== last || options.force || ctx.reindexTriggeredByVersion) {
+            const full = ctx.reindexTriggeredByVersion === true;
+            if (head !== last || options.force || full) {
                 console.error(`[*] Synchronizing index...`);
                 const audit = getAuditLogger();
                 audit.log('index_start', { project: ctx.projectPath });
                 try {
-                    await updatePipeline.syncWithGit(ctx.projectPath);
-                    // Update version, timestamp, and registry stats (Req-1+3)
-                    const nodeCount = ctx.graphEngine!.nodeRepo.getAllNodes().length;
-                    const edgeCount = (ctx.dbManager!.getDb()
-                        .prepare('SELECT COUNT(*) as c FROM edges').get() as { c: number }).c;
-                    await workspaceManager.onIndexComplete(ctx.projectHash, nodeCount, edgeCount);
+                    const outcome = await updatePipeline.syncWithGit(ctx.projectPath, { full });
+                    if (outcome.status === 'complete') {
+                        // Update version, timestamp, and registry stats (Req-1+3)
+                        const nodeCount = ctx.graphEngine!.nodeRepo.getAllNodes().length;
+                        const edgeCount = (ctx.dbManager!.getDb()
+                            .prepare('SELECT COUNT(*) as c FROM edges').get() as { c: number }).c;
+                        await workspaceManager.onIndexComplete(ctx.projectHash, nodeCount, edgeCount);
+                    } else {
+                        audit.log('index_error', { project: ctx.projectPath, error: `${outcome.reason}: ${outcome.message}` });
+                        if (outcome.reason === 'pool-closed') return; // shutting down
+                        console.error(
+                            `[!] Index not updated: ${outcome.message.trim()}\n` +
+                            `    Serving the index as it was. To rebuild it from the files on disk instead of git, ` +
+                            `call check_consistency with repair: true and force: true.`
+                        );
+                    }
                 } catch (err: unknown) {
                     const msg = err instanceof Error ? err.message : String(err);
                     audit.log('index_error', { project: ctx.projectPath, error: msg });

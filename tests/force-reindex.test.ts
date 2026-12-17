@@ -19,6 +19,7 @@ import { MetadataRepository } from '../src/db/metadata-repository';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { GitService } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { WorkspaceManager } from '../src/server/workspace-manager';
 import { saveProfile } from '../src/utils/profile';
 
 const FILES: Record<string, string> = {
@@ -180,6 +181,25 @@ describe('a full scan for other reasons takes the same path', () => {
         await pipeline.syncWithGit(dir);
         expect(files(db)).not.toContain('gone.py');
         expect(dump(db)).toEqual(await freshDump());
+    });
+
+    it('replaces the index of another version only once the new one is ready', async () => {
+        const wm = new WorkspaceManager();
+        const hash = (await wm.mountProject(dir)).projectHash;
+        let ctx = await wm.initializeEngine(hash);
+        await open({ manager: ctx.dbManager }).pipeline.syncWithGit(dir);
+        damage(ctx.dbManager!.getDb());
+        const before = dump(ctx.dbManager!.getDb());
+        ctx.metadataRepo!.setCynapxVersion('3.0.0');
+        await wm.unmountProject(hash);
+
+        ctx = await wm.initializeEngine(hash);
+        expect(ctx.reindexTriggeredByVersion).toBe(true);
+        expect(dump(ctx.dbManager!.getDb())).toEqual(before); // still served
+
+        await open({ manager: ctx.dbManager }).pipeline.syncWithGit(dir, { full: ctx.reindexTriggeredByVersion });
+        expect(dump(ctx.dbManager!.getDb())).toEqual(await freshDump());
+        await wm.dispose();
     });
 });
 
