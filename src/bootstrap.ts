@@ -48,12 +48,12 @@ async function bootstrap() {
         .version(getVersion())
         .option('-p, --path <paths...>', 'Project paths to analyze', [process.cwd()])
         .option('--api-port <number>', 'Port for the REST API server', '3000')
-        .option('--no-index', 'Disable initial indexing')
+        .option('--no-index', 'Do not index the given projects at start')
         .option('--no-watch', 'Disable file watching')
         .option('--interactive', 'Start in interactive REPL mode', false)
         .option('--api', 'Start the REST API server', false)
         .option('--https', 'Enable ephemeral HTTPS for API server', false)
-        .option('--force', 'Force full re-index', false)
+        .option('--force', 'Rebuild the index of the given projects from every file', false)
         .option('--bind <address>', 'Bind address for the REST API server', '127.0.0.1')
         .parse(process.argv);
 
@@ -117,8 +117,17 @@ async function bootstrap() {
     // H-5: ensure the embedding sidecar's child process is terminated on shutdown.
     lifecycle.track({ dispose: () => mcpServer.getEmbeddingProvider().dispose?.() });
 
+    // commander stores `--no-x` as `x: false`.
+    const indexAtStart: boolean = options.index;
+    const watchFiles: boolean = options.watch;
+    const forceAtStart: boolean = options.force && indexAtStart;
+    if (options.force && !indexAtStart) {
+        console.error('[!] --force is ignored because --no-index is set.');
+    }
+
     // Helper: initialise a single project context (DB open, pipeline start, optional sync).
-    const startHostServicesForContext = async (ctx: EngineContext) => {
+    // `force` rebuilds the index even when it looks up to date.
+    const startHostServicesForContext = async (ctx: EngineContext, { index = true, force = false } = {}) => {
         if (ctx.dbManager) return; // already initialised (e.g. re-entrant call)
         console.error(`[*] Initializing Host Engine for: ${ctx.projectPath}`);
         await workspaceManager.initializeEngine(ctx.projectHash);
@@ -146,11 +155,17 @@ async function bootstrap() {
         ctx.updatePipeline = updatePipeline;
         ctx.securityProvider = new SecurityProvider(ctx.projectPath);
 
-        if (!options.noIndex) {
+        if (!index && ctx.reindexTriggeredByVersion) {
+            console.error(
+                `[!] The index of ${ctx.projectPath} was built by Cynapx ${ctx.metadataRepo!.getCynapxVersion()}. ` +
+                `--no-index keeps it as it is; start without --no-index to rebuild it.`
+            );
+        }
+        if (index) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
-            const full = ctx.reindexTriggeredByVersion === true;
-            if (head !== last || options.force || full) {
+            const full = force || ctx.reindexTriggeredByVersion === true;
+            if (head !== last || full) {
                 console.error(`[*] Synchronizing index...`);
                 const audit = getAuditLogger();
                 audit.log('index_start', { project: ctx.projectPath });
@@ -179,7 +194,7 @@ async function bootstrap() {
             }
         }
 
-        if (!options.noWatch) {
+        if (watchFiles) {
             // A-6: pass the project profile so the watcher's FileFilter honours
             // excludePatterns / maxFileSize in addition to .gitignore.
             const watcher = lifecycle.track(new FileWatcher(updatePipeline, ctx.projectPath, ctx.profile));
@@ -191,10 +206,21 @@ async function bootstrap() {
         }
     };
 
+    const warnForceIgnored = (project: string, pid: number) => console.error(
+        `[!] --force is ignored for ${project}: another Cynapx server (PID ${pid}) owns its index. ` +
+        `To rebuild it there, call check_consistency with repair: true and force: true.`
+    );
+
     // Helper: Starts heavy services for ALL currently mounted contexts.
-    const startHostServices = async () => {
+    const startHostServices = async ({ force = false } = {}) => {
         for (const ctx of workspaceManager.getAllContexts()) {
-            await startHostServicesForContext(ctx);
+            // This process's lock covers the first project only. Rebuilding
+            // another one under the Host that owns it would pull the index
+            // from under that Host.
+            const owner = force ? LockManager.probeProjectLock(ctx.projectPath) : null;
+            const ownedElsewhere = owner !== null && owner.pid !== process.pid;
+            if (ownedElsewhere) warnForceIgnored(ctx.projectPath, owner.pid);
+            await startHostServicesForContext(ctx, { index: indexAtStart, force: force && !ownedElsewhere });
         }
     };
 
@@ -330,7 +356,8 @@ async function bootstrap() {
             mcpServer.promoteToHost();
 
             try {
-                // Re-start services for all contexts
+                // Re-start services for all contexts. Not with --force: it was
+                // for the start of this process, which may be long ago.
                 await startHostServices();
                 // H-1: a promoted Host MUST emit heartbeats too. Previously only
                 // acquireAndRun's fresh-acquire path started the timer, so a
@@ -354,6 +381,7 @@ async function bootstrap() {
                 await ipcCoordinator.connectToHost(lock.ipcPort, lock.nonce);
                 connectRetries = 0;
                 mcpServer.setTerminal(ipcCoordinator);
+                if (forceAtStart) warnForceIgnored(lockBasePath, lock.pid);
                 ipcCoordinator.on('disconnected', () => {
                     console.error("[!] Connection lost. Retrying failover...");
                     attemptFailover().catch(() => process.exit(1));
@@ -404,7 +432,7 @@ async function bootstrap() {
             hostIpcPort = port;
             hostNonce = sessionNonce;
 
-            await startHostServices();
+            await startHostServices({ force: forceAtStart });
 
             startHeartbeatTimer();
             mcpServer.markReady(true);
