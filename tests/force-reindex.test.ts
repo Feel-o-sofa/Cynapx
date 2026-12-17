@@ -106,6 +106,18 @@ afterEach(() => {
 });
 
 describe('syncWithGit({ full: true }) rebuilds the index', () => {
+    it('forgets what files deleted since were waiting for', async () => {
+        const { db, pipeline } = open();
+        write({ 'gone.py': 'def old():\n    return missing()\n' });
+        commit('two');
+        await pipeline.syncWithGit(dir);
+        const waiting = () => (db.prepare("SELECT file_path f FROM unresolved_refs WHERE name = 'missing'").all() as { f: string }[]).map(r => path.basename(r.f));
+        expect(waiting()).toEqual(['gone.py']);
+        fs.rmSync(path.join(dir, 'gone.py'));
+        await pipeline.syncWithGit(dir, { full: true });
+        expect(waiting()).toEqual([]);
+    });
+
     it('repairs a damaged index when HEAD has not moved', async () => {
         const { db, pipeline } = open();
         await pipeline.syncWithGit(dir);

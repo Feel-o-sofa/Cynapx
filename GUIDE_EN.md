@@ -224,6 +224,13 @@ These options are passed to `node dist/bootstrap.js` (or `npx tsx src/bootstrap.
 
 **When to use `--force`:** once, when the index looks wrong although the files have not changed. It parses every file first and then replaces the index in one step, so an interrupted rebuild leaves the old index in place. Do not leave it in an MCP client configuration: it takes as long as a first index on every start, and every embedding is computed again, which costs money with a paid provider. Annotations are kept. It applies to the projects given with `--path` at start, and is ignored with a warning when another Cynapx server already owns the project. If git cannot list the files, nothing is replaced and the server keeps serving the old index. `check_consistency` with `repair: true, force: true` does a similar job on a running server: it reads the folder instead of git's file list, so it also adds untracked files, and it does not change the recorded commit or version.
 
+**Running a single tool:** name a tool after the server options to run it once and exit. The result goes to stdout and messages go to stderr; the exit code is 1 when the tool fails. Tool arguments are written as `--name value` and are read by the types in the tool's schema (JSON for arrays). A project `--path` may come before or after the tool name; other server options must come before it.
+
+```bash
+node dist/bootstrap.js --path ./app --no-watch search_symbols --query main --limit 5
+node dist/bootstrap.js check_consistency --path ./app --repair --force
+```
+
 **Authentication (REST only):** the API Bearer token is read from the `KNOWLEDGE_TOOL_TOKEN` environment variable. When that variable is unset, a token is auto-generated and written to `~/.cynapx/api-token` (file mode `0600`) — it is **not** printed to stdout/stderr. Send it as `Authorization: Bearer <token>` on REST requests. The MCP server (stdio) does not use the token — it is REST-only. `GET /healthz` is always unauthenticated.
 
 **Environment variables:** `CYNAPX_LOG_LEVEL` (`debug`\|`info`\|`warn`\|`error`\|`silent`) tunes log verbosity (logs go to stderr); `CYNAPX_LOG_PAYLOADS=1` enables redacted request-payload logging; `NODE_ENV=production` disables the Swagger UI at `/api/docs`. Embedding-provider variables are covered in [§2.6](#26-model-agnostic-embeddings).

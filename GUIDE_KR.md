@@ -224,6 +224,13 @@ Cynapx 자체를 개발하거나 워크트리에서 패치를 테스트할 때�
 
 **`--force`를 쓸 때:** 파일은 바뀌지 않았는데 인덱스가 잘못된 것으로 보일 때 한 번만 씁니다. 모든 파일을 먼저 파싱한 뒤 인덱스를 한 번에 교체하므로, 중간에 끊겨도 기존 인덱스가 남습니다. MCP 클라이언트 설정에 계속 넣어 두지 마세요. 시작할 때마다 첫 인덱싱만큼 시간이 걸리고, 임베딩도 전부 다시 계산하므로 유료 제공자라면 비용이 듭니다. 어노테이션은 유지됩니다. 시작할 때 `--path`로 준 프로젝트에만 적용되며, 다른 Cynapx 서버가 이미 그 프로젝트를 맡고 있으면 경고를 남기고 무시합니다. git이 파일 목록을 주지 못하면 아무것도 교체하지 않고 기존 인덱스로 계속 서비스합니다. 실행 중인 서버에서는 `check_consistency`를 `repair: true, force: true`로 호출하면 비슷한 일을 합니다. 이 도구는 git 목록 대신 폴더를 읽으므로 추적되지 않는 파일도 넣고, 기록된 커밋과 버전은 바꾸지 않습니다.
 
+**도구 하나만 실행하기:** 서버 옵션 뒤에 도구 이름을 쓰면 그 도구를 한 번 실행하고 끝납니다. 결과는 stdout에, 안내 메시지는 stderr에 나오며, 도구가 실패하면 종료 코드는 1입니다. 도구 인자는 `--이름 값`으로 쓰고, 도구 스키마의 형식에 맞춰 읽습니다(배열은 JSON). 프로젝트를 가리키는 `--path`는 도구 이름 앞뒤 어디에나 쓸 수 있고, 다른 서버 옵션은 도구 이름 앞에 써야 합니다.
+
+```bash
+node dist/bootstrap.js --path ./app --no-watch search_symbols --query main --limit 5
+node dist/bootstrap.js check_consistency --path ./app --repair --force
+```
+
 **인증 (REST 전용):** API Bearer 토큰은 `KNOWLEDGE_TOOL_TOKEN` 환경변수에서 읽습니다. 이 변수가 설정되지 않으면 토큰이 자동 생성되어 `~/.cynapx/api-token` 파일(모드 `0600`)에 기록됩니다 — stdout/stderr로는 출력되지 **않습니다**. REST 요청 시 `Authorization: Bearer <token>`으로 전송합니다. MCP 서버(stdio)는 토큰을 사용하지 않습니다(REST 전용). `GET /healthz`는 항상 인증 없이 접근 가능합니다.
 
 **환경변수:** `CYNAPX_LOG_LEVEL`(`debug`\|`info`\|`warn`\|`error`\|`silent`)로 로그 상세도 조정(로그는 stderr로 출력); `CYNAPX_LOG_PAYLOADS=1`로 마스킹된 요청 페이로드 로깅 활성화; `NODE_ENV=production`이면 `/api/docs`의 Swagger UI 비활성화. 임베딩 제공자 변수는 [§2.6](#26-모델-비종속-임베딩) 참고.
