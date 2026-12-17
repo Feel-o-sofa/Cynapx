@@ -116,6 +116,48 @@ describe('GitService.getLatestCommitsForFiles() — O-2 single pass', () => {
     });
 });
 
+describe('file names git would quote', () => {
+    // With the default core.quotePath, git prints `한글.py` as
+    // "\\355\\225\\234\\352\\270\\200.py" unless the output is NUL-delimited.
+    const NAMES = ['한글.py', 'dir é/파일 이름.ts', 'plain.ts'];
+
+    it('lists tracked files under their real names', async () => {
+        for (const name of NAMES) await commitFile(name, 'x', `add ${name}`);
+        const files = await new GitService(tmpDir).getAllTrackedFiles();
+        expect(files.map(f => f.normalize('NFC')).sort()).toEqual([...NAMES].sort());
+    });
+
+    it('maps them to their latest commit', async () => {
+        await commitFile('한글.py', 'x = 1', 'first');
+        await commitFile('plain.ts', 'a', 'plain');
+        const latest = await commitFile('한글.py', 'x = 2', 'second');
+        await git.raw(['commit', '--allow-empty', '-m', 'empty']); // a commit that lists no file
+        const map = await new GitService(tmpDir).getLatestCommitsForFiles();
+        expect(map.get('한글.py')).toBe(latest);
+        expect([...map.keys()].sort()).toEqual(['plain.ts', '한글.py']);
+    });
+
+    it('lists a file with a merge conflict once', async () => {
+        await commitFile('a.ts', 'base', 'base');
+        const main = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim();
+        await git.raw(['checkout', '-b', 'other']);
+        await commitFile('a.ts', 'other', 'other');
+        await git.raw(['checkout', main]);
+        await commitFile('a.ts', 'main', 'main');
+        await git.raw(['merge', 'other']).catch(() => {});
+        expect(await new GitService(tmpDir).getAllTrackedFiles()).toEqual(['a.ts']);
+    });
+
+    it('indexes them on a full scan', async () => {
+        for (const name of NAMES) await commitFile(name, 'x', `add ${name}`);
+        const { manager, nodeRepo, pipeline } = makePipeline();
+        await pipeline.syncWithGit(tmpDir);
+        const indexed = nodeRepo.getAllFilePaths().map(p => path.basename(p).normalize('NFC')).sort();
+        expect(indexed).toEqual(['plain.ts', '파일 이름.ts', '한글.py'].sort());
+        manager.dispose();
+    });
+});
+
 /**
  * Minimal parser that produces one node per file so the pipeline writes
  * something the watermark logic can act on.

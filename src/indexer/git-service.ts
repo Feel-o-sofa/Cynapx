@@ -69,21 +69,25 @@ export class GitService {
     public async getLatestCommitsForFiles(): Promise<Map<string, string>> {
         const latest = new Map<string, string>();
         try {
-            // %x00 = NUL after the hash so a "<hash>\0<file>\n<file>\n..." block
-            // per commit is unambiguous regardless of file path contents.
+            // -z keeps git from quoting non-ASCII names ("\355\225..."), which
+            // would match no file. Fields end in NUL, except that the first file
+            // of a commit follows its hash after a newline:
+            //   \x01<hash>\n<file>\0<file>\0\0\x01<hash>\n<file>\0...
             const raw = await this.git.raw([
                 'log',
+                '-z',
                 '--name-only',
                 '--no-renames',
                 '--pretty=format:%x01%H',
             ]);
             let currentHash = '';
-            for (const line of raw.split('\n')) {
-                if (line.startsWith('\x01')) {
-                    currentHash = line.slice(1).trim();
-                    continue;
+            for (const field of raw.split('\0')) {
+                let file = field;
+                if (field.startsWith('\x01')) {
+                    const eol = field.indexOf('\n');
+                    currentHash = (eol < 0 ? field.slice(1) : field.slice(1, eol)).trim();
+                    file = eol < 0 ? '' : field.slice(eol + 1);
                 }
-                const file = line.trim();
                 if (!file || !currentHash) continue;
                 // Newest-first: keep the first hash seen for each file.
                 if (!latest.has(file)) latest.set(file, currentHash);
@@ -173,13 +177,21 @@ export class GitService {
     }
 
     /**
+     * Paths of a `-z` listing, under their real names: without -z git quotes a
+     * non-ASCII name (`"\355\225\234.py"`), so the file was taken for one no
+     * parser handles. A file with a merge conflict is listed once per stage.
+     */
+    private splitPaths(raw: string): string[] {
+        return [...new Set(raw.split('\0').filter(f => f.length > 0))];
+    }
+
+    /**
      * Returns all files currently tracked by git (git ls-files).
      * Used for full initial indexing when no previous indexed commit exists.
      */
     public async getAllTrackedFiles(): Promise<string[]> {
         try {
-            const raw = await this.git.raw(['ls-files']);
-            return raw.split('\n').map(f => f.trim()).filter(f => f.length > 0);
+            return this.splitPaths(await this.git.raw(['ls-files', '-z']));
         } catch (error) {
             log.error('Failed to list tracked files:', { detail: error });
             return [];
