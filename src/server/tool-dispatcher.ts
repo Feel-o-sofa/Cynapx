@@ -292,9 +292,14 @@ export const TOOL_DEFINITIONS = [
     }
 ];
 
+/** The tools a session of this profile offers. */
+export function listTools(profile: ToolProfile = 'full') {
+    return TOOL_DEFINITIONS.filter(t => isToolEnabled(t.name, profile));
+}
+
 export function registerToolHandlers(sdkServer: SdkMcpServer, deps: ToolDeps): void {
     sdkServer.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: TOOL_DEFINITIONS.filter(t => isToolEnabled(t.name, deps.toolProfile ?? 'full'))
+        tools: listTools(deps.toolProfile)
     }));
 
     sdkServer.setRequestHandler(CallToolRequestSchema, async (request, extra) => {

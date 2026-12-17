@@ -4,6 +4,8 @@
  * See LICENSE in the project root for license information.
  */
 
+import { getVersion } from '../utils/version';
+
 /**
  * OpenAPI 3.0 specification for the Cynapx REST API.
  * Endpoints mirror the Zod schemas defined in api-server.ts.
@@ -12,11 +14,11 @@ export const openApiSpec = {
     openapi: '3.0.3',
     info: {
         title: 'Cynapx Code Knowledge API',
-        version: '1.0.0',
+        version: getVersion(),
         description:
             'REST API for the Cynapx high-performance code knowledge engine. ' +
-            'All endpoints (except the MCP passthrough GET) require a Bearer token ' +
-            'via the Authorization header.',
+            'All endpoints except /healthz and this page require a Bearer token ' +
+            'via the Authorization header. GET /mcp also accepts the sessionId of an open MCP session.',
     },
     servers: [{ url: '/', description: 'Local Cynapx server' }],
     security: [{ bearerAuth: [] }],
@@ -27,6 +29,12 @@ export const openApiSpec = {
                 scheme: 'bearer',
                 bearerFormat: 'hex',
                 description: 'Set via KNOWLEDGE_TOOL_TOKEN environment variable (or auto-generated on startup).',
+            },
+            mcpSession: {
+                type: 'apiKey',
+                in: 'query',
+                name: 'sessionId',
+                description: 'Id of an open MCP session. Accepted by GET /mcp only.',
             },
         },
         schemas: {
@@ -77,6 +85,17 @@ export const openApiSpec = {
                     line: { type: 'integer', nullable: true },
                 },
             },
+            Health: {
+                type: 'object',
+                properties: {
+                    status: { type: 'string', enum: ['ok', 'pending'] },
+                    version: { type: 'string' },
+                    indexed: { type: 'boolean' },
+                    project: { type: 'string', nullable: true },
+                    uptime: { type: 'integer', description: 'Seconds' },
+                    timestamp: { type: 'string', format: 'date-time' },
+                },
+            },
             ErrorResponse: {
                 type: 'object',
                 properties: {
@@ -115,16 +134,42 @@ export const openApiSpec = {
                 },
             },
         },
+        '/healthz': {
+            get: {
+                summary: 'Liveness and readiness probe',
+                description: 'Reports whether a project is loaded. No authentication required.',
+                security: [],
+                tags: ['Meta'],
+                responses: {
+                    200: {
+                        description: 'A project is loaded',
+                        content: { 'application/json': { schema: { $ref: '#/components/schemas/Health' } } },
+                    },
+                    503: {
+                        description: 'No project is loaded yet',
+                        content: { 'application/json': { schema: { $ref: '#/components/schemas/Health' } } },
+                    },
+                },
+            },
+        },
         '/mcp': {
             get: {
-                summary: 'MCP protocol passthrough (GET — no auth required)',
+                summary: 'MCP protocol passthrough (GET)',
                 description:
                     'Handles GET requests for the Model Context Protocol (MCP) Streamable HTTP transport. ' +
-                    'This path is exempt from Bearer token authentication.',
-                security: [],
+                    'Needs a Bearer token, or the sessionId of an open session.',
+                security: [{ bearerAuth: [] }, { mcpSession: [] }],
                 tags: ['MCP'],
                 responses: {
                     200: { description: 'MCP session response' },
+                    401: {
+                        description: 'Unauthorized',
+                        content: {
+                            'application/json': {
+                                schema: { $ref: '#/components/schemas/UnauthorizedError' },
+                            },
+                        },
+                    },
                     503: {
                         description: 'MCP server not initialized',
                         content: {

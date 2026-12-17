@@ -5,6 +5,7 @@
  */
 import * as readline from 'readline';
 import { McpServer } from './mcp-server';
+import { listTools } from './tool-dispatcher';
 
 /**
  * Provides an interactive REPL for executing MCP tools directly from the terminal.
@@ -12,17 +13,13 @@ import { McpServer } from './mcp-server';
 export class InteractiveShell {
     private rl: readline.Interface | null = null;
     private isRunning: boolean = false;
-    private tools = [
-        'search_symbols', 'get_symbol_details', 'analyze_impact',
-        'check_architecture_violations', 'propose_refactor', 'find_dead_code',
-        'get_remediation_strategy', 'export_graph', 're_tag_project',
-        'discover_latent_policies', 'check_consistency', 'backfill_history',
-        'purge_index', 'initialize_project', 'get_setup_context',
-        'get_callers', 'get_callees', 'get_related_tests',
-        'get_risk_profile', 'get_hotspots'
-    ];
 
     constructor(private mcpServer: McpServer) {}
+
+    /** Names of the tools this session can run, as MCP clients see them. */
+    private get tools(): string[] {
+        return listTools(this.mcpServer.toolProfile).map(t => t.name);
+    }
 
     /**
      * Starts the interactive shell loop.
@@ -74,7 +71,7 @@ export class InteractiveShell {
 
             if (trimmed.startsWith('.semantic ')) {
                 const query = trimmed.substring(10).trim();
-                await this.handleCommand(`search_symbols {"query": "${query}", "semantic": true}`);
+                await this.handleCommand(`search_symbols ${JSON.stringify({ query, semantic: true })}`);
                 this.rl?.prompt();
                 return;
             }
