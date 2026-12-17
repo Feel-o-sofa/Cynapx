@@ -10,7 +10,7 @@
  * - A-5: NodeRepository prepared-statement cache invalidation, and
  *   persistClusters() transaction atomicity (all-or-nothing on mid-run failure).
  * - A-7: PythonEmbeddingProvider request-id discipline — stale responses
- *   discarded, superseded pending request rejected.
+ *   discarded, a second request waits for the first.
  * - O-4: TypeScriptParser reuses a single ts.Program (via LanguageService)
  *   across multiple files in one run, and produces the same parse/type-check
  *   output as the former per-file ts.createProgram path.
@@ -266,19 +266,17 @@ describe('A-7: PythonEmbeddingProvider request-id discipline', () => {
         await expect(p).resolves.toEqual([[1, 2]]);
     });
 
-    it('rejects a superseded pending request when a new batch takes over', async () => {
+    it('queues a second request until the first is answered', async () => {
         const { provider, written, feed } = makeProvider();
         const first = provider.generateBatch(['a']);
-        await Promise.resolve();
-        const second = provider.generateBatch(['b']); // supersedes the first
-        await Promise.resolve();
+        const second = provider.generateBatch(['b']);
+        expect(written).toHaveLength(1);
 
-        await expect(first).rejects.toThrow(/superseded/);
-        // The new request id is the one now recorded on the pending slot.
-        const secondId = written[written.length - 1].id;
-        expect(provider.pendingRequest.id).toBe(secondId);
+        feed({ id: written[0].id, vectors: [[1, 2]] });
+        await expect(first).resolves.toEqual([[1, 2]]);
+        expect(provider.pendingRequest.id).toBe(written[1].id);
 
-        feed({ id: secondId, vectors: [[5, 6]] });
+        feed({ id: written[1].id, vectors: [[5, 6]] });
         await expect(second).resolves.toEqual([[5, 6]]);
     });
 

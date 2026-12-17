@@ -77,9 +77,14 @@ export function resolvePythonCommand(
     return null;
 }
 
+export interface EmbeddingRequestOptions {
+    /** Indexing work: a provider that queues requests runs it after the others. */
+    background?: boolean;
+}
+
 export interface EmbeddingProvider {
-    generate(text: string): Promise<number[]>;
-    generateBatch(texts: string[]): Promise<number[][]>;
+    generate(text: string, options?: EmbeddingRequestOptions): Promise<number[]>;
+    generateBatch(texts: string[], options?: EmbeddingRequestOptions): Promise<number[][]>;
     getDimensions(): number;
     getModelName(): string;
     // H-5: providers backed by external processes (e.g. PythonEmbeddingProvider)
@@ -89,26 +94,42 @@ export interface EmbeddingProvider {
     // then left out of snippets unless CYNAPX_EMBED_SEND_SOURCE=1. Undefined
     // means local (the jina sidecar, the null provider).
     readonly isRemote?: boolean;
+    // True when every request settles by itself, with a time limit that starts
+    // when the request runs. A caller's own timer would count the time spent
+    // waiting behind other callers.
+    readonly limitsRequestTime?: boolean;
+    /** True after dispose(): every further request fails. */
+    readonly disposed?: boolean;
 }
 
 /**
  * Hybrid implementation using a Python Sidecar for full Jina 0.5b support.
  * Leverages GPU (CUDA) if available and supports bulk processing.
  *
- * Pure process + IPC transport — no internal request queue.
- * EmbeddingManager serializes calls via its own queue.
+ * One instance serves the whole process: searches and the indexing of every
+ * project. The sidecar answers one request at a time, so requests wait in two
+ * queues, each first in, first out. Searches go first: one waits for at most
+ * the request in flight, which is never cancelled for it.
  */
-type PendingRequest = {
-    id: number;
+type QueuedRequest = {
+    texts: string[];
     resolve: (v: number[][]) => void;
     reject: (e: Error) => void;
-} | null;
+};
+type PendingRequest = (QueuedRequest & { id: number; timer: NodeJS.Timeout }) | null;
 
 export class PythonEmbeddingProvider implements EmbeddingProvider {
     private child: ChildProcess | null = null;
     private rl: readline.Interface | null = null;
     private ready: boolean = false;
     private pendingRequest: PendingRequest = null;
+    private readonly searchQueue: QueuedRequest[] = [];
+    private readonly backgroundQueue: QueuedRequest[] = [];
+    /** Set while the queue waits for the sidecar to start. */
+    private waitingForSidecar: boolean = false;
+    public readonly limitsRequestTime = true;
+    private static readonly REQUEST_TIMEOUT_MS = 120_000;
+    private static readonly STARTUP_TIMEOUT_MS = 30_000;
     // A-7: monotonic request id. Each generateBatch() request carries a unique
     // id echoed back by the sidecar. A response whose id does not match the
     // current pending request is a stale/late reply (e.g. for a batch the
@@ -121,9 +142,10 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
     private fallbackWarned: boolean = false;
     // H-2(2): 자동 재시작 재시도 카운터
     private restartAttempts: number = 0;
+    private restartTimer: NodeJS.Timeout | null = null;
     private static readonly MAX_RESTART_ATTEMPTS = 3;
     // H-5: set by dispose() to stop the auto-restart loop and any in-flight kill escalation.
-    private disposed: boolean = false;
+    public disposed: boolean = false;
     private static readonly KILL_TIMEOUT_MS = 5000;
 
     // C-1(3): resolved lazily on first start(); null = no interpreter found.
@@ -139,11 +161,21 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             this.fallbackWarned = true;
             log.error(`[Embedding] WARNING: ${reason}. Switching to FTS5 fallback mode. Semantic search disabled.`);
         }
+        this.takePending()?.reject(new Error(`${reason}; fallback mode active`));
+        // L1: in fallback mode a request yields no vectors instead of failing.
+        for (const request of this.takeQueued()) request.resolve([]);
+    }
+
+    /** Frees the single slot for the next request. */
+    private takePending(): PendingRequest {
         const pending = this.pendingRequest;
         this.pendingRequest = null;
-        if (pending) {
-            pending.reject(new Error(`${reason}; fallback mode active`));
-        }
+        if (pending) clearTimeout(pending.timer);
+        return pending;
+    }
+
+    private takeQueued(): QueuedRequest[] {
+        return [...this.searchQueue.splice(0), ...this.backgroundQueue.splice(0)];
     }
 
     /**
@@ -171,7 +203,7 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             } else if (typeof data.id === 'number' && data.id !== pending.id) {
                 log.error(`[Embedding] Discarding stale sidecar response (id=${data.id}, expected=${pending.id}).`);
             } else {
-                this.pendingRequest = null;
+                this.takePending();
                 if (data.error) {
                     pending.reject(new Error(data.error));
                 } else if (data.vectors) {
@@ -179,6 +211,7 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
                 } else {
                     pending.resolve([data.vector]);
                 }
+                this.sendNext();
             }
         }
     }
@@ -215,6 +248,8 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
         }
         this.rl = readline.createInterface({ input: this.child.stdout! });
         const reader = this.rl;
+        // The sidecar may die between two writes; 'exit' below deals with it.
+        this.child.stdin?.on?.('error', (err) => log.error(`[Embedding] Python Sidecar input closed: ${err.message}`));
         this.child.stderr!.on('data', (d) => log.error(`[Python-ML] ${d.toString().trim()}`));
 
         reader.on('line', (line) => {
@@ -239,12 +274,18 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             }
             this.ready = false;
             if (this.disposed) return;
+            // Nobody will answer the request in flight any more.
+            this.takePending()?.reject(new Error('Python sidecar exited before answering'));
             // 자동 재시작 (최대 3회, 지수 백오프: 1s/2s/4s)
             if (this.restartAttempts < PythonEmbeddingProvider.MAX_RESTART_ATTEMPTS) {
                 const delay = Math.pow(2, this.restartAttempts) * 1000; // 1s, 2s, 4s
                 this.restartAttempts++;
                 log.error(`[Embedding] Restarting Python Sidecar (attempt ${this.restartAttempts}/${PythonEmbeddingProvider.MAX_RESTART_ATTEMPTS}) in ${delay}ms...`);
-                setTimeout(() => { this.start(); }, delay);
+                this.restartTimer = setTimeout(() => {
+                    this.restartTimer = null;
+                    this.start();
+                }, delay);
+                this.sendNext();
             } else {
                 // H-2(3): 재시도 소진 시 FTS5 폴백 모드 활성화
                 this.enterFallbackMode(`Python Sidecar unavailable after ${PythonEmbeddingProvider.MAX_RESTART_ATTEMPTS} retries`);
@@ -266,8 +307,8 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
         });
     }
 
-    public async generate(text: string): Promise<number[]> {
-        const batch = await this.generateBatch([text]);
+    public async generate(text: string, options?: EmbeddingRequestOptions): Promise<number[]> {
+        const batch = await this.generateBatch([text], options);
         // L1: an empty batch means fallback mode / no embeddings produced —
         // signal it explicitly instead of returning undefined.
         if (batch.length === 0) {
@@ -276,50 +317,58 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
         return batch[0];
     }
 
-    public async generateBatch(texts: string[]): Promise<number[][]> {
+    public async generateBatch(texts: string[], { background = false }: EmbeddingRequestOptions = {}): Promise<number[][]> {
+        if (this.disposed) throw new Error('PythonEmbeddingProvider disposed');
         // H-2(3)/L1: 폴백 모드면 빈 배열을 graceful하게 반환 (타입 위반 null 대신)
-        if (this.fallbackMode) {
-            return [];
+        if (this.fallbackMode) return [];
+
+        return new Promise((resolve, reject) => {
+            (background ? this.backgroundQueue : this.searchQueue).push({ texts, resolve, reject });
+            this.sendNext();
+        });
+    }
+
+    /** Sends the next request if the sidecar is free, starting it when needed. */
+    private sendNext(): void {
+        if (this.pendingRequest || this.waitingForSidecar) return;
+        if (this.searchQueue.length + this.backgroundQueue.length === 0) return;
+        if (!this.ready) {
+            this.waitingForSidecar = true;
+            this.waitUntilReady()
+                .catch((err: Error) => { for (const request of this.takeQueued()) request.reject(err); })
+                .finally(() => { this.waitingForSidecar = false; this.sendNext(); });
+            return;
         }
 
-        if (!this.child) await this.start();
-        // C-1(3): start() may have entered fallback mode (no interpreter).
-        if (this.fallbackMode) {
-            return [];
-        }
+        const request = (this.searchQueue.shift() ?? this.backgroundQueue.shift())!;
+        const id = this.nextRequestId++;
+        const timer = setTimeout(() => {
+            this.takePending()?.reject(new Error(`Embedding request timed out after ${PythonEmbeddingProvider.REQUEST_TIMEOUT_MS}ms`));
+            // The sidecar is still busy with it, so whatever came next would
+            // time out as well. Its exit starts a new one.
+            log.error('[Embedding] Python Sidecar does not answer; restarting it.');
+            this.ready = false;
+            this.child?.kill('SIGKILL');
+        }, PythonEmbeddingProvider.REQUEST_TIMEOUT_MS);
+        this.pendingRequest = { ...request, id, timer };
+        this.child?.stdin?.write(JSON.stringify({ id, texts: request.texts }) + '\n');
+    }
+
+    /** Starts the sidecar if needed. Returns early when it cannot run any more. */
+    private async waitUntilReady(): Promise<void> {
+        // A scheduled restart keeps its backoff.
+        if (!this.child && !this.restartTimer) await this.start();
 
         // Wait for readiness with timeout
-        let waitCount = 0;
-        const maxWait = 300; // 30 seconds
-        while (!this.ready) {
-            // Fallback mode entered while waiting (e.g. crash retries exhausted)
-            if (this.fallbackMode) {
-                return [];
+        const POLL_MS = 100;
+        for (let waited = 0; !this.ready; waited += POLL_MS) {
+            if (this.fallbackMode || this.disposed) return; // the queues are empty
+            if (waited >= PythonEmbeddingProvider.STARTUP_TIMEOUT_MS) throw new Error('Python sidecar startup timed out.');
+            if (waited > 0 && waited % 5000 === 0) {
+                log.error(`[Embedding] Still waiting for ML Sidecar... (${waited / 1000}s)`);
             }
-            if (waitCount > 0 && waitCount % 50 === 0) {
-                log.error(`[Embedding] Still waiting for ML Sidecar... (${waitCount/10}s)`);
-            }
-            await new Promise(r => setTimeout(r, 100));
-            if (++waitCount > maxWait) throw new Error("Python sidecar startup timed out.");
+            await new Promise(r => setTimeout(r, POLL_MS));
         }
-
-        // Send one request and await one response — EmbeddingManager serializes calls
-        return new Promise((resolve, reject) => {
-            // A-7: if a previous request is somehow still pending (e.g. the
-            // EmbeddingManager-level batch timeout fired but the sidecar never
-            // replied), reject it before taking over the single slot so a late
-            // reply for it cannot resolve this new request with the wrong
-            // vectors. The id check on the response is the second line of
-            // defence against mis-delivery.
-            if (this.pendingRequest) {
-                const stale = this.pendingRequest;
-                this.pendingRequest = null;
-                stale.reject(new Error('Embedding request superseded before response'));
-            }
-            const id = this.nextRequestId++;
-            this.pendingRequest = { id, resolve, reject };
-            this.child?.stdin?.write(JSON.stringify({ id, texts }) + '\n');
-        });
     }
 
     public getDimensions(): number { return this.dimensions; }
@@ -329,10 +378,13 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
         // H-5: stop the auto-restart loop before tearing down the child process.
         this.disposed = true;
 
-        const pendingOnDispose = this.pendingRequest;
-        this.pendingRequest = null;
-        if (pendingOnDispose) {
-            pendingOnDispose.reject(new Error('PythonEmbeddingProvider disposed'));
+        if (this.restartTimer) {
+            clearTimeout(this.restartTimer);
+            this.restartTimer = null;
+        }
+        const pendingOnDispose = this.takePending();
+        for (const request of [pendingOnDispose, ...this.takeQueued()]) {
+            request?.reject(new Error('PythonEmbeddingProvider disposed'));
         }
         // M-7: Close readline interface to prevent resource leak
         if (this.rl) {
@@ -485,7 +537,11 @@ export class EmbeddingManager {
         const slot = new Promise<number[][]>((res) => { resolve = res; });
 
         this.queueTail = this.queueTail.then(() => {
-            const batchPromise = this.provider.generateBatch(texts);
+            const batchPromise = this.provider.generateBatch(texts, { background: true });
+            if (this.provider.limitsRequestTime) {
+                resolve(batchPromise);
+                return batchPromise.then(() => {}, () => {});
+            }
             // M-2 (Phase 15-1): capture the timeout handle so it can be cleared once
             // the race settles. Previously the setTimeout was never cleared on success,
             // leaving a live BATCH_TIMEOUT_MS timer per batch (hundreds during a large
@@ -526,7 +582,7 @@ export class EmbeddingManager {
         }
 
         // Ensure model is ready and check dimensions
-        await this.provider.generate("ping");
+        await this.provider.generate("ping", { background: true });
         this._available = true;
         const dim = this.provider.getDimensions();
         const modelName = this.provider.getModelName();
@@ -555,6 +611,9 @@ export class EmbeddingManager {
 
         const batchSize = 50;
         for (let i = 0; i < nodesToProcess.length; i += batchSize) {
+            // The project was unmounted or the server is closing: what is left
+            // cannot be stored, and would hold up the other projects' requests.
+            if (this.db.open === false || this.provider.disposed) return;
             const batch = nodesToProcess.slice(i, i + batchSize);
             const snippets = batch.map(node => this.createSnippet(node));
 

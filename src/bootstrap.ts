@@ -100,6 +100,7 @@ async function bootstrap() {
     const mcpServer = new McpServer(workspaceManager);
     const ipcCoordinator = new IpcCoordinator(mcpServer);
     // H-5: ensure the embedding sidecar's child process is terminated on shutdown.
+    // The only place that disposes it: every project's pipeline shares it.
     lifecycle.track({ dispose: () => mcpServer.getEmbeddingProvider().dispose?.() });
 
     // commander stores `--no-x` as `x: false`.
@@ -133,7 +134,8 @@ async function bootstrap() {
             gitService,
             workerPool,
             ctx.projectPath,
-            ctx.graphEngine!
+            ctx.graphEngine!,
+            mcpServer.getEmbeddingProvider()
         );
 
         ctx.gitService = gitService;

@@ -18,7 +18,7 @@ import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
 import { CrossProjectResolver } from './cross-project-resolver';
 import { StructuralTagger } from './structural-tagger';
-import { EmbeddingManager } from './embedding-manager';
+import { EmbeddingManager, EmbeddingProvider } from './embedding-manager';
 import { createEmbeddingProviderFromEnv } from './embedding-providers';
 import { CodeNode } from '../types';
 import { GraphEngine } from '../graph/graph-engine';
@@ -237,10 +237,12 @@ export class UpdatePipeline {
         private gitService?: GitService,
         private workerPool?: WorkerPool,
         private projectPath?: string,
-        private graphEngine?: GraphEngine
+        private graphEngine?: GraphEngine,
+        // The server passes the one it shares with its tools, and disposes it.
+        embeddingProvider: EmbeddingProvider = createEmbeddingProviderFromEnv()
     ) {
         // S-3: projectPath bounds which files may be read into embedding snippets.
-        this.embeddingManager = new EmbeddingManager(this.db, this.nodeRepo, createEmbeddingProviderFromEnv(), undefined, this.projectPath);
+        this.embeddingManager = new EmbeddingManager(this.db, this.nodeRepo, embeddingProvider, undefined, this.projectPath);
         if (this.projectPath) {
             this.crossProjectResolver = new CrossProjectResolver(this.nodeRepo, this.projectPath);
         }
