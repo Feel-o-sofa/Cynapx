@@ -50,7 +50,7 @@ async function indexCalls(files: string[]): Promise<string[]> {
             WHERE e.edge_type = 'calls'`).all() as { f: string; t: string }[])
             .map(r => `${strip(r.f)} -> ${strip(r.t)}`).sort();
     } finally {
-        manager.close?.();
+        manager.dispose();
     }
 }
 
@@ -191,7 +191,7 @@ class B:
             expect(keyOf('ambiguous')).toBe(legacy('run'));
             expect(keyOf('still a symbol')).toBe(legacy('helper'));
         } finally {
-            manager.close?.();
+            manager.dispose();
         }
     });
     it('moves an annotation over the 4.8 C++ rename: namespaces dropped, `Type::member` read as `Type.member`', async () => {
@@ -221,7 +221,7 @@ void helper() {}
             expect(keyOf('out of line')).toBe(key('client.run'));
             expect(keyOf('deleted')).toBe(key('client.helper'));
         } finally {
-            manager.close?.();
+            manager.dispose();
         }
     });
 });

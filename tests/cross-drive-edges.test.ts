@@ -66,7 +66,7 @@ async function storedEdges(root: string, store: (pipeline: UpdatePipeline, graph
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id`).all() as { type: string; f: string; t: string }[])
             .map(r => `${r.type} ${r.f.slice(root.length + 1)} -> ${r.t.slice(root.length + 1)}`).sort();
     } finally {
-        manager.close?.();
+        manager.dispose();
     }
 }
 

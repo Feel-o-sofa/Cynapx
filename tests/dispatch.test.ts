@@ -21,7 +21,7 @@ import { toCanonical } from '../src/utils/paths';
 
 const GOLDSET = path.resolve(__dirname, 'fixtures', 'goldset');
 const managers: DatabaseManager[] = [];
-afterEach(() => { while (managers.length) managers.pop()!.close?.(); });
+afterEach(() => { while (managers.length) managers.pop()!.dispose(); });
 
 function listFiles(dir: string): string[] {
     return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>

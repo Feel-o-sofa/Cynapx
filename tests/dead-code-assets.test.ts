@@ -43,7 +43,7 @@ describe('find_dead_code on a code + data-asset project (#21)', () => {
         specCount = (db.prepare('SELECT COUNT(*) AS c FROM test_specs').get() as { c: number }).c;
     });
 
-    afterAll(() => manager.close?.());
+    afterAll(() => manager.dispose());
 
     it('reports only functions and methods that nothing calls', () => {
         expect(report.high.map(n => rel(n.qualified_name))).toEqual([]);
@@ -111,7 +111,7 @@ describe('find_dead_code on C++ (4.9.0)', () => {
             const all = [...report.high, ...report.medium, ...report.low].map(member);
             for (const implicit of ['box.box', 'box.~box', 'box.operator=']) expect(all).not.toContain(implicit);
         } finally {
-            manager.close?.();
+            manager.dispose();
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });

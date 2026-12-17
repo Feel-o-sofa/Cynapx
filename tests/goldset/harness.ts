@@ -104,7 +104,7 @@ export async function indexFixture(language: string): Promise<IndexedFixture> {
             .map(r => `${key(r.sf, r.sl)} -> ${key(r.tf, r.tl)}`);
         return { symbols, callEdges: [...new Set(callEdges)].sort() };
     } finally {
-        manager.close?.();
+        manager.dispose();
     }
 }
 
