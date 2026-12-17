@@ -9,7 +9,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, TestSpec } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, RawCodeEdge, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
 import { toCanonical } from '../utils/paths';
 import { FileFilter } from '../utils/file-filter';
@@ -159,6 +159,39 @@ type BatchResult =
 const symbolKey = (n: CodeNode) =>
     [toCanonical(n.qualified_name), n.symbol_type, n.visibility, n.return_type ?? '', (n.modifiers ?? []).join(' ')].join('\0');
 
+/** Last part of a symbol's name, lowercase: `c:/p/a.py#client.run` → `run`. */
+const lastName = (qname: string) => qname.slice(qname.lastIndexOf('#') + 1).split(/::|\./).pop()!.toLowerCase();
+
+/** A name that more files than this wait for (`get`, `run`) is too common to parse them all again. */
+const MAX_WAITING_FILES = 200;
+
+/**
+ * The name an unresolved reference waits for, or undefined when a new symbol
+ * of the project cannot resolve it: a package, a library declaration, or a
+ * form resolveCallTarget() never resolves.
+ */
+function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | undefined {
+    const target = edge.free_fallback ?? edge.to_qname;
+    if (/^(?:package|pypi|crate|header):/.test(target)) return undefined;
+    const hash = target.lastIndexOf('#');
+    if (hash >= 0) {
+        if (/\.d\.[cm]?ts$|[\\/]node_modules[\\/]/.test(target.slice(0, hash))) return undefined;
+    } else if (ABSOLUTE_PATH.test(target)) {
+        return undefined; // a file
+    } else {
+        const qualifier = /^(.+)\.[^.]+$/s.exec(target)?.[1];
+        if (edge.edge_type === 'calls' && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
+            if (/[()\[\]]/.test(qualifier) || /^(self|this)\./.test(qualifier)) return undefined;
+            const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
+            // A lowercase qualifier is a module when the file imports one of
+            // that name, otherwise a variable whose type is not known.
+            if (!/^[A-Z]/.test(last) && ![...imports].some(f => moduleNames(f).includes(last.toLowerCase()))) return undefined;
+        }
+    }
+    const name = lastName(target.slice(hash + 1).replace(/^\w+:(?!:)/, '').replace(/[<\[].*$/s, ''));
+    return /^[\w$]+$/.test(name) ? name : undefined;
+}
+
 const log = new Logger('UpdatePipeline');
 
 export type RefusalReason = 'git-list-failed' | 'no-files' | 'all-parses-failed' | 'pool-closed';
@@ -188,6 +221,8 @@ export class UpdatePipeline {
     private batchBases = new Map<string, string[]>();
     /** Imported files per file, from the batch being stored. */
     private batchImports = new Map<string, Set<string>>();
+    /** Version of the latest batch (see nextVersion). */
+    private lastVersion = 0;
 
     private embeddingManager: EmbeddingManager;
 
@@ -407,6 +442,7 @@ export class UpdatePipeline {
 
         try {
             log.error(`Processing ${type} for ${file_path}`);
+            version = this.nextVersion(version);
 
             let delta: DeltaGraph;
             if (type === 'ADD' || type === 'MODIFY') {
@@ -427,6 +463,14 @@ export class UpdatePipeline {
             log.error(`Failed to process ${file_path}:`, { detail: error });
             throw error;
         }
+    }
+
+    /**
+     * Callers pass Date.now(), which two quick batches can share. Parsers take
+     * a new version as the sign that files on disk may have changed.
+     */
+    private nextVersion(version: number): number {
+        return this.lastVersion = Math.max(version, this.lastVersion + 1);
     }
 
     /** Parses the files of a batch. A file that fails to parse is reported, not thrown. */
@@ -464,28 +508,65 @@ export class UpdatePipeline {
      * Files whose edges point at a symbol this batch removes (renamed, moved or
      * deleted), or turns into something else (a function into a class, an
      * exported one into a private one, another return type), have to be
-     * resolved again: the call may now reach another definition, or none. Their content did not change, so they are parsed as they are
+     * resolved again: the call may now reach another definition, or none. So
+     * do files that refer to a name nothing had until this batch adds it. Their content did not change, so they are parsed as they are
      * and one round is enough. A dependent that fails to parse is left alone; it
      * is not a change of this batch and must not hold back the watermark.
      */
     private async reparseDependents(results: BatchResult[], version: number): Promise<BatchResult[]> {
         const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
         const dependents = new Map<string, FileChangeEvent>();
+        const appeared = new Set<string>();
         for (const res of results) {
             if (res.status !== 'success') continue;
-            const kept = new Set(res.event.event === 'DELETE' ? [] : res.delta.nodes.map(symbolKey));
-            const changed = new Set(this.nodeRepo.getNodesByFilePath(res.event.file_path)
-                .filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
+            const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
+            const stored = this.nodeRepo.getNodesByFilePath(res.event.file_path);
+            const storedKeys = new Set(stored.map(symbolKey));
+            for (const n of nodes) {
+                if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
+            }
+            const kept = new Set(nodes.map(symbolKey));
+            const changed = new Set(stored.filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
             if (changed.size === 0) continue;
             for (const edge of this.edgeRepo.getEdgesIntoFile(res.event.file_path)) {
-                if (!changed.has(toCanonical(edge.to_qname)) || dependents.has(edge.from_file) || inBatch.has(toCanonical(edge.from_file))) continue;
+                const key = toCanonical(edge.from_file);
+                if (!changed.has(toCanonical(edge.to_qname)) || dependents.has(key) || inBatch.has(key)) continue;
                 const commit = this.nodeRepo.getNodeById(edge.from_id)?.last_updated_commit ?? res.event.commit;
-                dependents.set(edge.from_file, { event: 'MODIFY', file_path: edge.from_file, commit });
+                dependents.set(key, { event: 'MODIFY', file_path: edge.from_file, commit });
             }
         }
+        for (const file_path of this.filesWaitingFor(appeared)) {
+            const key = toCanonical(file_path);
+            if (dependents.has(key) || inBatch.has(key)) continue;
+            const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
+            if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+        }
         if (dependents.size === 0) return [];
-        log.info(`Resolving ${dependents.size} file(s) again that referred to removed symbols.`);
+        log.info(`Resolving ${dependents.size} unchanged file(s) again that refer to symbols added, changed or removed.`);
         return (await this.parseEvents([...dependents.values()], version)).filter(r => r.status === 'success');
+    }
+
+    /** Files with an unresolved reference to one of these names. */
+    private filesWaitingFor(names: ReadonlySet<string>): Set<string> {
+        const files = new Set<string>();
+        if (names.size === 0 || !this.db.prepare('SELECT 1 FROM unresolved_refs LIMIT 1').get()) return files;
+        const waiting = this.db.prepare('SELECT file_path FROM unresolved_refs WHERE name = ? LIMIT ?');
+        for (const name of names) {
+            const rows = waiting.all(name, MAX_WAITING_FILES + 1) as { file_path: string }[];
+            if (rows.length > MAX_WAITING_FILES) {
+                log.warn(`More than ${MAX_WAITING_FILES} files refer to the new name "${name}"; not resolving them again. Run check_consistency with repair and force to do so.`);
+                continue;
+            }
+            for (const row of rows) files.add(row.file_path);
+        }
+        return files;
+    }
+
+    private replaceUnresolvedRefs(filePath: string, names: ReadonlySet<string>): void {
+        this.db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?').run(filePath);
+        if (names.size === 0) return;
+        const insert = this.db.prepare('INSERT INTO unresolved_refs (name, file_path) VALUES (?, ?)');
+        for (const name of names) insert.run(name, filePath);
     }
 
     /**
@@ -515,6 +596,7 @@ export class UpdatePipeline {
         { replaceAll = false }: { replaceAll?: boolean } = {}
     ): Promise<SyncOutcome> {
         log.error(`Processing batch of ${events.length} files...`);
+        version = this.nextVersion(version);
 
         // The watcher may report a file more than once. Stored twice, its edges
         // would be too; only the last event says what the file is now.
@@ -597,7 +679,9 @@ export class UpdatePipeline {
             this.batchImports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE'
                 ? [[toCanonical(r.event.file_path), importedFiles(r.delta)] as [string, Set<string>]] : []));
             for (const res of results) {
-                if (res.status === 'success' && res.event.event !== 'DELETE') {
+                if (res.status !== 'success') continue;
+                const unresolved = new Set<string>();
+                if (res.event.event !== 'DELETE') {
                     const imports = importedFiles(res.delta);
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
@@ -610,9 +694,13 @@ export class UpdatePipeline {
                             // still change, so include them in the reconcile set.
                             changedNodeIds.add(fromId);
                             changedNodeIds.add(toId);
+                        } else if (toId === undefined) {
+                            const name = awaitedName(edge, imports);
+                            if (name) unresolved.add(name);
                         }
                     }
                 }
+                this.replaceUnresolvedRefs(res.event.file_path, unresolved);
             }
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
@@ -661,7 +749,7 @@ export class UpdatePipeline {
         try { this.db.prepare('DELETE FROM node_embeddings').run(); } catch (err) {
             if (!(err instanceof Error) || !err.message.includes('no such table')) throw err;
         }
-        for (const table of ['nodes', 'logical_clusters', 'test_specs']) {
+        for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
         this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit'").run();

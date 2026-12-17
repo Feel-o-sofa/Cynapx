@@ -246,3 +246,13 @@ CREATE TABLE IF NOT EXISTS test_specs (
 );
 CREATE INDEX IF NOT EXISTS idx_test_specs_test_qname ON test_specs (test_qname);
 CREATE INDEX IF NOT EXISTS idx_test_specs_target_qname ON test_specs (target_qname);
+
+-- Names a file refers to that match no symbol yet. When a symbol of that name
+-- is added, these files are parsed again: a caller is often saved before the
+-- function it calls. Derived data, filled by the indexer; needs no migration.
+CREATE TABLE IF NOT EXISTS unresolved_refs (
+    name TEXT NOT NULL,       -- last part of the name, lowercase
+    file_path TEXT NOT NULL,
+    PRIMARY KEY (name, file_path)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_unresolved_refs_file_path ON unresolved_refs (file_path);

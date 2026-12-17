@@ -56,7 +56,7 @@ function openIndex() {
     };
     const root = `${toCanonical(dir)}/`;
     const storeList = (changes: [string, ChangeType][]) => pipeline.processBatch(
-        changes.map(([rel, event]) => ({ event, file_path: at(rel), commit: 'watcher-change' })), Date.now());
+        changes.map(([rel, event]) => ({ event, file_path: at(rel), commit: 'watcher-change' })), 1); // the same version each time, as two batches in one millisecond have
     return {
         store: (changes: Record<string, ChangeType>) => storeList(Object.entries(changes)),
         storeList,
@@ -111,6 +111,21 @@ describe('incremental index equals a fresh index', () => {
 
     it('a called function is renamed away', () =>
         expectSameAsFresh(PY, { 'util.py': 'def renamed():\n    return 1\n' }));
+
+    it('a called function appears after its caller', () =>
+        expectSameAsFresh({ 'util.py': 'def other():\n    return 2\n', 'main.py': PY['main.py'] }, { 'util.py': PY['util.py'] }));
+
+    it('TypeScript: a called function appears after its caller', () =>
+        expectSameAsFresh({ 'util.ts': 'export const x = 1;\n', 'main.ts': TS['main.ts'] }, { 'util.ts': TS['util.ts'] }));
+
+    it('the whole file of a called function appears after its caller', async () => {
+        await expectSameAsFresh({ 'main.py': PY['main.py'] }, { 'util.py': PY['util.py'] });
+        await expectSameAsFresh({ 'main.ts': TS['main.ts'] }, { 'util.ts': TS['util.ts'] });
+    });
+
+    it('a base class and a method of an imported type appear later', () =>
+        expectSameAsFresh({ 'u.py': 'x = 1\n', 'm.py': 'from u import Base\n\nclass C(Base):\n    pass\n\ndef run(b: Base):\n    return b.go()\n' },
+            { 'u.py': 'class Base:\n    def go(self):\n        return 1\n' }));
 
     it('the file of a called function is deleted', () =>
         expectSameAsFresh({ ...PY, 'keep.py': 'def a():\n    return b()\n\ndef b():\n    return 1\n' }, { 'util.py': null }));
