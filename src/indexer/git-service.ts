@@ -71,8 +71,9 @@ export class GitService {
      * whole repository in a *single* `git log --name-only` pass, instead of one
      * `git log` subprocess per file. Walking commits newest-first, the first
      * commit that touches a file is its latest commit; later (older) commits for
-     * the same file are ignored. Returns repo-relative paths exactly as git
-     * prints them (callers resolve them against the project root).
+     * the same file are ignored. Paths are relative to the project folder, as
+     * `ls-files` prints them; without --relative git prints them from the top of
+     * the repository, which differs when the project is a subfolder of it.
      */
     public async getLatestCommitsForFiles(): Promise<Map<string, string>> {
         const latest = new Map<string, string>();
@@ -86,6 +87,7 @@ export class GitService {
                 '-z',
                 '--name-only',
                 '--no-renames',
+                '--relative',
                 '--pretty=format:%x01%H',
             ]);
             let currentHash = '';
@@ -147,7 +149,7 @@ export class GitService {
     public async getDiffFiles(from: string, to: string): Promise<{ file: string, status: string }[]> {
         let raw: string;
         try {
-            raw = await this.git.raw(['diff', '--name-status', '-z', `${from}..${to}`]);
+            raw = await this.git.raw(['diff', '--name-status', '-z', '--relative', `${from}..${to}`]);
         } catch (error) {
             log.error(`Failed to get diff between ${from} and ${to}:`, { detail: error });
             throw new DiffFailedError(from, to, error);

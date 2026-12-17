@@ -158,6 +158,21 @@ describe('file names git would quote', () => {
     });
 });
 
+describe('a project in a subfolder of a repository', () => {
+    it('gets paths relative to the project from every listing', async () => {
+        const c1 = await commitFile('sub/a.ts', 'a1', 'a');
+        await commitFile('sub/b.ts', 'b1', 'b');
+        const c3 = await commitFile('other/c.ts', 'c1', 'outside the project');
+        const svc = new GitService(path.join(tmpDir, 'sub'));
+
+        expect((await svc.getAllTrackedFiles()).sort()).toEqual(['a.ts', 'b.ts']);
+        const latest = await svc.getLatestCommitsForFiles();
+        expect([...latest.keys()].sort()).toEqual(['a.ts', 'b.ts']);
+        expect(latest.get('a.ts')).toBe(c1);
+        expect(await svc.getDiffFiles(c1, c3)).toEqual([{ file: 'b.ts', status: 'ADD' }]);
+    });
+});
+
 /**
  * Minimal parser that produces one node per file so the pipeline writes
  * something the watermark logic can act on.
