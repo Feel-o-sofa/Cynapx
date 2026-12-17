@@ -29,6 +29,7 @@ function makeMockNodeRepo() {
     let nextId = 1;
     return {
         getNodeIdsByFilePath: vi.fn().mockReturnValue([]),
+        getNodesByFilePath: vi.fn().mockReturnValue([]),
         deleteNodesByFilePath: vi.fn(),
         createNode: vi.fn().mockImplementation(() => nextId++),
     } as any;
@@ -37,6 +38,7 @@ function makeMockNodeRepo() {
 function makeMockEdgeRepo() {
     return {
         deleteEdgesByNodeId: vi.fn(),
+        getEdgesIntoFile: vi.fn().mockReturnValue([]),
         createEdge: vi.fn(),
     } as any;
 }

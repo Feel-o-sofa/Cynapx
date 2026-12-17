@@ -16,6 +16,12 @@ interface EdgeRow {
     call_site_line: number | null;
 }
 
+/** An edge from another file, identified by its target's name (see getEdgesIntoFile). */
+export interface IncomingFileEdge extends Omit<CodeEdge, 'to_id'> {
+    from_file: string;
+    to_qname: string;
+}
+
 /**
  * EdgeRepository handles CRUD operations for the 'edges' table.
  */
@@ -30,6 +36,7 @@ export class EdgeRepository {
     private _deleteStmt?: Statement;
     private _inWithCallerStmt?: Statement;
     private _outWithCalleeStmt?: Statement;
+    private _intoFileStmt?: Statement;
 
     constructor(private db: Database) { }
 
@@ -48,6 +55,7 @@ export class EdgeRepository {
         this._deleteStmt = undefined;
         this._inWithCallerStmt = undefined;
         this._outWithCalleeStmt = undefined;
+        this._intoFileStmt = undefined;
     }
 
     public createEdge(edge: CodeEdge): void {
@@ -136,6 +144,32 @@ export class EdgeRepository {
             );
         }
         return this._outWithCalleeStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null }[];
+    }
+
+    /**
+     * The edges that nodes of other files have to the nodes of `filePath`,
+     * with the target's qualified name: what is needed to put an edge back
+     * after the file's nodes were replaced and got new ids.
+     */
+    public getEdgesIntoFile(filePath: string): IncomingFileEdge[] {
+        if (!this._intoFileStmt) {
+            this._intoFileStmt = this.db.prepare(
+                `SELECT e.from_id, f.file_path AS from_file, t.qualified_name AS to_qname,
+                        e.edge_type, e.dynamic, e.call_site_line
+                 FROM nodes t
+                 JOIN edges e ON e.to_id = t.id
+                 JOIN nodes f ON f.id = e.from_id
+                 WHERE t.file_path = ? AND f.file_path <> t.file_path`
+            );
+        }
+        return (this._intoFileStmt.all(filePath) as any[]).map(row => ({
+            from_id: row.from_id,
+            from_file: row.from_file,
+            to_qname: row.to_qname,
+            edge_type: row.edge_type as EdgeType,
+            dynamic: row.dynamic === 1,
+            call_site_line: row.call_site_line ?? undefined,
+        }));
     }
 
     public deleteEdgesByNodeId(nodeId: number): void {

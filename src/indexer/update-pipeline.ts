@@ -6,7 +6,7 @@
 import SQLiteDatabase from 'better-sqlite3';
 import * as path from 'path';
 import { NodeRepository } from '../db/node-repository';
-import { EdgeRepository } from '../db/edge-repository';
+import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
 import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, TestSpec } from './types';
@@ -149,6 +149,15 @@ function moduleNames(file: string): string[] {
     if (ext === '.go' || ['mod', '__init__', 'index'].includes(stem)) return [dir, stem];
     return [stem];
 }
+
+type BatchResult =
+    | { event: FileChangeEvent; delta: DeltaGraph; status: 'success' }
+    | { event: FileChangeEvent; status: 'skipped' }
+    | { event: FileChangeEvent; status: 'error'; error: string };
+
+/** What a reference to a symbol depends on: while it stays the same, so do the edges to the symbol. */
+const symbolKey = (n: CodeNode) =>
+    [toCanonical(n.qualified_name), n.symbol_type, n.visibility, n.return_type ?? '', (n.modifiers ?? []).join(' ')].join('\0');
 
 const log = new Logger('UpdatePipeline');
 
@@ -420,24 +429,8 @@ export class UpdatePipeline {
         }
     }
 
-    /**
-     * Parses the files of a batch, then stores them in one transaction.
-     *
-     * With `replaceAll` the events describe the whole project: the same
-     * transaction first empties the index, so a reader or a crash sees either
-     * the old index or the new one.
-     */
-    public async processBatch(
-        events: FileChangeEvent[], version: number, targetCommit?: string,
-        { replaceAll = false }: { replaceAll?: boolean } = {}
-    ): Promise<SyncOutcome> {
-        log.error(`Processing batch of ${events.length} files...`);
-
-        type BatchResult =
-            | { event: FileChangeEvent; delta: DeltaGraph; status: 'success' }
-            | { event: FileChangeEvent; status: 'skipped' }
-            | { event: FileChangeEvent; status: 'error'; error: string };
-
+    /** Parses the files of a batch. A file that fails to parse is reported, not thrown. */
+    private async parseEvents(events: FileChangeEvent[], version: number): Promise<BatchResult[]> {
         // Chunk parse tasks to avoid overwhelming the WorkerPool's queue.
         // Use the pool's maxQueueSize as the chunk size, capped at 100 to avoid excessive memory usage.
         const CHUNK_SIZE = Math.min(this.workerPool?.maxQueueSize ?? 100, 100);
@@ -464,8 +457,69 @@ export class UpdatePipeline {
             }));
             allResults.push(...chunkResults);
         }
+        return allResults;
+    }
 
-        const results = allResults;
+    /**
+     * Files whose edges point at a symbol this batch removes (renamed, moved or
+     * deleted), or turns into something else (a function into a class, an
+     * exported one into a private one, another return type), have to be
+     * resolved again: the call may now reach another definition, or none. Their content did not change, so they are parsed as they are
+     * and one round is enough. A dependent that fails to parse is left alone; it
+     * is not a change of this batch and must not hold back the watermark.
+     */
+    private async reparseDependents(results: BatchResult[], version: number): Promise<BatchResult[]> {
+        const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
+        const dependents = new Map<string, FileChangeEvent>();
+        for (const res of results) {
+            if (res.status !== 'success') continue;
+            const kept = new Set(res.event.event === 'DELETE' ? [] : res.delta.nodes.map(symbolKey));
+            const changed = new Set(this.nodeRepo.getNodesByFilePath(res.event.file_path)
+                .filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
+            if (changed.size === 0) continue;
+            for (const edge of this.edgeRepo.getEdgesIntoFile(res.event.file_path)) {
+                if (!changed.has(toCanonical(edge.to_qname)) || dependents.has(edge.from_file) || inBatch.has(toCanonical(edge.from_file))) continue;
+                const commit = this.nodeRepo.getNodeById(edge.from_id)?.last_updated_commit ?? res.event.commit;
+                dependents.set(edge.from_file, { event: 'MODIFY', file_path: edge.from_file, commit });
+            }
+        }
+        if (dependents.size === 0) return [];
+        log.info(`Resolving ${dependents.size} file(s) again that referred to removed symbols.`);
+        return (await this.parseEvents([...dependents.values()], version)).filter(r => r.status === 'success');
+    }
+
+    /**
+     * Puts back the edges that unchanged files have to replaced symbols.
+     * Deleting a changed file's nodes drops them, and only parsing the other
+     * files again would recreate them.
+     */
+    private restoreIncomingEdges(incoming: IncomingFileEdge[], symbolCache: Map<string, number>, changedNodeIds: Set<number>): void {
+        for (const { from_file, to_qname, ...edge } of incoming) {
+            const toId = symbolCache.get(toCanonical(to_qname));
+            if (toId === undefined) continue;
+            this.edgeRepo.createEdge({ ...edge, to_id: toId });
+            changedNodeIds.add(edge.from_id);
+            changedNodeIds.add(toId);
+        }
+    }
+
+    /**
+     * Parses the files of a batch, then stores them in one transaction.
+     *
+     * With `replaceAll` the events describe the whole project: the same
+     * transaction first empties the index, so a reader or a crash sees either
+     * the old index or the new one.
+     */
+    public async processBatch(
+        events: FileChangeEvent[], version: number, targetCommit?: string,
+        { replaceAll = false }: { replaceAll?: boolean } = {}
+    ): Promise<SyncOutcome> {
+        log.error(`Processing batch of ${events.length} files...`);
+
+        // The watcher may report a file more than once. Stored twice, its edges
+        // would be too; only the last event says what the file is now.
+        const latest = new Map(events.map(e => [toCanonical(e.file_path), e]));
+        const results = await this.parseEvents([...latest.values()], version);
         const failedFiles = results.filter(r => r.status === 'error').map(r => r.event.file_path);
         const poolClosed = () => refuse('pool-closed', 'the server is shutting down.');
         if (this.workerPool?.disposed) return poolClosed();
@@ -475,6 +529,8 @@ export class UpdatePipeline {
 
         const skipped = results.filter(r => r.status === 'skipped').length;
         if (skipped > 0) log.info(`Skipped ${skipped} file(s) with no parser.`);
+        // A full replacement has every file in the batch already.
+        if (!replaceAll) results.push(...await this.reparseDependents(results, version));
 
         // H-4: pre-fetch git history for every non-DELETE file BEFORE opening
         // the transaction, so the transaction body below contains zero `await`
@@ -506,9 +562,14 @@ export class UpdatePipeline {
             this.db.prepare('BEGIN').run();
             if (replaceAll) this.clearIndex();
 
+            const replacedFiles = new Set(results.filter(r => r.status === 'success').map(r => toCanonical(r.event.file_path)));
+            const incoming: IncomingFileEdge[] = [];
+
             // Pass 1: Definitions
             for (const res of results) {
                 if (res.status === 'success') {
+                    incoming.push(...this.edgeRepo.getEdgesIntoFile(res.event.file_path)
+                        .filter(e => !replacedFiles.has(toCanonical(e.from_file))));
                     // Delete edges for nodes being removed, then delete the nodes
                     const nodeIds = this.nodeRepo.getNodeIdsByFilePath(res.event.file_path);
                     for (const id of nodeIds) {
@@ -529,6 +590,7 @@ export class UpdatePipeline {
                 }
             }
             this.rekeyLegacyAnnotations(symbolCache.keys());
+            this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
             // Pass 2: Relations
             this.batchBases = collectBases(results.flatMap(r => r.status === 'success' ? [r.delta] : []));
@@ -622,6 +684,7 @@ export class UpdatePipeline {
 
         try {
             this.db.prepare('BEGIN').run();
+            const incoming = type === 'MODIFY' ? this.edgeRepo.getEdgesIntoFile(filePath) : [];
             if (type === 'MODIFY') {
                 // Delete edges for nodes being removed, then delete the nodes
                 const nodeIds = this.nodeRepo.getNodeIdsByFilePath(filePath);
@@ -641,6 +704,7 @@ export class UpdatePipeline {
                 changedNodeIds.add(nodeId);
             }
             this.rekeyLegacyAnnotations(symbolCache.keys());
+            this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
