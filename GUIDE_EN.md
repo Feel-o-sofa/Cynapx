@@ -239,7 +239,7 @@ node dist/bootstrap.js check_consistency --path ./app --repair --force
 
 ### 2.6 Model-Agnostic Embeddings
 
-Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional `semantic: true` mode of `search_symbols`) is **pluggable**. The embedding provider is chosen at runtime so Cynapx can serve any AI agent model — Claude, ChatGPT Codex, local LLMs, and future models — without vendor lock-in. If no provider is configured, embeddings are off under the default `frontier` profile; under `full` the bundled Jina code-embeddings sidecar is used (§2.7).
+Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional `semantic: true` mode of `search_symbols`) is **pluggable**. The embedding provider is chosen at runtime so Cynapx can serve any AI agent model — Claude, ChatGPT Codex, local LLMs, and future models — without vendor lock-in. If no provider is configured, embeddings are off under the default `frontier` profile; under `full` the Jina code-embeddings sidecar is used (§2.7).
 
 **Provider selection via environment variables:**
 
@@ -259,7 +259,7 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 |----------|-----------|---------------|-------|
 | `openai` | native `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | Compatible with OpenAI, Azure OpenAI, vLLM, LM Studio |
 | `ollama` | native `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | Fully local |
-| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Bundled; default under `full` |
+| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Default under `full`. Its script, `scripts/cynapx_embedder.py`, is not part of the repository or the npm package; without it search stays keyword-only. |
 | `null` | — | — | Disables semantic features; default under `frontier` |
 
 **Per project.** The provider is chosen per server process from these variables — set them in each project's MCP server `env` block to use different providers per project.

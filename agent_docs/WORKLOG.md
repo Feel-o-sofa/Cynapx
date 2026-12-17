@@ -6,6 +6,21 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-18 — one embedding provider per process (TASK-020)
+
+- `McpServer` creates the provider, every `UpdatePipeline` gets it, and the lifecycle disposes it once. Measured on the
+  real server with two projects: three providers before, one after.
+- `PythonEmbeddingProvider` has two first-in-first-out queues, searches before index batches; it sets the time limit
+  itself (`limitsRequestTime`), because a caller's timer would count the wait. OpenAI and Ollama do not queue and
+  keep the manager's timer.
+- **Decision**: a start-up that exceeds 30 s fails the waiting requests but does not kill the sidecar, since a first
+  start downloads the model. A sidecar that hangs while starting therefore costs each later request 30 s.
+- **Known limits**: a search can wait for one running batch (up to 120 s). `ProjectProfile.embedding` is still unused.
+  `scripts/cynapx_embedder.py` is git-ignored and not shipped, so a fresh clone falls back to keyword search; whether
+  to ship it is open.
+
+---
+
 ## 2026-12-17 — `--force` rebuilds the index (TASK-020)
 
 - `--force` did nothing when HEAD had not moved and re-read only changed files otherwise. Full scans (`--force`, a

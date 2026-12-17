@@ -213,7 +213,7 @@ In addition to the MCP interface, Cynapx can expose its analysis engine over an 
 
 ## 🔌 Model-Agnostic Embeddings
 
-Cynapx's semantic layer is **pluggable** so it can serve any AI agent model — Claude, ChatGPT Codex, local LLMs, and future models. The embedding provider is selected at runtime. Without `CYNAPX_EMBED_PROVIDER`, embeddings are off under the default `frontier` profile and use the bundled Jina code-embeddings sidecar under `full`.
+Cynapx's semantic layer is **pluggable** so it can serve any AI agent model — Claude, ChatGPT Codex, local LLMs, and future models. The embedding provider is selected at runtime. Without `CYNAPX_EMBED_PROVIDER`, embeddings are off under the default `frontier` profile and use the Jina code-embeddings sidecar under `full`.
 
 | Env var | Purpose | Example |
 |---|---|---|
@@ -227,7 +227,7 @@ Cynapx's semantic layer is **pluggable** so it can serve any AI agent model — 
 
 - **OpenAI-compatible** — native `fetch` to `/v1/embeddings`; works with OpenAI, Azure OpenAI, vLLM, and LM Studio.
 - **Ollama** — native `fetch` to `localhost:11434/api/embed` (e.g. `nomic-embed-text`).
-- **Jina sidecar** — bundled `jina-code-embeddings` (896 dims), the default under the `full` profile.
+- **Jina sidecar** — `jina-code-embeddings` (896 dims), the default under the `full` profile. Its script, `scripts/cynapx_embedder.py`, is not part of the repository or the npm package; without it search stays keyword-only.
 - **Per project** — the provider is chosen per server process; set these variables in each project's MCP server `env` block.
 
 Agents can also bypass server-side embedding entirely by passing a pre-computed `query_embedding` to `search_symbols` — keeping the query vector in the same model space the agent uses.

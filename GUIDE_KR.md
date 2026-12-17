@@ -239,7 +239,7 @@ node dist/bootstrap.js check_consistency --path ./app --repair --force
 
 ### 2.6 모델 비종속 임베딩
 
-Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbols`의 선택적 `semantic: true` 모드)은 **플러그형**입니다. 임베딩 제공자는 런타임에 선택되므로 Cynapx는 벤더 종속 없이 어떤 AI 에이전트 모델이든 — Claude, ChatGPT Codex, 로컬 LLM, 미래 모델 — 지원할 수 있습니다. 제공자를 설정하지 않으면 기본 `frontier` 프로파일에서는 임베딩이 꺼지고, `full`에서는 번들된 Jina code-embeddings 사이드카가 사용됩니다(§2.7).
+Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbols`의 선택적 `semantic: true` 모드)은 **플러그형**입니다. 임베딩 제공자는 런타임에 선택되므로 Cynapx는 벤더 종속 없이 어떤 AI 에이전트 모델이든 — Claude, ChatGPT Codex, 로컬 LLM, 미래 모델 — 지원할 수 있습니다. 제공자를 설정하지 않으면 기본 `frontier` 프로파일에서는 임베딩이 꺼지고, `full`에서는 Jina code-embeddings 사이드카가 사용됩니다(§2.7).
 
 **환경변수를 통한 제공자 선택:**
 
@@ -259,7 +259,7 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 |--------|-----------|-----------|------|
 | `openai` | 네이티브 `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | OpenAI, Azure OpenAI, vLLM, LM Studio 호환 |
 | `ollama` | 네이티브 `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | 완전 로컬 |
-| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | 번들; `full`의 기본값 |
+| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | `full`의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 저장소와 npm 패키지에 들어 있지 않으며, 없으면 키워드 검색만 동작합니다. |
 | `null` | — | — | 시맨틱 기능 비활성화; `frontier`의 기본값 |
 
 **프로젝트별 설정.** 제공자는 서버 프로세스 단위로 위 변수에서 결정됩니다 — 프로젝트마다 다른 제공자를 쓰려면 각 프로젝트의 MCP 서버 `env` 블록에 지정하세요.

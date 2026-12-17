@@ -213,7 +213,7 @@ MCP 인터페이스 외에도, Cynapx는 분석 엔진을 인증된 HTTP REST AP
 
 ## 🔌 모델 비종속 임베딩
 
-Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 모델이든 — Claude, ChatGPT Codex, 로컬 LLM, 미래 모델 — 지원할 수 있습니다. 임베딩 제공자는 런타임에 선택됩니다. `CYNAPX_EMBED_PROVIDER`가 없으면 기본 `frontier` 프로파일에서는 임베딩이 꺼지고, `full`에서는 번들된 Jina code-embeddings 사이드카를 사용합니다.
+Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 모델이든 — Claude, ChatGPT Codex, 로컬 LLM, 미래 모델 — 지원할 수 있습니다. 임베딩 제공자는 런타임에 선택됩니다. `CYNAPX_EMBED_PROVIDER`가 없으면 기본 `frontier` 프로파일에서는 임베딩이 꺼지고, `full`에서는 Jina code-embeddings 사이드카를 사용합니다.
 
 | 환경변수 | 용도 | 예시 |
 |---|---|---|
@@ -227,7 +227,7 @@ Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 �
 
 - **OpenAI 호환** — `/v1/embeddings`로의 네이티브 `fetch`; OpenAI, Azure OpenAI, vLLM, LM Studio와 호환.
 - **Ollama** — `localhost:11434/api/embed`로의 네이티브 `fetch` (예: `nomic-embed-text`).
-- **Jina 사이드카** — 번들된 `jina-code-embeddings` (896 차원), `full` 프로파일의 기본값.
+- **Jina 사이드카** — `jina-code-embeddings` (896 차원), `full` 프로파일의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 저장소와 npm 패키지에 들어 있지 않으며, 없으면 키워드 검색만 동작합니다.
 - **프로젝트별 설정** — 제공자는 서버 프로세스 단위로 정해지므로, 각 프로젝트의 MCP 서버 `env` 블록에 위 변수를 지정하세요.
 
 에이전트는 `search_symbols`에 사전 계산된 `query_embedding`을 전달하여 서버측 임베딩을 완전히 우회할 수 있습니다 — 쿼리 벡터를 에이전트가 사용하는 모델 공간 안에 유지합니다.
