@@ -29,11 +29,11 @@ export class ServerProcess {
     private nextId = 1;
     private readonly waiting = new Map<number, (message: any) => void>();
 
-    constructor(args: string[]) {
+    constructor(args: string[], env: NodeJS.ProcessEnv = {}) {
         // HOME is the test file's own (tests/setup/isolate-home.ts).
         this.child = spawn(process.execPath, [...ENTRY, ...args], {
             cwd: REPO_ROOT,
-            env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'info' },
+            env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'info', ...env },
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         running.add(this);

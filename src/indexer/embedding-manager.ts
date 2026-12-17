@@ -567,6 +567,14 @@ export class EmbeddingManager {
         return slot;
     }
 
+    /**
+     * True once the project was unmounted or the server is closing: vectors
+     * could not be stored, and asking for more would hold up other projects.
+     */
+    private isClosed(): boolean {
+        return this.db.open === false || this.provider.disposed === true;
+    }
+
     public async refreshAll(): Promise<void> {
         // If provider entered fallback mode, switch to NullEmbeddingProvider
         if (this.provider instanceof PythonEmbeddingProvider && this.provider.fallbackMode) {
@@ -583,6 +591,7 @@ export class EmbeddingManager {
 
         // Ensure model is ready and check dimensions
         await this.provider.generate("ping", { background: true });
+        if (this.isClosed()) return;
         this._available = true;
         const dim = this.provider.getDimensions();
         const modelName = this.provider.getModelName();
@@ -611,14 +620,13 @@ export class EmbeddingManager {
 
         const batchSize = 50;
         for (let i = 0; i < nodesToProcess.length; i += batchSize) {
-            // The project was unmounted or the server is closing: what is left
-            // cannot be stored, and would hold up the other projects' requests.
-            if (this.db.open === false || this.provider.disposed) return;
+            if (this.isClosed()) return;
             const batch = nodesToProcess.slice(i, i + batchSize);
             const snippets = batch.map(node => this.createSnippet(node));
 
             try {
                 const vectors = await this.enqueuedBatch(snippets);
+                if (this.isClosed()) return;
                 // L1: fallback mode now returns [] instead of null — treat
                 // both as "no embeddings produced" and skip the batch.
                 if (!vectors || vectors.length === 0) {

@@ -222,3 +222,33 @@ it('an unexpected database error ends the process and keeps the index', async ()
     expect(server.stderr).toContain('disk full');
     expect(state(dir)).toEqual(healthy);
 });
+
+describe('embedding provider', () => {
+    /** A PATH with git but without Python, so that no real sidecar can start. */
+    function pathWithoutPython(): NodeJS.ProcessEnv {
+        const locate = process.platform === 'win32' ? 'where' : 'which';
+        const git = execFileSync(locate, ['git']).toString().split(/\r?\n/)[0];
+        let bin = path.dirname(git);
+        if (process.platform !== 'win32') {
+            bin = path.join(root, 'bin');
+            fs.mkdirSync(bin);
+            fs.symlinkSync(git, path.join(bin, 'git'));
+        }
+        // Windows spells it `Path`; two spellings at once would be ambiguous.
+        const unset = Object.fromEntries(Object.keys(process.env).filter(k => /^path$/i.test(k)).map(k => [k, undefined]));
+        return { ...unset, PATH: bin };
+    }
+
+    it('is one for the whole process, however many projects there are', async () => {
+        const [a, b] = [gitProject('a'), gitProject('b')];
+        const server = await new ServerProcess(['--path', a, '--path', b, '--no-watch'],
+            { ...pathWithoutPython(), CYNAPX_EMBED_PROVIDER: 'jina-sidecar' }).initialize();
+        // Both projects were indexed and a search asked for vectors. Every
+        // provider that finds no Python says so once.
+        await server.call('search_symbols', { query: 'helper', semantic: true });
+        await server.waitForStderr('No python3/python interpreter found');
+        expect(await server.stop()).toBe(0);
+        expect(state(a).nodes * state(b).nodes).toBeGreaterThan(0);
+        expect(server.stderr.split('No python3/python interpreter found')).toHaveLength(2);
+    });
+});
