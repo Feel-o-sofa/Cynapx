@@ -217,10 +217,12 @@ Cynapx 자체를 개발하거나 워크트리에서 패치를 테스트할 때�
 | `--api-port <number>` | `3000` | REST API 및 Swagger UI 포트 |
 | `--bind <address>` | `127.0.0.1` | 바인드 주소. LAN 접근을 위해 `0.0.0.0` 사용 |
 | `--https` | 꺼짐 | API 서버에 임시 자체 서명 HTTPS 인증서 활성화 |
-| `--no-index` | 인덱싱 켜짐 | 시작 시 초기 인덱스 동기화 건너뛰기 |
+| `--no-index` | 인덱싱 켜짐 | 시작 시 초기 인덱스 동기화 건너뛰기. 이전 버전이 만든 인덱스는 경고를 남기고 그대로 둡니다. 나중에 `initialize_project`로 추가한 프로젝트는 인덱싱합니다 |
 | `--no-watch` | 감시 켜짐 | 파일 워처 비활성화 (저장 시 증분 재인덱싱 안 함) |
-| `--force` | 꺼짐 | 증분 대신 전체 재인덱싱 강제 |
+| `--force` | 꺼짐 | 최신으로 보이는 인덱스도 모든 파일에서 다시 만들기 (아래 설명) |
 | `--interactive` | 꺼짐 | MCP stdio 대신 대화형 REPL 모드로 시작 |
+
+**`--force`를 쓸 때:** 파일은 바뀌지 않았는데 인덱스가 잘못된 것으로 보일 때 한 번만 씁니다. 모든 파일을 먼저 파싱한 뒤 인덱스를 한 번에 교체하므로, 중간에 끊겨도 기존 인덱스가 남습니다. MCP 클라이언트 설정에 계속 넣어 두지 마세요. 시작할 때마다 첫 인덱싱만큼 시간이 걸리고, 임베딩도 전부 다시 계산하므로 유료 제공자라면 비용이 듭니다. 어노테이션은 유지됩니다. 시작할 때 `--path`로 준 프로젝트에만 적용되며, 다른 Cynapx 서버가 이미 그 프로젝트를 맡고 있으면 경고를 남기고 무시합니다. git이 파일 목록을 주지 못하면 아무것도 교체하지 않고 기존 인덱스로 계속 서비스합니다. 실행 중인 서버에서는 `check_consistency`를 `repair: true, force: true`로 호출하면 비슷한 일을 합니다. 이 도구는 git 목록 대신 폴더를 읽으므로 추적되지 않는 파일도 넣고, 기록된 커밋과 버전은 바꾸지 않습니다.
 
 **인증 (REST 전용):** API Bearer 토큰은 `KNOWLEDGE_TOOL_TOKEN` 환경변수에서 읽습니다. 이 변수가 설정되지 않으면 토큰이 자동 생성되어 `~/.cynapx/api-token` 파일(모드 `0600`)에 기록됩니다 — stdout/stderr로는 출력되지 **않습니다**. REST 요청 시 `Authorization: Bearer <token>`으로 전송합니다. MCP 서버(stdio)는 토큰을 사용하지 않습니다(REST 전용). `GET /healthz`는 항상 인증 없이 접근 가능합니다.
 
@@ -242,6 +244,7 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 | `CYNAPX_EMBED_ENDPOINT` | 베이스 URL 오버라이드 (Azure / vLLM / LM Studio / 자체 호스팅) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | 임베딩 차원 수 | `1536` |
 | `CYNAPX_EMBED_SEND_SOURCE` | `1`이면 **원격** 제공자(OpenAI 호환은 항상, Ollama는 엔드포인트가 `localhost`·`127.x`·`[::1]`이 아닐 때)에 코드 본문(심볼당 최대 1000자)을 보냄. 설정하지 않으면 이름, 시그니처, docstring만 보냄 | `1` |
+| `CYNAPX_EMBED_TIMEOUT_MS` | 임베딩 요청 하나의 제한 시간(ms). OpenAI 호환 제공자와 Ollama에 적용. 기본값 `30000`(30초) | `60000` |
 
 **지원 제공자:**
 

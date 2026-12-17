@@ -217,10 +217,12 @@ These options are passed to `node dist/bootstrap.js` (or `npx tsx src/bootstrap.
 | `--api-port <number>` | `3000` | Port for the REST API and Swagger UI |
 | `--bind <address>` | `127.0.0.1` | Bind address. Use `0.0.0.0` for LAN access |
 | `--https` | off | Enable an ephemeral self-signed HTTPS cert for the API server |
-| `--no-index` | indexing on | Skip the initial index sync on startup |
+| `--no-index` | indexing on | Skip the initial index sync on startup. An index built by an earlier version is kept as it is, with a warning. Projects added later with `initialize_project` are indexed |
 | `--no-watch` | watching on | Disable the file watcher (no incremental re-index on save) |
-| `--force` | off | Force a full re-index instead of an incremental one |
+| `--force` | off | Rebuild the index from every file, even when it looks up to date (see below) |
 | `--interactive` | off | Start in interactive REPL mode instead of MCP stdio |
+
+**When to use `--force`:** once, when the index looks wrong although the files have not changed. It parses every file first and then replaces the index in one step, so an interrupted rebuild leaves the old index in place. Do not leave it in an MCP client configuration: it takes as long as a first index on every start, and every embedding is computed again, which costs money with a paid provider. Annotations are kept. It applies to the projects given with `--path` at start, and is ignored with a warning when another Cynapx server already owns the project. If git cannot list the files, nothing is replaced and the server keeps serving the old index. `check_consistency` with `repair: true, force: true` does a similar job on a running server: it reads the folder instead of git's file list, so it also adds untracked files, and it does not change the recorded commit or version.
 
 **Authentication (REST only):** the API Bearer token is read from the `KNOWLEDGE_TOOL_TOKEN` environment variable. When that variable is unset, a token is auto-generated and written to `~/.cynapx/api-token` (file mode `0600`) — it is **not** printed to stdout/stderr. Send it as `Authorization: Bearer <token>` on REST requests. The MCP server (stdio) does not use the token — it is REST-only. `GET /healthz` is always unauthenticated.
 
@@ -242,6 +244,7 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 | `CYNAPX_EMBED_ENDPOINT` | Base URL override (Azure / vLLM / LM Studio / self-hosted) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | Embedding dimensionality | `1536` |
 | `CYNAPX_EMBED_SEND_SOURCE` | `1` sends code bodies (up to 1000 chars per symbol) to a **remote** provider (OpenAI-compatible always; Ollama unless its endpoint is `localhost` / `127.x` / `[::1]`). Unset: only names, signatures and docstrings are sent | `1` |
+| `CYNAPX_EMBED_TIMEOUT_MS` | Timeout per embedding request, for OpenAI-compatible and Ollama providers. Default `30000` (30 s) | `60000` |
 
 **Supported providers:**
 

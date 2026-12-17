@@ -223,6 +223,7 @@ Cynapx's semantic layer is **pluggable** so it can serve any AI agent model — 
 | `CYNAPX_EMBED_ENDPOINT` | Base URL override (Azure / vLLM / LM Studio / self-hosted) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | Embedding dimensionality | `1536` |
 | `CYNAPX_EMBED_SEND_SOURCE` | `1` sends code bodies (up to 1000 chars per symbol) to a **remote** provider (OpenAI-compatible always; Ollama unless its endpoint is `localhost` / `127.x` / `[::1]`). Unset: only names, signatures and docstrings are sent | `1` |
+| `CYNAPX_EMBED_TIMEOUT_MS` | Timeout per embedding request, for OpenAI-compatible and Ollama providers. Default `30000` (30 s) | `60000` |
 
 - **OpenAI-compatible** — native `fetch` to `/v1/embeddings`; works with OpenAI, Azure OpenAI, vLLM, and LM Studio.
 - **Ollama** — native `fetch` to `localhost:11434/api/embed` (e.g. `nomic-embed-text`).

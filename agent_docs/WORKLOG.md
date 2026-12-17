@@ -6,6 +6,27 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-17 — `--force` rebuilds the index (TASK-020)
+
+- `--force` did nothing when HEAD had not moved and re-read only changed files otherwise. Full scans (`--force`, a
+  version change, a lost or missing watermark) now go through one path: parse every file, then empty and refill the
+  index in one transaction (`processBatch` with `replaceAll`).
+- **Decisions**: replacing beats clearing first (a crash left an empty index) and scanning over the old rows (rows of
+  deleted files stayed). A rebuild that would lose data is *refused*, as a return value, so the server keeps serving
+  the old index; an unexpected exception still ends the process. Start-up options apply to the projects given at
+  start: `initialize_project` indexes even under `--no-index`, and a promoted Terminal does not apply `--force`.
+- Found on the way and fixed: `--no-index` / `--no-watch` were never honoured (commander stores `index` / `watch`);
+  non-ASCII file names were skipped by full scans; projects in a subfolder of a repository got wrong paths from
+  `git log` / `git diff`; a tracked file missing on disk caused a full scan on every start; the test suite wrote to
+  the real `~/.cynapx`.
+- **Known limits**: a file that never parses keeps the watermark empty, so every start rebuilds the whole index (its
+  name is logged). A project given with `--no-index` can only be indexed later with `check_consistency`
+  (`repair: true`) or a restart, since `initialize_project` reports it as already indexed.
+- **Open follow-ups**: `--path A B` reads `B` as a command; one-shot commands are rejected by commander ("too many
+  arguments"); only the first project of a process is locked.
+
+---
+
 ## 2026-12-07 (late night) — 4.10.0: architecture check reports a missing declaration (decision D14)
 
 - Owner decided: with no declared architecture, `check_architecture_violations` reports "no declaration" instead

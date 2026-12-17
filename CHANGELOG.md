@@ -14,17 +14,26 @@ Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agen
 - **User language plugins are opt-in** (S-1) — `~/.cynapx/plugins` is loaded only when the server runs with `CYNAPX_ENABLE_PLUGINS=1`. Only `.js` files are loaded (`.ts` is ignored). With the variable unset and the folder present, one warning is logged at startup. **If you use plugins, set `CYNAPX_ENABLE_PLUGINS=1`.**
 - **File-system roots and Windows system directories cannot be registered** (S-2) — `/`, `C:\`, any drive root, and `Windows` / `Program Files` / `Program Files (x86)` / `ProgramData` on every drive (plus `%SystemRoot%`, `%ProgramFiles%`, …) are refused. POSIX system prefixes such as `/etc` now apply only on non-Windows hosts.
 - **`get_setup_context` reports `ALREADY_INITIALIZED` only when a project is active** (S-7) — while the server is PENDING it now reports `INITIALIZATION_REQUIRED`, where it used to report `ALREADY_INITIALIZED`.
+- **`--no-index` and `--no-watch` now do what they say.** Both were accepted and ignored: the server indexed and watched anyway. **If your MCP client configuration already contains one of them, start-up indexing or the file watcher stops with this release; remove the option to keep it.** `initialize_project` still indexes the project it adds.
+- **`--force` rebuilds the index** (see Fixed). It takes as long as a first index and computes every embedding again, so use it once and do not leave it in a client configuration.
 
 ### Fixed
+- **`--force` did not rebuild anything when HEAD had not moved**, and otherwise only re-read the changed files. It now parses every file and replaces the index in one transaction: an interrupted or failed rebuild leaves the old index. It applies to the projects given at start, and is ignored with a warning next to `--no-index` or when another server owns the project.
+- **An update could leave a project with an empty index.** After a major or minor version change the old index was deleted before the new scan; if git could not list the files, the project stayed empty and was marked as up to date. The old index now stays until the new one replaces it, and the server says why when it cannot rebuild.
+- **Files with non-ASCII names (`한글.py`) were skipped by a full scan** without a message, because git prints such names quoted.
+- A project in a subfolder of a git repository: changed files were looked up relative to the repository instead of the project, so updates after a commit were missed.
+- A full scan after a lost commit (rebase, force-push) kept the rows of files deleted since; it now replaces the index.
+- A tracked file deleted but not committed made every start index the whole repository again.
 - `initialize_project` checks for system paths before creating the directory, writing the anchor file or mounting the project (S-2); previously a refused path could still be created on disk.
 - `cynapx-admin restore` refuses a backup whose `backup-meta.json` points outside the central storage directory (S-4); `cynapx-admin unregister` updates the registry atomically (S-4).
 - OpenAI and Ollama embedding requests time out after 30 s (`CYNAPX_EMBED_TIMEOUT_MS` to change); a timed-out semantic search falls back to keyword results (S-3).
 - The TypeScript parser re-parses a changed file on Windows (script cache keys normalized).
-- **Windows: a project on another drive than the server's working directory got no edges.** Symbols were indexed, but no calls, imports or inheritance, so callers, impact and dead-code results were empty or wrong. An index built that way stays incomplete until it is rebuilt: a major or minor version change rebuilds it on first start, otherwise call `check_consistency` with `repair: true, force: true`. (`--force` does not rebuild an index whose commit is current.)
+- **Windows: a project on another drive than the server's working directory got no edges.** Symbols were indexed, but no calls, imports or inheritance, so callers, impact and dead-code results were empty or wrong. An index built that way stays incomplete until it is rebuilt: a major or minor version change rebuilds it on first start, otherwise start once with `--force`, or call `check_consistency` with `repair: true, force: true`.
 
 ### Quality
 - CI `build-and-test` runs on `ubuntu-latest` and `windows-2022` (Node 22 and 24).
 - Platform-dependent tests fixed for Windows; `*.snap` pinned to LF via `.gitattributes`. The stdio lifecycle test runs tsx through `node` (no `.cmd` shim) and gives the spawned server a temporary home.
+- The test suite runs with a temporary home and no longer writes to the developer's `~/.cynapx`. Start-up options, version changes and projects without git are tested on the real server process.
 - Windows local run: 1064 passed, 3 skipped (POSIX-only), 0 failed across 71 files; `tsc --noEmit` clean; integration test 76/76.
 
 ## [4.10.0] - 2026-12-07
