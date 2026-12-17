@@ -135,11 +135,22 @@ export class FileWatcher implements Disposable {
                 this.timer = null;
             }
 
-            if (currentQueue.length >= this.BATCH_THRESHOLD || this.syncFailedCount > 0) {
+            let events = currentQueue.map(q => ({
+                event: q.event,
+                file_path: q.path,
+                commit: 'watcher-change'
+            }));
+
+            // Many changes at once usually are a checkout or a pull, which a git
+            // sync stores with their commits. It covers committed changes only:
+            // what it left out, or all of it when the sync fails, is processed
+            // below like a small batch.
+            const gitSync = currentQueue.length >= this.BATCH_THRESHOLD || this.syncFailedCount > 0;
+            if (gitSync) {
                 if (this.syncFailedCount > 0) {
                     log.info(`Retrying failed Git sync (attempt after ${this.syncFailedCount} failure(s))...`);
                 } else {
-                    log.info(`Large change detected (${currentQueue.length} files). Triggering Git sync instead of individual processing.`);
+                    log.info(`Large change detected (${currentQueue.length} files). Triggering Git sync first.`);
                 }
                 try {
                     await this.pipeline.syncWithGit(this.projectPath);
@@ -152,18 +163,16 @@ export class FileWatcher implements Disposable {
                         log.error(`Error during Git-based catch-up from watcher (failure ${this.syncFailedCount}/${FileWatcher.MAX_SYNC_RETRIES}):`, { detail: error });
                     }
                 }
-            } else {
-                log.info(`Processing ${currentQueue.length} buffered file changes...`);
-                try {
-                    const events = currentQueue.map(q => ({
-                        event: q.event,
-                        file_path: q.path,
-                        commit: 'watcher-change'
-                    }));
+            }
+
+            try {
+                if (gitSync) events = this.pipeline.findUnindexed(events);
+                if (events.length > 0) {
+                    log.info(`Processing ${events.length} buffered file changes...`);
                     await this.pipeline.processBatch(events, Date.now());
-                } catch (error) {
-                    log.error(`Error processing buffered watcher events:`, { detail: error });
                 }
+            } catch (error) {
+                log.error(`Error processing buffered watcher events:`, { detail: error });
             }
         } finally {
             this.flushing = false;

@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import SQLiteDatabase from 'better-sqlite3';
+import * as fs from 'fs';
 import * as path from 'path';
 import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
@@ -11,6 +12,7 @@ import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
 import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, RawCodeEdge, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
+import { calculateFileChecksum } from '../utils/checksum';
 import { toCanonical } from '../utils/paths';
 import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
@@ -509,9 +511,10 @@ export class UpdatePipeline {
      * deleted), or turns into something else (a function into a class, an
      * exported one into a private one, another return type), have to be
      * resolved again: the call may now reach another definition, or none. So
-     * do files that refer to a name nothing had until this batch adds it. Their content did not change, so they are parsed as they are
-     * and one round is enough. A dependent that fails to parse is left alone; it
-     * is not a change of this batch and must not hold back the watermark.
+     * do files that refer to a name nothing had until this batch adds it. Their
+     * content did not change, so one round is enough. A dependent that fails to
+     * parse is left alone; it is not a change of this batch and must not hold
+     * back the watermark.
      */
     private async reparseDependents(results: BatchResult[], version: number): Promise<BatchResult[]> {
         const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
@@ -852,6 +855,25 @@ export class UpdatePipeline {
         } finally {
             resolveLock!();
         }
+    }
+
+    /**
+     * The events whose file the index does not hold as it is on disk now. After
+     * a git sync these are the changes git does not know yet: uncommitted
+     * edits, untracked files, deletions that were not committed. A file that is
+     * gone is returned as DELETE, whatever its last event was.
+     */
+    public findUnindexed(events: FileChangeEvent[]): FileChangeEvent[] {
+        const latest = new Map(events.map(e => [toCanonical(e.file_path), e]));
+        return [...latest.values()].flatMap((event): FileChangeEvent[] => {
+            const stored = this.nodeRepo.getNodesByFilePath(event.file_path);
+            if (!fs.existsSync(event.file_path)) {
+                return stored.length > 0 ? [{ ...event, event: 'DELETE' }] : [];
+            }
+            const checksum = stored.find(n => n.symbol_type === 'file')?.checksum;
+            if (checksum !== undefined && checksum === calculateFileChecksum(event.file_path)) return [];
+            return [{ ...event, event: event.event === 'DELETE' ? 'ADD' : event.event }];
+        });
     }
 
     /**

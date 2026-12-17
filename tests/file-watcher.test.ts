@@ -16,6 +16,8 @@ function makePipeline(overrides: Partial<Record<keyof UpdatePipeline, unknown>> 
     return {
         processBatch: vi.fn().mockResolvedValue(undefined),
         syncWithGit: vi.fn().mockResolvedValue(undefined),
+        // After a git sync, nothing is left to process unless a test says so.
+        findUnindexed: vi.fn().mockReturnValue([]),
         ...overrides,
     } as unknown as UpdatePipeline;
 }
@@ -300,5 +302,33 @@ describe('FileWatcher: M-1 v17 large-batch syncWithGit + recovery state machine'
 
         expect(pipeline.processBatch).toHaveBeenCalledTimes(1);
         expect(pipeline.syncWithGit).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('FileWatcher: a large batch of changes git does not know', () => {
+    const left = [{ event: 'MODIFY', file_path: '/mock/project/src/file1.ts', commit: 'watcher-change' }];
+    const queue = Array.from({ length: 60 }, (_, i) => ({ event: 'MODIFY', path: `/mock/project/src/file${i}.ts` }));
+
+    it('processes what the git sync left out, after the sync', async () => {
+        const pipeline = makePipeline({ findUnindexed: vi.fn().mockReturnValue(left) });
+        const watcher = new FileWatcher(pipeline, '/mock/project');
+        (watcher as any).queue = [...queue];
+        await (watcher as any).flush();
+        expect((pipeline.findUnindexed as any).mock.calls[0][0]).toHaveLength(60);
+        expect(pipeline.processBatch).toHaveBeenCalledWith(left, expect.any(Number));
+        expect((pipeline.syncWithGit as any).mock.invocationCallOrder[0])
+            .toBeLessThan((pipeline.findUnindexed as any).mock.invocationCallOrder[0]);
+    });
+
+    it('still processes them when the git sync fails', async () => {
+        const pipeline = makePipeline({
+            syncWithGit: vi.fn().mockRejectedValue(new Error('git sync boom')),
+            findUnindexed: vi.fn().mockReturnValue(left),
+        });
+        const watcher = new FileWatcher(pipeline, '/mock/project');
+        (watcher as any).queue = [...queue];
+        await (watcher as any).flush();
+        expect(pipeline.processBatch).toHaveBeenCalledWith(left, expect.any(Number));
+        expect((watcher as any).syncFailedCount).toBe(1);
     });
 });
