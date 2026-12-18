@@ -43,6 +43,8 @@ jobs:
             dist/ \
             schema/ \
             src/indexer/languages/queries/ \
+            scripts/cynapx_embedder.py \
+            scripts/requirements-ml.txt \
             package.json \
             package-lock.json \
             README.md \

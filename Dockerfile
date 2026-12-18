@@ -63,9 +63,11 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY package.json ./
 COPY schema/ ./schema/
-# NOTE: the optional Python embedding sidecar script (scripts/cynapx_embedder.py)
-# is not part of this repository; without it the engine degrades gracefully to
-# FTS5 fallback mode (NullEmbeddingProvider).
+# The Jina embedding sidecar (resolved as <dist>/indexer/../../scripts/cynapx_embedder.py).
+# This image has python3 but not torch or transformers, so the sidecar reports a
+# failed start and search falls back to FTS5 keywords. To use it, build an image
+# on top of this one that adds pip and runs: pip install -r /app/scripts/requirements-ml.txt
+COPY scripts/cynapx_embedder.py scripts/requirements-ml.txt ./scripts/
 
 # v9 A-8: run as the unprivileged `node` user (provided by the base image).
 # Central storage (DBs, locks, registry, api-token) lives at ~/.cynapx —
