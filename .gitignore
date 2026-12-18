@@ -37,12 +37,16 @@ src-native/index.d.ts
 *coverage_*
 # Fixture sources are test inputs, not artifacts (a Python test fixture must be named test_*.py).
 !tests/fixtures/**
+tests/fixtures/**/__pycache__/
 scripts/*
 !scripts/integration-test.js
 !scripts/build-copy.js
 !scripts/docker-smoke.sh
 !scripts/ipc-e2e-test.js
 !scripts/availability-probe.mjs
+# The Jina embedding sidecar ships with Cynapx (git, npm package, release archive, Docker image).
+!scripts/cynapx_embedder.py
+!scripts/requirements-ml.txt
 switch-env.js
 
 # AI Agent Context & Internal Docs (Exempt from Repo)

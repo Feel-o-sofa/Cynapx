@@ -1,0 +1,129 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ * See LICENSE in the project root for license information.
+ *
+ * The shipped Jina sidecar (scripts/cynapx_embedder.py) speaks the protocol
+ * PythonEmbeddingProvider expects. torch and transformers are replaced by the
+ * stubs in tests/fixtures/embedder-stub, so no model and no ML package is
+ * needed. Skipped when no Python interpreter is installed.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import { spawn, ChildProcess } from 'child_process';
+import * as path from 'path';
+import * as readline from 'readline';
+import { PythonEmbeddingProvider, resolvePythonCommand } from '../src/indexer/embedding-manager';
+
+const ROOT = path.resolve(__dirname, '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'cynapx_embedder.py');
+const STUB_DIR = path.join(ROOT, 'tests', 'fixtures', 'embedder-stub');
+const PYTHON = resolvePythonCommand();
+
+function stubEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    const pythonPath = [STUB_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
+    return { ...process.env, PYTHONPATH: pythonPath, PYTHONIOENCODING: '', PYTHONUTF8: '0', ...extra };
+}
+
+/** Starts the script and returns a function that reads its next stdout line as JSON. */
+function startScript(env: NodeJS.ProcessEnv): { child: ChildProcess; next: () => Promise<any> } {
+    const child = spawn(PYTHON!, [SCRIPT], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const lines: string[] = [];
+    const waiters: ((line: string) => void)[] = [];
+    readline.createInterface({ input: child.stdout! }).on('line', (line) => {
+        const waiter = waiters.shift();
+        if (waiter) waiter(line); else lines.push(line);
+    });
+    const next = () => new Promise<any>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no line from the sidecar within 10 s')), 10_000);
+        const take = (line: string) => { clearTimeout(timer); resolve(JSON.parse(line)); };
+        const line = lines.shift();
+        if (line !== undefined) take(line); else waiters.push(take);
+    });
+    return { child, next };
+}
+
+function exitCode(child: ChildProcess): Promise<number | null> {
+    if (child.exitCode !== null) return Promise.resolve(child.exitCode);
+    return new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+}
+
+const started: ChildProcess[] = [];
+let provider: PythonEmbeddingProvider | null = null;
+
+afterEach(() => {
+    provider?.dispose();
+    provider = null;
+    for (const child of started.splice(0)) {
+        if (child.exitCode === null) child.kill();
+    }
+});
+
+describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
+    it('announces readiness, echoes the request id and answers errors with the id', async () => {
+        const { child, next } = startScript(stubEnv());
+        started.push(child);
+
+        expect(await next()).toEqual({ status: 'ready', dim: 896, device: 'cpu' });
+
+        // The stub's vector starts with the number of characters, so a
+        // UTF-8 text read in another code page would show a different count.
+        child.stdin!.write(JSON.stringify({ id: 7, texts: ['ab', '한글 코드'] }) + '\n');
+        expect(await next()).toEqual({ id: 7, vectors: [[2, 1, 0], [5, 1, 0]] });
+
+        child.stdin!.write(JSON.stringify({ id: 8, texts: ['__raise__'] }) + '\n');
+        const failed = await next();
+        expect(failed.id).toBe(8);
+        expect(failed.error).toContain('stub model failure');
+        expect(failed.vectors).toBeUndefined();
+
+        child.stdin!.write(JSON.stringify({ id: 9, texts: [] }) + '\n');
+        expect(await next()).toEqual({ id: 9, vectors: [] });
+
+        child.stdin!.write(JSON.stringify({ id: 10, text: 'abc' }) + '\n');
+        expect(await next()).toEqual({ id: 10, vectors: [[3, 1, 0]] });
+
+        child.stdin!.write(JSON.stringify({ id: 11, texts: 'not a list' }) + '\n');
+        const invalid = await next();
+        expect(invalid.id).toBe(11);
+        expect(invalid.error).toContain('list of strings');
+
+        child.stdin!.write('not json\n');
+        const unparsable = await next();
+        expect(unparsable.id).toBeUndefined();
+        expect(unparsable.error).toContain('invalid request');
+
+        // Still serving after the errors.
+        child.stdin!.write(JSON.stringify({ id: 12, texts: ['x'] }) + '\n');
+        expect(await next()).toEqual({ id: 12, vectors: [[1, 1, 0]] });
+
+        child.stdin!.end();
+        expect(await exitCode(child)).toBe(0);
+    }, 30_000);
+
+    it('reports a failed start on stdout and exits 1 when torch is missing', async () => {
+        const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_NO_TORCH: '1' }));
+        started.push(child);
+
+        const message = await next();
+        expect(message.status).toBe('failed');
+        expect(message.error).toContain('torch');
+        expect(await exitCode(child)).toBe(1);
+    }, 30_000);
+
+    it('serves PythonEmbeddingProvider end to end', async () => {
+        const savedPythonPath = process.env.PYTHONPATH;
+        process.env.PYTHONPATH = stubEnv().PYTHONPATH;
+        try {
+            provider = new PythonEmbeddingProvider();
+            expect(await provider.generateBatch(['abcd', 'é'])).toEqual([[4, 1, 0], [1, 1, 0]]);
+            expect(await provider.generate('xy')).toEqual([2, 1, 0]);
+            await expect(provider.generateBatch(['__raise__'])).rejects.toThrow('stub model failure');
+            // The provider keeps working after an error reply.
+            expect(await provider.generateBatch(['abc'], { background: true })).toEqual([[3, 1, 0]]);
+            expect(provider.getDimensions()).toBe(896);
+        } finally {
+            if (savedPythonPath === undefined) delete process.env.PYTHONPATH;
+            else process.env.PYTHONPATH = savedPythonPath;
+        }
+    }, 60_000);
+});
