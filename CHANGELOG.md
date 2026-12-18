@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`GET /healthz` no longer reports the project path.** The route needs no token, so anyone who could reach the port saw where the project lives on disk. `status`, `version`, `indexed`, `uptime` and `timestamp` are unchanged.
+
 ## [4.11.0] - 2026-12-18
 
 An index that stays correct after every save, a `--force` that rebuilds, one embedding sidecar per process, Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agent_docs/phase35-plan.md) and [agent_docs/phase36-plan.md](./agent_docs/phase36-plan.md).

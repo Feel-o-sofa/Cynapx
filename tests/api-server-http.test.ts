@@ -293,7 +293,7 @@ describe('HTTP /healthz status codes (P13-1 / v9 A-8)', () => {
         expect(res.status).toBe(200);
         expect(res.body.status).toBe('ok');
         expect(res.body.indexed).toBe(true);
-        expect(res.body.project).toBe('/tmp/p');
+        expect(res.body).not.toHaveProperty('project');
     });
 
     it('does not crash (and reports 503) when context lookup throws', async () => {

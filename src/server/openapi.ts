@@ -91,7 +91,6 @@ export const openApiSpec = {
                     status: { type: 'string', enum: ['ok', 'pending'] },
                     version: { type: 'string' },
                     indexed: { type: 'boolean' },
-                    project: { type: 'string', nullable: true },
                     uptime: { type: 'integer', description: 'Seconds' },
                     timestamp: { type: 'string', format: 'date-time' },
                 },

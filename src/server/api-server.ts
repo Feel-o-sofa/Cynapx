@@ -315,7 +315,8 @@ export class ApiServer {
                 status: dbOk ? 'ok' : 'pending',
                 version: getVersion(),
                 indexed: dbOk,
-                project: ctx?.projectPath ?? null,
+                // No project path: this route needs no token, and the path
+                // tells anyone who can reach the port about the machine.
                 uptime: Math.floor(process.uptime()),
                 timestamp: new Date().toISOString()
             });

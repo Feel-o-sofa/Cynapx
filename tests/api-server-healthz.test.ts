@@ -82,7 +82,9 @@ describe('ApiServer /healthz (P13-1)', () => {
             const body = await res.json() as any;
             expect(body.status).toBe('ok');
             expect(body.indexed).toBe(true);
-            expect(body.project).toBe('/tmp/fake-project');
+            // The route needs no token, so it does not tell where the project is.
+            expect(body).not.toHaveProperty('project');
+            expect(JSON.stringify(body)).not.toContain('fake-project');
         } finally {
             server.close();
         }
