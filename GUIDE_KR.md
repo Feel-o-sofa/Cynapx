@@ -122,7 +122,7 @@ Cynapx는 프로젝트 디렉토리에 절대 쓰지 않습니다. 모든 영속
 |----------|------|------|
 | Node.js | >= 22 | 필수 |
 | Git | 최신 버전 | `backfill_history` 및 churn 메트릭에 필요 |
-| Python | 3.x | 선택 — `full` 프로파일의 기본 임베딩 제공자인 Jina 사이드카 실행 (§2.7) |
+| Python | 3.9+ | 선택 — `full` 프로파일의 기본 임베딩 제공자인 Jina 사이드카 실행 (§2.7). `torch`와 `transformers` 4.53 이상 필요 (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx는 **npm에 게시되지 않습니다**. `git clone`으로만 설치합니다.
 
@@ -260,7 +260,7 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 |--------|-----------|-----------|------|
 | `openai` | 네이티브 `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | OpenAI, Azure OpenAI, vLLM, LM Studio 호환 |
 | `ollama` | 네이티브 `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | 완전 로컬 |
-| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | `full`의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 저장소와 npm 패키지에 들어 있지 않으며, 없으면 키워드 검색만 동작합니다. |
+| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | `full`의 기본값. Cynapx에 포함된 `scripts/cynapx_embedder.py`를 `python3` 또는 `python`으로 실행합니다. `torch`와 `transformers` 4.53 이상이 필요하며, Cynapx 폴더에서 `pip install -r scripts/requirements-ml.txt`로 설치합니다. 모델(`jinaai/jina-code-embeddings-0.5b`, 리비전 고정)은 처음 시작할 때 Hugging Face에서 내려받습니다. Python이나 이 패키지가 없으면 키워드 검색만 동작합니다. Docker 이미지에는 Python은 있지만 이 패키지는 없습니다. |
 | `null` | — | — | 시맨틱 기능 비활성화; `frontier`의 기본값 |
 
 **프로젝트별 설정.** 제공자는 서버 프로세스 단위로 위 변수에서 결정됩니다 — 프로젝트마다 다른 제공자를 쓰려면 각 프로젝트의 MCP 서버 `env` 블록에 지정하세요.

@@ -122,7 +122,7 @@ Cynapx never writes to your project directory. All persistent data lives in `~/.
 |-------------|---------|-------|
 | Node.js | >= 22 | Required |
 | Git | Any recent | Required for `backfill_history` and churn metrics |
-| Python | 3.x | Optional — runs the Jina embedding sidecar, the default provider under the `full` profile (§2.7) |
+| Python | 3.9+ | Optional — runs the Jina embedding sidecar, the default provider under the `full` profile (§2.7). Needs `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx is **not published to npm**. Installation is via `git clone` only.
 
@@ -260,7 +260,7 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 |----------|-----------|---------------|-------|
 | `openai` | native `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | Compatible with OpenAI, Azure OpenAI, vLLM, LM Studio |
 | `ollama` | native `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | Fully local |
-| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Default under `full`. Its script, `scripts/cynapx_embedder.py`, is not part of the repository or the npm package; without it search stays keyword-only. |
+| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Default under `full`. Runs `scripts/cynapx_embedder.py`, which ships with Cynapx, under `python3` or `python`. Needs `torch` and `transformers` 4.53 or later: `pip install -r scripts/requirements-ml.txt` in the Cynapx folder. The model (`jinaai/jina-code-embeddings-0.5b`, at a pinned revision) is downloaded from Hugging Face on the first start. Without Python or these packages search stays keyword-only; the Docker image has Python but not the packages. |
 | `null` | — | — | Disables semantic features; default under `frontier` |
 
 **Per project.** The provider is chosen per server process from these variables — set them in each project's MCP server `env` block to use different providers per project.

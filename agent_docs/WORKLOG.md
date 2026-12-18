@@ -6,6 +6,19 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-18 — the Jina sidecar ships again (phase 38)
+
+- `scripts/cynapx_embedder.py` and `scripts/requirements-ml.txt` are tracked (`.gitignore` exceptions), so git, the npm
+  package (no `files` field; checked with `npm pack --dry-run`), the release archive and the Docker image carry them.
+  The image has no torch, so it still answers with keywords.
+- Protocol: every reply carries the request id (errors too), an empty batch is answered, stdin is UTF-8, a missing
+  package is a `{"status":"failed"}` start. Model pinned at revision `4db2351`; the repository holds no code and
+  `config.json` no `auto_map` (stock `Qwen2ForCausalLM`), so `trust_remote_code` is gone, not pinned.
+- Mean pooling ignores padding (PM decision #318). Tested with stub `torch`/`transformers` modules on `PYTHONPATH`
+  (`tests/fixtures/embedder-stub`); no real model was run.
+- Follow-up: the model card uses last-token pooling and task prefixes (query vs document). Switching needs a
+  comparison on the real model and a query/document flag in the protocol.
+
 ## 2026-12-18 — release 4.11.0
 
 - Version 4.11.0 on `ed25fd5` (force-reindex, incremental index integrity, shared embedding provider, Phase 35). The owner pushes tag `v4.11.0`;

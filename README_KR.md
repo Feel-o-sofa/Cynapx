@@ -228,7 +228,7 @@ Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 �
 
 - **OpenAI 호환** — `/v1/embeddings`로의 네이티브 `fetch`; OpenAI, Azure OpenAI, vLLM, LM Studio와 호환.
 - **Ollama** — `localhost:11434/api/embed`로의 네이티브 `fetch` (예: `nomic-embed-text`).
-- **Jina 사이드카** — `jina-code-embeddings` (896 차원), `full` 프로파일의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 저장소와 npm 패키지에 들어 있지 않으며, 없으면 키워드 검색만 동작합니다.
+- **Jina 사이드카** — `jina-code-embeddings` (896 차원), `full` 프로파일의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 Cynapx에 포함되어 있으며, Python 3.9 이상과 `torch`, `transformers`가 필요합니다(`pip install -r scripts/requirements-ml.txt`). 모델은 처음 시작할 때 내려받습니다. 이것들이 없으면 키워드 검색만 동작합니다.
 - **프로젝트별 설정** — 제공자는 서버 프로세스 단위로 정해지므로, 각 프로젝트의 MCP 서버 `env` 블록에 위 변수를 지정하세요.
 
 에이전트는 `search_symbols`에 사전 계산된 `query_embedding`을 전달하여 서버측 임베딩을 완전히 우회할 수 있습니다 — 쿼리 벡터를 에이전트가 사용하는 모델 공간 안에 유지합니다.

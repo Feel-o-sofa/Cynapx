@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The Jina embedding sidecar ships with Cynapx again.** `scripts/cynapx_embedder.py` and `scripts/requirements-ml.txt` are in the repository, the npm package, the release archive and the Docker image. Before, a fresh install under the `full` profile had no sidecar and searched by keyword only. The sidecar needs Python 3.9 or later with `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`); the Docker image has Python but not these packages, so it still searches by keyword.
+
+### Fixed
+- **Jina sidecar: a text's vector no longer depends on the other texts in its batch.** The mean pooling counted padding tokens. **An index built with an older local copy of the script keeps its old vectors until they are computed again, for example with `--force`.**
+- Jina sidecar: every reply carries its request id, errors included, so a late answer is never taken for the next request; an empty batch gets an answer instead of none; input is read as UTF-8 whatever the system code page (Windows used the ANSI code page for a pipe); a missing `torch` or `transformers` is reported as a failed start instead of a traceback.
+
+### Security
+- Jina sidecar: the model is pinned to one revision and loaded without `trust_remote_code`, so a change to the model's repository cannot change what runs.
+
 ### Changed
 - **Plain `http://` embedding endpoints on another host are refused.** With `CYNAPX_EMBED_PROVIDER=openai` or `ollama` and an endpoint such as `http://192.168.0.10:11434`, code and the API key travelled unencrypted. Such an endpoint now leaves embeddings off (search uses keywords) and logs why at start-up. `https://` and `http://localhost` / `127.x` / `[::1]` work as before; `CYNAPX_EMBED_ALLOW_HTTP=1` allows plain HTTP on a trusted network. **If you use Ollama on another machine or in another container over `http://`, set this variable or embeddings stop with this release.**
 - **`GET /healthz` no longer reports the project path.** The route needs no token, so anyone who could reach the port saw where the project lives on disk. `status`, `version`, `indexed`, `uptime` and `timestamp` are unchanged.

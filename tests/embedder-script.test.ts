@@ -66,7 +66,8 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await next()).toEqual({ status: 'ready', dim: 896, device: 'cpu' });
 
         // The stub's pooled vector is [(characters + 1) / 2, 1, 0], so a
-        // UTF-8 text read in another code page would show a different count.
+        // UTF-8 text read in another code page would show a different count
+        // (only on a machine whose code page is not UTF-8).
         child.stdin!.write(JSON.stringify({ id: 7, texts: ['ab', '한글 코드'] }) + '\n');
         expect(await next()).toEqual({ id: 7, vectors: [[1.5, 1, 0], [3, 1, 0]] });
 
