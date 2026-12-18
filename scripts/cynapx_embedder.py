@@ -82,10 +82,14 @@ def main():
             with torch.no_grad():
                 inputs = tokenizer(texts, padding=True, truncation=True,
                                    return_tensors='pt', max_length=MAX_TOKENS).to(device)
-                outputs = model(**inputs)
-                # Mean over the token positions, then L2-normalised.
-                embeddings = outputs.last_hidden_state.mean(dim=1)
-                embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+                hidden = model(**inputs).last_hidden_state
+                # Mean over the text's own tokens, then L2-normalised. Padding
+                # is left out, so a vector does not depend on the other texts
+                # in its batch.
+                mask = inputs['attention_mask'].unsqueeze(-1).to(hidden.dtype)
+                summed = (hidden * mask).sum(dim=1)
+                counts = mask.sum(dim=1).clamp(min=1e-9)
+                embeddings = torch.nn.functional.normalize(summed / counts, p=2, dim=1)
                 vectors = embeddings.cpu().tolist()
 
             reply({'id': request_id, 'vectors': vectors})

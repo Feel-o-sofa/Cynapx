@@ -3,6 +3,11 @@
 from_pretrained refuses to load remote code or an unpinned revision, so the
 test fails if the script stops pinning the model. A text equal to
 "__raise__" makes the model raise, to test the error reply.
+
+One token per character. Token j of a text has the hidden state
+[j + 1, 1, 0], padding has [100, 100, 100]. A correct masked mean of a text
+of n characters is therefore [(n + 1) / 2, 1, 0], whatever else is in the
+batch; a mean that counts padding comes out far larger.
 """
 import torch
 
@@ -18,6 +23,9 @@ def _check(name, kwargs):
         raise ValueError(f"unpinned revision: {kwargs.get('revision')}")
 
 
+PADDING = [100.0, 100.0, 100.0]
+
+
 class _Batch(dict):
     def to(self, device):
         return self
@@ -25,7 +33,10 @@ class _Batch(dict):
 
 class _Tokenizer:
     def __call__(self, texts, **kwargs):
-        return _Batch(texts=list(texts))
+        assert kwargs.get('padding') is True
+        width = max(len(t) for t in texts)
+        mask = [[1] * len(t) + [0] * (width - len(t)) for t in texts]
+        return _Batch(texts=list(texts), attention_mask=torch.Tensor(mask))
 
 
 class _Model:
@@ -35,11 +46,14 @@ class _Model:
     def eval(self):
         return self
 
-    def __call__(self, texts):
+    def __call__(self, texts, attention_mask):
         if '__raise__' in texts:
             raise RuntimeError('stub model failure')
+        width = len(attention_mask.data[0])
+        hidden = [[[float(j + 1), 1.0, 0.0] if j < len(t) else PADDING for j in range(width)]
+                  for t in texts]
         out = type('Output', (), {})()
-        out.last_hidden_state = torch.Tensor([[float(len(t)), 1.0, 0.0] for t in texts])
+        out.last_hidden_state = torch.Tensor(hidden)
         return out
 
 

@@ -21,7 +21,7 @@ const PYTHON = resolvePythonCommand();
 
 function stubEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     const pythonPath = [STUB_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
-    return { ...process.env, PYTHONPATH: pythonPath, PYTHONIOENCODING: '', PYTHONUTF8: '0', ...extra };
+    return { ...process.env, PYTHONPATH: pythonPath, PYTHONIOENCODING: '', PYTHONUTF8: '0', PYTHONDONTWRITEBYTECODE: '1', ...extra };
 }
 
 /** Starts the script and returns a function that reads its next stdout line as JSON. */
@@ -65,10 +65,10 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
 
         expect(await next()).toEqual({ status: 'ready', dim: 896, device: 'cpu' });
 
-        // The stub's vector starts with the number of characters, so a
+        // The stub's pooled vector is [(characters + 1) / 2, 1, 0], so a
         // UTF-8 text read in another code page would show a different count.
         child.stdin!.write(JSON.stringify({ id: 7, texts: ['ab', '한글 코드'] }) + '\n');
-        expect(await next()).toEqual({ id: 7, vectors: [[2, 1, 0], [5, 1, 0]] });
+        expect(await next()).toEqual({ id: 7, vectors: [[1.5, 1, 0], [3, 1, 0]] });
 
         child.stdin!.write(JSON.stringify({ id: 8, texts: ['__raise__'] }) + '\n');
         const failed = await next();
@@ -80,7 +80,7 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await next()).toEqual({ id: 9, vectors: [] });
 
         child.stdin!.write(JSON.stringify({ id: 10, text: 'abc' }) + '\n');
-        expect(await next()).toEqual({ id: 10, vectors: [[3, 1, 0]] });
+        expect(await next()).toEqual({ id: 10, vectors: [[2, 1, 0]] });
 
         child.stdin!.write(JSON.stringify({ id: 11, texts: 'not a list' }) + '\n');
         const invalid = await next();
@@ -100,6 +100,22 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await exitCode(child)).toBe(0);
     }, 30_000);
 
+    it('gives a text the same vector whatever else is in its batch (padding is not pooled)', async () => {
+        const { child, next } = startScript(stubEnv());
+        started.push(child);
+        expect((await next()).status).toBe('ready');
+
+        child.stdin!.write(JSON.stringify({ id: 1, texts: ['xy'] }) + '\n');
+        const alone = (await next()).vectors[0];
+        child.stdin!.write(JSON.stringify({ id: 2, texts: ['xy', 'a much longer text'] }) + '\n');
+        const padded = (await next()).vectors[0];
+
+        expect(alone).toEqual([1.5, 1, 0]);
+        expect(padded).toEqual(alone);
+        child.stdin!.end();
+        expect(await exitCode(child)).toBe(0);
+    }, 30_000);
+
     it('reports a failed start on stdout and exits 1 when torch is missing', async () => {
         const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_NO_TORCH: '1' }));
         started.push(child);
@@ -111,19 +127,22 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
     }, 30_000);
 
     it('serves PythonEmbeddingProvider end to end', async () => {
-        const savedPythonPath = process.env.PYTHONPATH;
+        const saved = { PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: process.env.PYTHONDONTWRITEBYTECODE };
         process.env.PYTHONPATH = stubEnv().PYTHONPATH;
+        process.env.PYTHONDONTWRITEBYTECODE = '1';
         try {
             provider = new PythonEmbeddingProvider();
-            expect(await provider.generateBatch(['abcd', 'é'])).toEqual([[4, 1, 0], [1, 1, 0]]);
-            expect(await provider.generate('xy')).toEqual([2, 1, 0]);
+            expect(await provider.generateBatch(['abcd', 'é'])).toEqual([[2.5, 1, 0], [1, 1, 0]]);
+            expect(await provider.generate('xy')).toEqual([1.5, 1, 0]);
             await expect(provider.generateBatch(['__raise__'])).rejects.toThrow('stub model failure');
             // The provider keeps working after an error reply.
-            expect(await provider.generateBatch(['abc'], { background: true })).toEqual([[3, 1, 0]]);
+            expect(await provider.generateBatch(['abc'], { background: true })).toEqual([[2, 1, 0]]);
             expect(provider.getDimensions()).toBe(896);
         } finally {
-            if (savedPythonPath === undefined) delete process.env.PYTHONPATH;
-            else process.env.PYTHONPATH = savedPythonPath;
+            for (const [name, value] of Object.entries(saved)) {
+                if (value === undefined) delete process.env[name];
+                else process.env[name] = value;
+            }
         }
     }, 60_000);
 });
