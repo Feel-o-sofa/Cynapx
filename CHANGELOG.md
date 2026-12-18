@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plain `http://` embedding endpoints on another host are refused.** With `CYNAPX_EMBED_PROVIDER=openai` or `ollama` and an endpoint such as `http://192.168.0.10:11434`, code and the API key travelled unencrypted. Such an endpoint now leaves embeddings off (search uses keywords) and logs why at start-up. `https://` and `http://localhost` / `127.x` / `[::1]` work as before; `CYNAPX_EMBED_ALLOW_HTTP=1` allows plain HTTP on a trusted network. **If you use Ollama on another machine or in another container over `http://`, set this variable or embeddings stop with this release.**
 - **`GET /healthz` no longer reports the project path.** The route needs no token, so anyone who could reach the port saw where the project lives on disk. `status`, `version`, `indexed`, `uptime` and `timestamp` are unchanged.
 
 ## [4.11.0] - 2026-12-18

@@ -16,6 +16,7 @@ import * as path from 'path';
 import {
     createEmbeddingProvider,
     createEmbeddingProviderFromEnv,
+    refusesPlainHttp,
     OpenAIEmbeddingProvider,
     OllamaEmbeddingProvider,
 } from '../src/indexer/embedding-providers/index';
@@ -208,6 +209,48 @@ describe('createEmbeddingProviderFromEnv', () => {
         process.env.CYNAPX_EMBED_PROVIDER = 'ollama';
         const p = createEmbeddingProviderFromEnv();
         expect(p).toBeInstanceOf(OllamaEmbeddingProvider);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Plain http:// to another host is refused
+// ---------------------------------------------------------------------------
+
+describe('plain http:// embedding endpoints', () => {
+    const none = {} as NodeJS.ProcessEnv;
+
+    it('refuses http:// to another host, for both remote providers', () => {
+        for (const provider of ['openai', 'ollama'] as const) {
+            for (const endpoint of ['http://192.168.0.10:11434', 'http://ollama:11434', 'http://example.com', 'HTTP://Example.com/v1', 'http://0.0.0.0:8000']) {
+                expect(createEmbeddingProvider({ provider, endpoint }, none)).toBeInstanceOf(NullEmbeddingProvider);
+            }
+        }
+    });
+
+    it('allows https:// anywhere, http:// on this machine, and the defaults', () => {
+        for (const endpoint of ['https://api.openai.com', 'https://192.168.0.10', 'http://localhost:1234', 'http://127.0.0.1:11434', 'http://[::1]:8000', undefined]) {
+            expect(refusesPlainHttp(endpoint, none)).toBe(false);
+        }
+        expect(createEmbeddingProvider({ provider: 'ollama' }, none)).toBeInstanceOf(OllamaEmbeddingProvider);
+        expect(createEmbeddingProvider({ provider: 'openai', endpoint: 'http://localhost:1234' }, none)).toBeInstanceOf(OpenAIEmbeddingProvider);
+    });
+
+    it('CYNAPX_EMBED_ALLOW_HTTP=1 allows it, and nothing else does', () => {
+        const endpoint = 'http://192.168.0.10:11434';
+        expect(createEmbeddingProvider({ provider: 'ollama', endpoint }, { CYNAPX_EMBED_ALLOW_HTTP: '1' })).toBeInstanceOf(OllamaEmbeddingProvider);
+        for (const v of ['0', 'true', 'yes', '']) {
+            expect(refusesPlainHttp(endpoint, { CYNAPX_EMBED_ALLOW_HTTP: v })).toBe(true);
+        }
+    });
+
+    it('reads the endpoint and the opt-in from the environment', () => {
+        const env = { CYNAPX_EMBED_PROVIDER: 'openai', CYNAPX_EMBED_ENDPOINT: 'http://10.0.0.5:8000' } as NodeJS.ProcessEnv;
+        expect(createEmbeddingProviderFromEnv(env)).toBeInstanceOf(NullEmbeddingProvider);
+        expect(createEmbeddingProviderFromEnv({ ...env, CYNAPX_EMBED_ALLOW_HTTP: '1' })).toBeInstanceOf(OpenAIEmbeddingProvider);
+    });
+
+    it('leaves an unparsable endpoint to the provider', () => {
+        expect(refusesPlainHttp('not a url', none)).toBe(false);
     });
 });
 

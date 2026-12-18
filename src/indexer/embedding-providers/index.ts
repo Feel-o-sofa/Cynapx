@@ -5,8 +5,29 @@
  */
 import { EmbeddingProvider, PythonEmbeddingProvider, NullEmbeddingProvider } from '../embedding-manager';
 import { OpenAIEmbeddingProvider } from './openai';
-import { OllamaEmbeddingProvider } from './ollama';
+import { OllamaEmbeddingProvider, isLoopbackEndpoint } from './ollama';
 import { resolveToolProfile } from '../../utils/tool-profile';
+import { Logger } from '../../utils/logger';
+
+const log = new Logger('Embedding');
+
+/**
+ * True when `endpoint` would send code and an API key over plain HTTP to a
+ * host other than this machine, and CYNAPX_EMBED_ALLOW_HTTP=1 does not allow
+ * it. Loopback stays allowed (Ollama, LM Studio and vLLM default to
+ * http://localhost). An unparsable URL is left to the provider, whose
+ * requests then fail.
+ */
+export function refusesPlainHttp(endpoint: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+    if (!endpoint || env.CYNAPX_EMBED_ALLOW_HTTP === '1') return false;
+    let protocol: string;
+    try {
+        protocol = new URL(endpoint).protocol;
+    } catch {
+        return false;
+    }
+    return protocol === 'http:' && !isLoopbackEndpoint(endpoint);
+}
 
 /**
  * P9-0: Configuration for an embedding provider. Mirrors the `embedding`
@@ -25,9 +46,17 @@ export interface EmbeddingConfig {
  * When config is undefined or `jina-sidecar`, the existing Python sidecar
  * provider is returned (default behavior, unchanged from before P9-0).
  */
-export function createEmbeddingProvider(config?: EmbeddingConfig): EmbeddingProvider {
+export function createEmbeddingProvider(config?: EmbeddingConfig, env: NodeJS.ProcessEnv = process.env): EmbeddingProvider {
     if (!config || config.provider === 'jina-sidecar') {
         return new PythonEmbeddingProvider();
+    }
+    if ((config.provider === 'openai' || config.provider === 'ollama') && refusesPlainHttp(config.endpoint, env)) {
+        log.error(
+            `[Embedding] Refusing ${config.provider} endpoint ${new URL(config.endpoint!).origin}: plain http:// to another host ` +
+            'would send code and the API key unencrypted. Use https://, or set CYNAPX_EMBED_ALLOW_HTTP=1 on a trusted network. ' +
+            'Embeddings are off; search uses keywords.'
+        );
+        return new NullEmbeddingProvider();
     }
     if (config.provider === 'openai') {
         return new OpenAIEmbeddingProvider(config);
@@ -70,7 +99,7 @@ export function createEmbeddingProviderFromEnv(env: NodeJS.ProcessEnv = process.
             ? parseInt(env.CYNAPX_EMBED_DIMENSIONS, 10)
             : undefined,
     };
-    return createEmbeddingProvider(config);
+    return createEmbeddingProvider(config, env);
 }
 
 export { OpenAIEmbeddingProvider } from './openai';
