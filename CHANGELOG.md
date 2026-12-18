@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agent_docs/phase35-plan.md).
+## [4.11.0] - 2026-12-18
+
+An index that stays correct after every save, a `--force` that rebuilds, one embedding sidecar per process, Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agent_docs/phase35-plan.md) and [agent_docs/phase36-plan.md](./agent_docs/phase36-plan.md).
 
 ### Changed (behaviour changes)
 - **Code bodies are no longer sent to remote embedding providers by default** (S-3) — with `CYNAPX_EMBED_PROVIDER=openai` (any endpoint, including a local one) or an Ollama endpoint that is not `localhost` / `127.x` / `[::1]`, index-time snippets carry the symbol name, type, signature, tags and docstring but not the code body. Set `CYNAPX_EMBED_SEND_SOURCE=1` (exactly `1`) to send bodies again. Bodies are read only from files whose real path is inside the project, so symlinks pointing out of it are not followed. The jina sidecar and loopback Ollama are unchanged. One warning is logged at startup when a remote provider runs without the opt-in. **Remote-provider users who re-embed get vectors without code bodies, so semantic search results can change.**
@@ -42,7 +44,7 @@ Windows CI and safe defaults (TASK-020). See [agent_docs/phase35-plan.md](./agen
 - CI `build-and-test` runs on `ubuntu-latest` and `windows-2022` (Node 22 and 24).
 - Platform-dependent tests fixed for Windows; `*.snap` pinned to LF via `.gitattributes`. The stdio lifecycle test runs tsx through `node` (no `.cmd` shim) and gives the spawned server a temporary home.
 - The test suite runs with a temporary home and no longer writes to the developer's `~/.cynapx`. Start-up options, version changes and projects without git are tested on the real server process.
-- Windows local run: 1064 passed, 3 skipped (POSIX-only), 0 failed across 71 files; `tsc --noEmit` clean; integration test 76/76.
+- CI on `ed25fd5` (`ubuntu-latest` and `windows-2022`, Node 22 and 24): 1162 passed and 3 skipped on Windows, 1159 passed and 6 skipped on Ubuntu (POSIX-only and platform tests), 0 failed across 81 files; `tsc --noEmit` clean in CI; integration test 76/76 locally on Windows.
 
 ## [4.10.0] - 2026-12-07
 

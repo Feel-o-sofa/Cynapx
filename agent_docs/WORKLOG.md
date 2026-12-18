@@ -6,6 +6,11 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-18 — release 4.11.0
+
+- Version 4.11.0 on `ed25fd5` (force-reindex, incremental index integrity, shared embedding provider, Phase 35). The owner pushes tag `v4.11.0`;
+  `release.yml` then builds the GitHub Release from the `## [4.11.0]` section. No 4.x tag existed before this one.
+
 ## 2026-12-18 — one embedding provider per process (TASK-020)
 
 - `McpServer` creates the provider, every `UpdatePipeline` gets it, and the lifecycle disposes it once. Measured on the
