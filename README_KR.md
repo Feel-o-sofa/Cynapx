@@ -223,6 +223,7 @@ Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 �
 | `CYNAPX_EMBED_ENDPOINT` | 베이스 URL 오버라이드 (Azure / vLLM / LM Studio / 자체 호스팅) | `https://api.openai.com` |
 | `CYNAPX_EMBED_DIMENSIONS` | 임베딩 차원 수 | `1536` |
 | `CYNAPX_EMBED_SEND_SOURCE` | `1`이면 **원격** 제공자(OpenAI 호환은 항상, Ollama는 엔드포인트가 `localhost`·`127.x`·`[::1]`이 아닐 때)에 코드 본문(심볼당 최대 1000자)을 보냄. 설정하지 않으면 이름, 시그니처, docstring만 보냄 | `1` |
+| `CYNAPX_EMBED_ALLOW_HTTP` | `1`이면 다른 호스트의 암호화되지 않은 `http://` 엔드포인트도 허용합니다. 설정하지 않으면 그런 엔드포인트는 거부되고(코드와 API 키가 암호화 없이 전송되므로) 임베딩은 꺼진 채 키워드 검색만 동작합니다. `https://`와 `http://localhost` / `127.x` / `[::1]`은 항상 허용됩니다 | `1` |
 | `CYNAPX_EMBED_TIMEOUT_MS` | 임베딩 요청 하나의 제한 시간(ms). OpenAI 호환 제공자와 Ollama에 적용. 기본값 `30000`(30초) | `60000` |
 
 - **OpenAI 호환** — `/v1/embeddings`로의 네이티브 `fetch`; OpenAI, Azure OpenAI, vLLM, LM Studio와 호환.
