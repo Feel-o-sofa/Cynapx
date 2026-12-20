@@ -268,7 +268,8 @@ describe('updater', () => {
         return result.stderr;
     }
     const current = () => JSON.parse(fs.readFileSync(path.join(app, 'current.json'), 'utf8')).commit;
-    const versions = () => fs.readdirSync(path.join(app, 'versions')).sort();
+    /** Installed versions; one that is being deleted ends in `.old`. */
+    const versions = () => fs.readdirSync(path.join(app, 'versions')).filter(name => !name.endsWith('.old')).sort();
 
     beforeEach(() => {
         origin = path.join(root, 'origin');

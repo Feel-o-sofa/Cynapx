@@ -226,7 +226,7 @@ export function removeOldVersions(app: string, keep: string[]): void {
         try {
             // Fails as a whole while Windows still has one of the files open.
             if (!name.endsWith('.old')) fs.renameSync(path.join(versions, name), trash);
-            fs.rmSync(trash, { recursive: true, force: true });
+            fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
         } catch { /* next time */ }
     }
 }
