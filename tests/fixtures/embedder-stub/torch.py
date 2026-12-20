@@ -4,7 +4,8 @@ Tensor holds nested lists and implements only the operations the sidecar
 uses, for the shapes it uses them on: [batch, tokens] masks and
 [batch, tokens, hidden] hidden states. normalize is the identity, so a test
 can read the pooled values directly.
-Set EMBEDDER_STUB_NO_TORCH=1 to make the import fail like a missing torch.
+Set EMBEDDER_STUB_NO_TORCH=1 to make the import fail like a missing torch, and
+EMBEDDER_STUB_CUDA=1 to report a GPU.
 """
 import contextlib
 import os
@@ -14,6 +15,7 @@ if os.environ.get('EMBEDDER_STUB_NO_TORCH') == '1':
     raise ImportError("No module named 'torch' (stub)")
 
 float32 = 'float32'
+bfloat16 = 'bfloat16'
 
 
 def _map2(a, b, op):
@@ -60,7 +62,7 @@ class Tensor:
         return [list(row) for row in self.data]
 
 
-cuda = types.SimpleNamespace(is_available=lambda: False)
+cuda = types.SimpleNamespace(is_available=lambda: os.environ.get('EMBEDDER_STUB_CUDA') == '1')
 
 
 def no_grad():

@@ -46,6 +46,11 @@ def main():
         print(f'[*] Initializing ML Sidecar on {device}...', file=sys.stderr)
         tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
         model = AutoModel.from_pretrained(MODEL_NAME, revision=MODEL_REVISION).to(device)
+        if device == 'cpu':
+            # The weights are published as bfloat16 and transformers 5 keeps
+            # that type. CPUs without bfloat16 instructions then run so slowly
+            # that a batch exceeds the server's request timeout.
+            model = model.float()
         model.eval()
     except Exception as e:
         reply({'status': 'failed', 'error': f'{type(e).__name__}: {e}'})

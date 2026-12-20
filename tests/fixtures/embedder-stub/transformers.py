@@ -8,6 +8,9 @@ One token per character. Token j of a text has the hidden state
 [j + 1, 1, 0], padding has [100, 100, 100]. A correct masked mean of a text
 of n characters is therefore [(n + 1) / 2, 1, 0], whatever else is in the
 batch; a mean that counts padding comes out far larger.
+
+The model starts as bfloat16 and refuses to run unless the script has made it
+float32 on the CPU and left it alone on a GPU.
 """
 import torch
 
@@ -40,13 +43,25 @@ class _Tokenizer:
 
 
 class _Model:
+    # As transformers 5 loads the published weights.
+    dtype = torch.bfloat16
+    device = 'cpu'
+
     def to(self, device):
+        self.device = device
+        return self
+
+    def float(self):
+        self.dtype = torch.float32
         return self
 
     def eval(self):
         return self
 
     def __call__(self, texts, attention_mask):
+        expected = torch.float32 if self.device == 'cpu' else torch.bfloat16
+        if self.dtype != expected:
+            raise RuntimeError(f'model runs as {self.dtype} on {self.device}')
         if '__raise__' in texts:
             raise RuntimeError('stub model failure')
         width = len(attention_mask.data[0])

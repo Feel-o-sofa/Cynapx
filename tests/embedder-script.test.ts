@@ -117,6 +117,18 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await exitCode(child)).toBe(0);
     }, 30_000);
 
+    // The stub model refuses to run in the wrong type for its device.
+    it.each([['cpu', '0'], ['cuda', '1']])('runs the model in the right type on %s', async (device, cuda) => {
+        const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_CUDA: cuda }));
+        started.push(child);
+        expect(await next()).toEqual({ status: 'ready', dim: 896, device });
+
+        child.stdin!.write(JSON.stringify({ id: 1, texts: ['ab'] }) + '\n');
+        expect(await next()).toEqual({ id: 1, vectors: [[1.5, 1, 0]] });
+        child.stdin!.end();
+        expect(await exitCode(child)).toBe(0);
+    }, 30_000);
+
     it('reports a failed start on stdout and exits 1 when torch is missing', async () => {
         const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_NO_TORCH: '1' }));
         started.push(child);

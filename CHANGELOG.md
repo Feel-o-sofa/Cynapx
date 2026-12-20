@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Jina sidecar: a text's vector no longer depends on the other texts in its batch.** The mean pooling counted padding tokens. **An index built with an older local copy of the script keeps its old vectors until they are computed again, for example with `--force`.**
+- **Jina sidecar: usable on a CPU with transformers 5.** That version loads the model as bfloat16, which is very slow on CPUs without instructions for it: 8 code snippets took 100 seconds, so a batch of 50 could not finish within the 120-second limit. On a CPU the model now runs as float32 (50 snippets in about 40 seconds on the same machine). GPUs are unchanged.
 - Jina sidecar: every reply carries its request id, errors included, so a late answer is never taken for the next request; an empty batch gets an answer instead of none; input is read as UTF-8 whatever the system code page (Windows used the ANSI code page for a pipe); a missing `torch` or `transformers` is reported as a failed start instead of a traceback.
 
 ### Security
