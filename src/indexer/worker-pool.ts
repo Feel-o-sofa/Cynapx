@@ -138,6 +138,8 @@ export class WorkerPool implements Disposable {
             active.entry.reject(reason);
         }
 
+        if (this._disposed) return;
+
         // Spawn a replacement so the pool keeps its target size
         this.spawnWorker();
 

@@ -1,6 +1,23 @@
 # Phase 39: one Cynapx for every project on the PC, updated automatically
 
-Status: PLAN, waiting for the owner's decision (hub owner message #368, 2026-12-20). Nothing here is built.
+Status: DONE on 2026-12-20 (master `cab3f2f`). Requested in hub owner message #368, approved in #380 (inbox #16): channel **master**, and everything under "What needs the owner". Reviewed by gemini. The sections after "Result" are the plan as it was approved.
+
+## Result
+- Installed in `~/.cynapx/app`, following GitHub `master`. Registered with Claude Code (user scope), Codex, Gemini CLI and agy. In ProjectAnalyzer, Claude Code uses the project's own `.mcp.json` (development source) instead.
+- Verified on this PC: an update from GitHub after its CI passed, into an open session, without a failed call; calls from Claude Code and agy in Pixlato; Pixlato and LocalTranslator through the launcher. Codex lists the server, but a call needs the user's approval in an interactive session. Gemini CLI was not tried (its sign-in is refused, charter section 2).
+
+Different from the plan:
+- **Channel master.** The version is the same between releases, so an index records a fingerprint of the indexer and is rebuilt when that changes.
+- **A session may join a Host of another version.** Only the Host opens the index, so a schema change cannot meet an older reader, and the swap ends the mix soon. A version check would have left sessions without an index meanwhile.
+- **Open sessions are swapped (stage 2) from the start.** It needed a safe handover between Hosts: a closing Host finishes what it has started, and the rest is sent again.
+- Checks every two minutes, not five.
+
+Found on the way and fixed: indexes of Cynapx 2.x or earlier ended the server (`symbol_name`); `registry.json` could not be replaced on Windows while another process read it; calls sent together with the first `initialize_project` found nothing.
+
+Open:
+- CI once ended with 0xC0000409 in `tests/stdio-lifecycle.test.ts` (windows-2022, Node 22). The same commit passed when run again, and 460 local attempts did not show it. The cause is not known. A failed CI delays updates until it is run again or the next commit passes.
+- Cross-project resolution adds wrong `remote:` symbols to other projects (seen in LocalTranslator). It matters more now that every project is indexed.
+- Whoever can push to `master` can run code on this PC; the branch is not protected.
 
 ## Goal
 1. Every project on this PC can use Cynapx from every agent without per-project setup.
