@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **One installation for every project that keeps itself up to date.** `node dist/cli/updater.js` installs Cynapx into `~/.cynapx/app`; MCP clients register `~/.cynapx/app/launcher.js`. New commits on `master` are installed once their CI has passed and they have passed a test run, and open sessions change over without reconnecting. See the README.
+- An index is rebuilt when the indexer's sources or parsers changed, not only when the version did. **Every existing index is rebuilt once after this update** (not for the release archive, npm package and Docker image, which carry no sources and still go by the version).
 - **The Jina embedding sidecar ships with Cynapx again.** `scripts/cynapx_embedder.py` and `scripts/requirements-ml.txt` are in the repository, the npm package, the release archive and the Docker image. Before, a fresh install under the `full` profile had no sidecar and searched by keyword only. The sidecar needs Python 3.9 or later with `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`); the Docker image has Python but not these packages, so it still searches by keyword.
 
 ### Fixed

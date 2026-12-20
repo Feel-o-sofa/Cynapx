@@ -1,0 +1,322 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ * See LICENSE in the project root for license information.
+ *
+ * The launcher and the updater as real processes, against small stand-ins for
+ * Cynapx: a "version" here is a server that answers with its own name.
+ */
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { spawn, spawnSync, execFileSync, ChildProcess } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as readline from 'readline';
+import * as ts from 'typescript';
+import { ciState, removeOldVersions } from '../src/cli/updater';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const compiled: Record<string, string> = {};
+
+/** A server whose `name` tool tells its version, its folder and the projects it was given. */
+const SERVER = (name: string) => `
+const projects = [];
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  const answer = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
+  const text = t => answer({ content: [{ type: 'text', text: t }] });
+  if (m.method === 'initialize') answer({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'cynapx', version: ${JSON.stringify(name)} } });
+  if (m.method !== 'tools/call') return;
+  const { name: tool, arguments: args = {} } = m.params;
+  if (tool === 'initialize_project') { projects.push(args.path || process.cwd()); text('ok'); }
+  else if (tool === 'slow') setTimeout(() => text(${JSON.stringify(name)}), args.ms);
+  else if (tool === 'search_symbols') text('probe.ts');
+  else text(JSON.stringify({ version: ${JSON.stringify(name)}, projects, argv: process.argv.slice(2) }));
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+
+let root: string;
+let app: string;
+let clients: Client[];
+
+beforeAll(() => {
+    for (const name of ['launcher', 'updater']) {
+        compiled[name] = ts.transpileModule(fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', `${name}.ts`), 'utf8'), {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+        }).outputText;
+    }
+});
+
+beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-auto-update-')));
+    app = path.join(root, 'app');
+    fs.mkdirSync(app);
+    clients = [];
+});
+
+afterEach(async () => {
+    await Promise.all(clients.map(c => c.close()));
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+function installVersion(name: string, server = SERVER(name)): void {
+    const dir = path.join(app, 'versions', name);
+    fs.mkdirSync(path.join(dir, 'dist', 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'dist', 'bootstrap.js'), server);
+}
+function makeCurrent(name: string): void {
+    fs.writeFileSync(path.join(app, 'current.json'), JSON.stringify({ commit: name, dir: `versions/${name}` }));
+}
+
+class Client {
+    readonly child: ChildProcess;
+    readonly notifications: string[] = [];
+    stderr = '';
+    private nextId = 1;
+    private waiting = new Map<number, (message: any) => void>();
+
+    constructor(args: string[] = [], env: Record<string, string> = {}) {
+        fs.writeFileSync(path.join(app, 'launcher.js'), compiled.launcher);
+        this.child = spawn(process.execPath, [path.join(app, 'launcher.js'), ...args], {
+            cwd: root, stdio: ['pipe', 'pipe', 'pipe'],
+            env: { ...process.env, CYNAPX_APP_DIR: app, CYNAPX_AUTO_UPDATE: '0', CYNAPX_SWAP_CHECK_MS: '100', CYNAPX_SWAP_TIMEOUT_MS: '3000', ...env },
+        });
+        this.child.stderr!.on('data', d => { this.stderr += d; });
+        readline.createInterface({ input: this.child.stdout! }).on('line', line => {
+            const message = JSON.parse(line);
+            if (message.id === undefined) this.notifications.push(message.method);
+            else if (!this.waiting.has(message.id)) throw new Error(`answer nobody asked for: ${line}`);
+            this.waiting.get(message.id)?.(message);
+            this.waiting.delete(message.id);
+        });
+        clients.push(this);
+    }
+
+    send(message: object): void { this.child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n'); }
+
+    request(method: string, params: object): Promise<any> {
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`no answer to ${method}; stderr: ${this.stderr}`)), 15_000);
+            this.waiting.set(id, message => { clearTimeout(timer); resolve(message.result); });
+            this.send({ id, method, params });
+        });
+    }
+
+    async connect(): Promise<any> {
+        const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+        this.send({ method: 'notifications/initialized' });
+        return result;
+    }
+
+    async tool(name: string, args: object = {}): Promise<string> {
+        return (await this.request('tools/call', { name, arguments: args })).content[0].text;
+    }
+
+    async state(): Promise<{ version: string; projects: string[]; argv: string[] }> { return JSON.parse(await this.tool('state')); }
+
+    async becomes(version: string): Promise<void> {
+        const end = Date.now() + 15_000;
+        while ((await this.state()).version !== version) {
+            if (Date.now() > end) throw new Error(`still not ${version}; stderr: ${this.stderr}`);
+            await new Promise(r => setTimeout(r, 100));
+        }
+    }
+
+    async close(): Promise<number | null> {
+        if (this.child.exitCode === null) {
+            const exited = new Promise(resolve => this.child.on('exit', resolve));
+            this.child.stdin!.end();
+            await exited;
+        }
+        return this.child.exitCode;
+    }
+}
+
+describe('launcher', () => {
+    it('passes the session through, options included, and ends with it', async () => {
+        installVersion('one');
+        makeCurrent('one');
+        const client = new Client(['--no-watch']);
+        const { capabilities } = await client.connect();
+        expect(capabilities.tools.listChanged).toBe(true);
+        expect(await client.state()).toEqual({ version: 'one', projects: [], argv: ['--no-watch'] });
+        expect(fs.readdirSync(path.join(app, 'sessions'))).toEqual([`${client.child.pid}.json`]);
+        expect(await client.close()).toBe(0);
+        expect(fs.readdirSync(path.join(app, 'sessions'))).toEqual([]);
+    }, 30_000);
+
+    it('swaps the server in an open session and keeps its projects', async () => {
+        installVersion('one');
+        makeCurrent('one');
+        const client = new Client();
+        await client.connect();
+        await client.tool('initialize_project', { mode: 'custom', path: '/work/other' });
+
+        installVersion('two');
+        makeCurrent('two');
+        await client.becomes('two');
+        expect((await client.state()).projects).toEqual(['/work/other']);
+        expect(client.notifications).toEqual(['notifications/tools/list_changed']);
+    }, 30_000);
+
+    it('lets a running request finish before it swaps, and loses none sent meanwhile', async () => {
+        installVersion('one');
+        makeCurrent('one');
+        const client = new Client();
+        await client.connect();
+        const slow = client.tool('slow', { ms: 1500 });
+        installVersion('two');
+        makeCurrent('two');
+        expect(await slow).toBe('one');
+        const answers = await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+            await new Promise(r => setTimeout(r, i * 20));
+            return (await client.state()).version;
+        }));
+        expect(answers).toHaveLength(40);
+        await client.becomes('two');
+    }, 30_000);
+
+    it('swaps although a cancelled request never gets its answer', async () => {
+        installVersion('one');
+        makeCurrent('one');
+        const client = new Client();
+        await client.connect();
+        client.send({ id: 999, method: 'tools/call', params: { name: 'slow', arguments: { ms: 3_600_000 } } });
+        client.send({ method: 'notifications/cancelled', params: { requestId: 999 } });
+        installVersion('two');
+        makeCurrent('two');
+        await client.becomes('two');
+    }, 30_000);
+
+    it.each([
+        ['crashes', 'process.exit(3)'],
+        ['does not answer', "process.stdin.resume(); process.stdin.on('end', () => process.exit(0));"],
+    ])('goes back to the old version when the new one %s', async (_, server) => {
+        installVersion('one');
+        makeCurrent('one');
+        const client = new Client();
+        await client.connect();
+        await client.tool('initialize_project', { mode: 'current' });
+        installVersion('broken', server);
+        makeCurrent('broken');
+        const end = Date.now() + 15_000;
+        while (!client.stderr.includes('back to one') && Date.now() < end) await new Promise(r => setTimeout(r, 100));
+        expect(await client.state()).toMatchObject({ version: 'one', projects: [root] });
+        // Not tried again and again, and a later version is taken.
+        await new Promise(r => setTimeout(r, 500));
+        expect(client.stderr.match(/swapping/g)).toHaveLength(1);
+        installVersion('two');
+        makeCurrent('two');
+        await client.becomes('two');
+    }, 40_000);
+
+    it('ends when the server does', async () => {
+        installVersion('one', 'process.exit(3)');
+        makeCurrent('one');
+        const client = new Client();
+        await new Promise(resolve => client.child.on('exit', resolve));
+        expect(client.child.exitCode).toBe(3);
+    }, 30_000);
+});
+
+describe('updater', () => {
+    let origin: string;
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: origin, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+
+    /** Commits a stand-in repository whose build puts the server into dist/. */
+    function release(name: string, server = SERVER(name)): string {
+        const write = (file: string, text: string) => {
+            fs.mkdirSync(path.dirname(path.join(origin, file)), { recursive: true });
+            fs.writeFileSync(path.join(origin, file), text);
+        };
+        write('package.json', JSON.stringify({ name: 'stand-in', version: '1.0.0', scripts: { build: 'node build.js' } }));
+        write('package-lock.json', JSON.stringify({ name: 'stand-in', version: '1.0.0', lockfileVersion: 3, requires: true, packages: { '': { name: 'stand-in', version: '1.0.0' } } }));
+        write('build.js', "if (process.env.SOME_TOKEN) throw new Error('credentials reached npm');\nrequire('fs').cpSync('built', 'dist', { recursive: true });\n");
+        write('built/bootstrap.js', server);
+        write('built/cli/launcher.js', compiled.launcher);
+        write('built/cli/updater.js', compiled.updater);
+        git('add', '-A');
+        git('commit', '-qm', name);
+        return git('rev-parse', 'HEAD');
+    }
+
+    function runUpdater(): string {
+        const script = path.join(root, 'updater');
+        fs.mkdirSync(script, { recursive: true });
+        fs.writeFileSync(path.join(script, 'launcher.js'), compiled.launcher);
+        fs.writeFileSync(path.join(script, 'updater.js'), compiled.updater);
+        const result = spawnSync(process.execPath, [path.join(script, 'updater.js')], {
+            encoding: 'utf8', env: { ...process.env, CYNAPX_APP_DIR: app, SOME_TOKEN: 'x' },
+        });
+        return result.stderr;
+    }
+    const current = () => JSON.parse(fs.readFileSync(path.join(app, 'current.json'), 'utf8')).commit;
+    const versions = () => fs.readdirSync(path.join(app, 'versions')).sort();
+
+    beforeEach(() => {
+        origin = path.join(root, 'origin');
+        fs.mkdirSync(origin);
+        git('init', '-q', '-b', 'master');
+        fs.writeFileSync(path.join(app, 'config.json'), JSON.stringify({ repo: origin, requireCi: false }));
+    });
+
+    it('installs, updates an open session, and keeps the version before', async () => {
+        const one = release('one');
+        expect(runUpdater()).toContain('is current');
+        expect(current()).toBe(one);
+        expect(runUpdater()).toBe(''); // nothing new
+
+        // From here on the launcher finds and installs the updates itself.
+        const client = new Client([], { CYNAPX_AUTO_UPDATE: '1', CYNAPX_UPDATE_CHECK_MS: '500' });
+        await client.connect();
+        const two = release('two');
+        const end = Date.now() + 60_000;
+        while (current() !== two && Date.now() < end) await new Promise(r => setTimeout(r, 250));
+        await client.becomes('two');
+        await client.close();
+
+        const three = release('three');
+        runUpdater();
+        while (current() !== three && Date.now() < end + 30_000) await new Promise(r => setTimeout(r, 250));
+        expect(versions()).toEqual([two, three].map(c => c.slice(0, 12)).sort());
+    }, 150_000);
+
+    it.each([
+        ['does not build', () => { fs.writeFileSync(path.join(origin, 'build.js'), 'process.exit(1)'); }],
+        ['does not work', () => { fs.writeFileSync(path.join(origin, 'built', 'bootstrap.js'), 'process.exit(1)'); }],
+    ])('keeps the old version when the new one %s', (_, spoil) => {
+        const one = release('one');
+        runUpdater();
+        spoil();
+        git('commit', '-qam', 'broken');
+        expect(runUpdater()).toContain('update failed');
+        expect(current()).toBe(one);
+        expect(versions()).toEqual([one.slice(0, 12)]);
+        expect(runUpdater()).toBe(''); // not tried again at once
+
+        const two = release('two');
+        runUpdater();
+        expect(current()).toBe(two);
+    }, 120_000);
+
+    it('keeps versions that a running session uses', () => {
+        for (const name of ['old', 'used', 'now']) installVersion(name);
+        fs.mkdirSync(path.join(app, 'sessions'));
+        fs.writeFileSync(path.join(app, 'sessions', `${process.pid}.json`), JSON.stringify({ dir: 'versions/used' }));
+        fs.writeFileSync(path.join(app, 'sessions', '999999999.json'), JSON.stringify({ dir: 'versions/old' }));
+        removeOldVersions(app, ['versions/now']);
+        expect(versions()).toEqual(['now', 'used']);
+        expect(fs.readdirSync(path.join(app, 'sessions'))).toEqual([`${process.pid}.json`]);
+    });
+
+    it('waits for CI', () => {
+        const ci = (status: string, conclusion: string | null) => ({ name: 'CI', status, conclusion });
+        expect(ciState([])).toBe('running');
+        expect(ciState([{ name: 'Release', status: 'completed', conclusion: 'success' }])).toBe('running');
+        expect(ciState([ci('in_progress', null)])).toBe('running');
+        expect(ciState([ci('completed', 'failure')])).toBe('failed');
+        expect(ciState([ci('completed', 'success')])).toBe('passed');
+    });
+});

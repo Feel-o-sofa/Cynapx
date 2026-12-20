@@ -95,6 +95,21 @@ After indexing completes, the default `frontier` profile serves 21 tools; `CYNAP
 
 ---
 
+### One installation for every project, kept up to date
+
+Instead of registering a checkout, you can install Cynapx once for your user account and let it follow `master`:
+
+```bash
+node dist/cli/updater.js                                          # from the built checkout; installs into ~/.cynapx/app
+claude mcp add --scope user cynapx -- node ~/.cynapx/app/launcher.js   # any MCP client: command node, this one argument
+```
+
+The session's folder decides the project, so every project uses the same entry. While a session is open, the launcher looks for a new commit every two minutes. A commit is installed once its CI has passed, in a folder of its own (`npm ci`, build), and only replaces the running version after it has indexed and searched a small test project. Open sessions change over between two requests, without reconnecting. If anything fails, the version you have stays, and `~/.cynapx/app/update.log` says why.
+
+- Set `CYNAPX_AUTO_UPDATE=0` to stop looking for updates.
+- `~/.cynapx/app/config.json` can name another repository or branch: `{ "repo": "https://github.com/you/Cynapx", "branch": "release" }`. Whoever can push to that branch can run code on your computer.
+- Needs `git` and `npm` on the PATH.
+
 ## 🛠️ MCP Tools — 27 Total (21 in the default profile)
 
 Tools marked † are served only under the `full` profile.

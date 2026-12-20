@@ -95,6 +95,21 @@ initialize_project  →  mode: "custom", path: "/your/project"   # 디스크의 
 
 ---
 
+### 모든 프로젝트에서 쓰는 설치 하나, 자동 업데이트
+
+체크아웃을 직접 등록하는 대신, 사용자 계정에 한 번만 설치하고 `master`를 따라가게 할 수 있습니다.
+
+```bash
+node dist/cli/updater.js                                          # 빌드한 체크아웃에서 실행. ~/.cynapx/app에 설치
+claude mcp add --scope user cynapx -- node ~/.cynapx/app/launcher.js   # 다른 MCP 클라이언트도 명령은 node, 인자는 이것 하나
+```
+
+프로젝트는 세션을 연 폴더로 정해지므로 모든 프로젝트가 같은 등록을 씁니다. 세션이 열려 있는 동안 launcher가 2분마다 새 커밋을 확인합니다. CI를 통과한 커밋만 별도 폴더에 설치하고(`npm ci`, 빌드), 작은 시험 프로젝트의 색인과 검색에 성공해야 실행 중인 버전을 바꿉니다. 열려 있는 세션은 다시 연결하지 않아도 요청과 요청 사이에 새 버전으로 넘어갑니다. 하나라도 실패하면 쓰던 버전이 그대로 남고, 이유는 `~/.cynapx/app/update.log`에 기록됩니다.
+
+- `CYNAPX_AUTO_UPDATE=0`이면 업데이트를 확인하지 않습니다.
+- `~/.cynapx/app/config.json`으로 저장소나 브랜치를 바꿀 수 있습니다: `{ "repo": "https://github.com/you/Cynapx", "branch": "release" }`. 그 브랜치에 push할 수 있는 사람은 이 컴퓨터에서 코드를 실행할 수 있습니다.
+- `git`과 `npm`이 PATH에 있어야 합니다.
+
 ## 🛠️ MCP 도구 목록 — 총 27개 (기본 프로파일 21개)
 
 † 표시 도구는 `full` 프로파일에서만 제공됩니다.
