@@ -26,6 +26,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as readline from 'readline';
+import { replaceFile } from '../utils/replace-file';
 import { appDir, readCurrent } from './launcher';
 
 interface Config {
@@ -123,30 +124,16 @@ async function fetchCiState(repo: string, commit: string): Promise<CiState> {
     return ciState(((await response.json()) as any).workflow_runs ?? []);
 }
 
-/** Puts `${target}.tmp` in place of `target`, so that nobody reads half a file. */
-export function replaceFile(target: string): void {
-    for (let attempt = 1; ; attempt++) {
-        try {
-            fs.renameSync(`${target}.tmp`, target);
-            return;
-        } catch (err: any) {
-            // Windows refuses while a session is reading the old file.
-            if (attempt === 500 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-        }
-    }
-}
-
 function installLauncher(from: string, app: string): void {
     const target = path.join(app, 'launcher.js');
     fs.copyFileSync(path.join(from, 'dist', 'cli', 'launcher.js'), `${target}.tmp`);
-    replaceFile(target);
+    replaceFile(`${target}.tmp`, target);
 }
 
 function writeCurrent(app: string, commit: string, dir: string): void {
     const file = path.join(app, 'current.json');
     fs.writeFileSync(`${file}.tmp`, JSON.stringify({ commit, dir }, null, 2));
-    replaceFile(file);
+    replaceFile(`${file}.tmp`, file);
 }
 
 /**
@@ -287,7 +274,7 @@ export async function update(app: string, log: (text: string) => void): Promise<
             run('npm', ['ci', '--no-audit', '--no-fund'], work);
             run('npm', ['run', 'build'], work);
             run('npm', ['prune', '--omit=dev', '--no-audit', '--no-fund'], work);
-            fs.renameSync(work, final);
+            replaceFile(work, final);
         }
         await smokeTest(final, commit);
     } catch (err) {

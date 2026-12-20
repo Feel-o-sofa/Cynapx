@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
+import { replaceFile } from './replace-file';
 
 export const ANCHOR_FILE = '.cynapx-config';
 
@@ -215,7 +216,7 @@ function updateRegistryAtomic(mutate: (registry: ProjectEntry[]) => ProjectEntry
         const tmpPath = `${registryPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
         fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
         try {
-            fs.renameSync(tmpPath, registryPath);
+            replaceFile(tmpPath, registryPath);
         } catch (e) {
             try { fs.unlinkSync(tmpPath); } catch { /* best effort */ }
             throw e;
@@ -228,7 +229,7 @@ function updateRegistryAtomic(mutate: (registry: ProjectEntry[]) => ProjectEntry
     if (next === null) return;
     const tmpPath = `${registryPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
-    fs.renameSync(tmpPath, registryPath);
+    replaceFile(tmpPath, registryPath);
 }
 
 export function addToRegistry(projectPath: string): void {

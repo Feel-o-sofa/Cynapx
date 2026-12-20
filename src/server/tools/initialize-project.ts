@@ -37,104 +37,100 @@ export function resolveProjectPath(requested: string | undefined, cwd: string): 
     }
 }
 
-// H-6: Module-level mutex flag to prevent concurrent initialization across sessions
-let initializationInProgress = false;
+// H-6: Sessions of one Host can initialize at the same time, above all when
+// they all start again after an update. One after the other, in this order.
+let lastInitialization: Promise<unknown> = Promise.resolve();
 
 export const initializeProjectHandler: ToolHandler = {
-    async execute(args: any, deps: ToolDeps, progress: ProgressReporter = NOOP_PROGRESS): Promise<ToolResult> {
-        // H-6: Prevent concurrent initialization across multiple MCP sessions
-        if (initializationInProgress) {
-            return { content: [{ type: 'text', text: 'Initialization already in progress. Please wait and retry.' }], isError: true };
-        }
-        initializationInProgress = true;
-        try {
-
-        // A-4 (Phase 14-5): coarse progress stages. total=4 (validate → register
-        // → index → ready). Only emitted when the caller supplied a progressToken.
-        await progress.report(0, 4, 'Validating project path');
-
-        const mode = args.mode ?? 'current';
-
-        if (mode !== 'current' && mode !== 'existing' && mode !== 'custom') {
-            return { content: [{ type: 'text', text: `Unknown mode: ${mode}. Valid values: current, existing, custom` }], isError: true };
-        }
-
-        const cwd = deps.callerCwd ?? process.cwd();
-        const resolvedPath = resolveProjectPath(args.path, cwd);
-
-        if (mode === 'current') {
-            // Existing behavior: use args.path resolved or fall back to cwd.
-            // Apply boundary check when an explicit path was provided.
-            if (args.path) {
-                const homeDir = os.homedir();
-                const allowed = [homeDir, cwd];
-                if (!allowed.some(base => isPathInside(resolvedPath, base))) {
-                    return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
-                }
-            }
-            const target = resolvedPath;
-            assertRegistrablePath(target);
-            if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
-            addToRegistry(target);
-            await progress.report(1, 4, 'Registered project; indexing source');
-            if (deps.onInitialize) await deps.onInitialize(target);
-            await progress.report(3, 4, 'Indexing complete; activating engine');
-            deps.markReady(true);
-            await progress.report(4, 4, 'Project initialized');
-            return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
-
-        } else if (mode === 'existing') {
-            // Re-use existing indexed DB without re-scanning the filesystem.
-            // Apply boundary check when an explicit path was provided.
-            if (args.path) {
-                const homeDir = os.homedir();
-                const allowed = [homeDir, cwd];
-                if (!allowed.some(base => isPathInside(resolvedPath, base))) {
-                    return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
-                }
-            }
-            const target = resolvedPath;
-            assertRegistrablePath(target);
-            // Mount the project but skip full init if DB already has data.
-            await deps.workspaceManager.mountProject(target);
-            const hash = getProjectHash(target);
-            const existingCtx = deps.workspaceManager.getContextByHash(hash);
-            if (existingCtx && existingCtx.dbManager) {
-                // Already initialized — skip re-indexing
-                deps.markReady(true);
-                return { content: [{ type: 'text', text: `Project already indexed. Use mode 'current' to re-index.` }] };
-            }
-            // Not yet initialized — fall through to normal initialization
-            if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
-            addToRegistry(target);
-            await progress.report(1, 4, 'Registered project; indexing source');
-            if (deps.onInitialize) await deps.onInitialize(target);
-            await progress.report(3, 4, 'Indexing complete; activating engine');
-            deps.markReady(true);
-            await progress.report(4, 4, 'Project initialized');
-            return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
-
-        } else {
-            // mode === 'custom'
-            // Use args.projectPath / args.path as-is. Skip home/cwd boundary check.
-            // Still apply the symlink fix (realpathSync already applied above).
-            const target = resolvedPath;
-            assertRegistrablePath(target);
-            if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
-            if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
-            addToRegistry(target);
-            await progress.report(1, 4, 'Registered project; indexing source');
-            if (deps.onInitialize) await deps.onInitialize(target);
-            await progress.report(3, 4, 'Indexing complete; activating engine');
-            deps.markReady(true);
-            await progress.report(4, 4, 'Project initialized');
-            return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
-        }
-
-        } finally {
-            initializationInProgress = false;
-        }
+    execute(args: any, deps: ToolDeps, progress: ProgressReporter = NOOP_PROGRESS): Promise<ToolResult> {
+        const result = lastInitialization.then(() => initializeProject(args, deps, progress));
+        lastInitialization = result.catch(() => { /* its own caller gets it */ });
+        return result;
     }
 };
+
+async function initializeProject(args: any, deps: ToolDeps, progress: ProgressReporter): Promise<ToolResult> {
+    // A-4 (Phase 14-5): coarse progress stages. total=4 (validate → register
+    // → index → ready). Only emitted when the caller supplied a progressToken.
+    await progress.report(0, 4, 'Validating project path');
+
+    const mode = args.mode ?? 'current';
+
+    if (mode !== 'current' && mode !== 'existing' && mode !== 'custom') {
+        return { content: [{ type: 'text', text: `Unknown mode: ${mode}. Valid values: current, existing, custom` }], isError: true };
+    }
+
+    const cwd = deps.callerCwd ?? process.cwd();
+    const resolvedPath = resolveProjectPath(args.path, cwd);
+
+    if (mode === 'current') {
+        // Existing behavior: use args.path resolved or fall back to cwd.
+        // Apply boundary check when an explicit path was provided.
+        if (args.path) {
+            const homeDir = os.homedir();
+            const allowed = [homeDir, cwd];
+            if (!allowed.some(base => isPathInside(resolvedPath, base))) {
+                return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
+            }
+        }
+        const target = resolvedPath;
+        assertRegistrablePath(target);
+        if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
+        if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+        addToRegistry(target);
+        await progress.report(1, 4, 'Registered project; indexing source');
+        if (deps.onInitialize) await deps.onInitialize(target);
+        await progress.report(3, 4, 'Indexing complete; activating engine');
+        deps.markReady(true);
+        await progress.report(4, 4, 'Project initialized');
+        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+
+    } else if (mode === 'existing') {
+        // Re-use existing indexed DB without re-scanning the filesystem.
+        // Apply boundary check when an explicit path was provided.
+        if (args.path) {
+            const homeDir = os.homedir();
+            const allowed = [homeDir, cwd];
+            if (!allowed.some(base => isPathInside(resolvedPath, base))) {
+                return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
+            }
+        }
+        const target = resolvedPath;
+        assertRegistrablePath(target);
+        // Mount the project but skip full init if DB already has data.
+        await deps.workspaceManager.mountProject(target);
+        const hash = getProjectHash(target);
+        const existingCtx = deps.workspaceManager.getContextByHash(hash);
+        if (existingCtx && existingCtx.dbManager) {
+            // Already initialized — skip re-indexing
+            deps.markReady(true);
+            return { content: [{ type: 'text', text: `Project already indexed. Use mode 'current' to re-index.` }] };
+        }
+        // Not yet initialized — fall through to normal initialization
+        if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
+        if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+        addToRegistry(target);
+        await progress.report(1, 4, 'Registered project; indexing source');
+        if (deps.onInitialize) await deps.onInitialize(target);
+        await progress.report(3, 4, 'Indexing complete; activating engine');
+        deps.markReady(true);
+        await progress.report(4, 4, 'Project initialized');
+        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+
+    } else {
+        // mode === 'custom'
+        // Use args.projectPath / args.path as-is. Skip home/cwd boundary check.
+        // Still apply the symlink fix (realpathSync already applied above).
+        const target = resolvedPath;
+        assertRegistrablePath(target);
+        if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
+        if (args.zero_pollution === false) fs.writeFileSync(path.join(target, ANCHOR_FILE), JSON.stringify({ created_at: new Date().toISOString() }));
+        addToRegistry(target);
+        await progress.report(1, 4, 'Registered project; indexing source');
+        if (deps.onInitialize) await deps.onInitialize(target);
+        await progress.report(3, 4, 'Indexing complete; activating engine');
+        deps.markReady(true);
+        await progress.report(4, 4, 'Project initialized');
+        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+    }
+}

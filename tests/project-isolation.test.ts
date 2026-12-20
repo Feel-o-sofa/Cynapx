@@ -223,6 +223,18 @@ describe('sessions in different projects', () => {
         expect(r.stderr).toContain('Starting Terminal mode'); // not a second Host on r's index
     }, 120_000);
 
+    it('starts and initializes many sessions at the same time', async () => {
+        const dirs = Array.from({ length: 4 }, (_, i) => project(`p${i}`, `onlyIn${i}`));
+        for (const round of ['unregistered', 'registered']) {
+            const open = await Promise.all([...dirs, ...dirs].map(dir => new Session(dir).connect()));
+            const results = await Promise.all(open.map(s => s.tool('initialize_project', { mode: 'current' })));
+            expect(results.filter(r => r.isError).map(r => r.text), round).toEqual([]);
+            const found = await Promise.all(open.map((s, i) => s.finds(`onlyIn${i % 4}`)));
+            expect(found.map(f => f.length), round).toEqual(open.map(() => 1));
+            await Promise.all(open.map(s => s.close()));
+        }
+    }, 180_000);
+
     it('loses no call when the Host of several sessions ends', async () => {
         const dir = project('x', 'onlyInX');
         const open = [await new Session(dir).connect(), await new Session(dir).connect(), await new Session(dir).connect(), await new Session(dir).connect()];

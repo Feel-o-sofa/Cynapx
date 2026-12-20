@@ -14,7 +14,8 @@ import * as path from 'path';
 import * as readline from 'readline';
 import * as ts from 'typescript';
 import Database from 'better-sqlite3';
-import { ciState, removeOldVersions, replaceFile } from '../src/cli/updater';
+import { ciState, removeOldVersions } from '../src/cli/updater';
+import { replaceFile } from '../src/utils/replace-file';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const compiled: Record<string, string> = {};
@@ -42,8 +43,8 @@ let app: string;
 let clients: Client[];
 
 beforeAll(() => {
-    for (const name of ['launcher', 'updater']) {
-        compiled[name] = ts.transpileModule(fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', `${name}.ts`), 'utf8'), {
+    for (const name of ['cli/launcher', 'cli/updater', 'utils/replace-file']) {
+        compiled[path.basename(name)] = ts.transpileModule(fs.readFileSync(path.join(REPO_ROOT, 'src', `${name}.ts`), 'utf8'), {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
         }).outputText;
     }
@@ -248,14 +249,17 @@ describe('updater', () => {
         write('built/bootstrap.js', server);
         write('built/cli/launcher.js', compiled.launcher);
         write('built/cli/updater.js', compiled.updater);
+        write('built/utils/replace-file.js', compiled['replace-file']);
         git('add', '-A');
         git('commit', '-qm', name);
         return git('rev-parse', 'HEAD');
     }
 
     function runUpdater(): string {
-        const script = path.join(root, 'updater');
+        const script = path.join(root, 'updater', 'cli');
         fs.mkdirSync(script, { recursive: true });
+        fs.mkdirSync(path.join(root, 'updater', 'utils'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'updater', 'utils', 'replace-file.js'), compiled['replace-file']);
         fs.writeFileSync(path.join(script, 'launcher.js'), compiled.launcher);
         fs.writeFileSync(path.join(script, 'updater.js'), compiled.updater);
         const result = spawnSync(process.execPath, [path.join(script, 'updater.js')], {
@@ -342,7 +346,7 @@ describe('updater', () => {
             await new Promise(r => setTimeout(r, 300));
             for (let n = 0; n < 50; n++) {
                 fs.writeFileSync(`${file}.tmp`, JSON.stringify({ n }));
-                replaceFile(file);
+                replaceFile(`${file}.tmp`, file);
             }
             expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ n: 49 });
             await new Promise(r => setTimeout(r, 100));

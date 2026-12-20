@@ -9,6 +9,7 @@ import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
 import { getLocksDir, getProjectHash, getCentralStorageDir } from './paths';
 import { Logger } from './logger';
+import { replaceFile } from './replace-file';
 
 
 const log = new Logger('LockManager');
@@ -339,7 +340,7 @@ export class LockManager {
         const tmpPath = `${this.lockPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
         try {
             fs.writeFileSync(tmpPath, data, { encoding: 'utf8', mode: 0o600 });
-            fs.renameSync(tmpPath, this.lockPath);
+            replaceFile(tmpPath, this.lockPath);
         } catch (err) {
             // Best-effort cleanup of the temp file if the rename failed.
             try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
