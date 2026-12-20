@@ -13,7 +13,7 @@ import {
 import { EngineContext, WorkspaceManager } from './workspace-manager.js';
 import { EmbeddingProvider } from '../indexer/embedding-manager.js';
 import { RemediationEngine } from '../graph/remediation-engine.js';
-import { IpcCoordinator } from './ipc-coordinator.js';
+import { HostClosingError, IpcCoordinator } from './ipc-coordinator.js';
 import { toolRegistry } from './tools/_registry.js';
 import { EngineNotReadyError } from './tools/_utils.js';
 import { resolveProjectPath } from './tools/initialize-project.js';
@@ -333,6 +333,9 @@ export function registerToolHandlers(sdkServer: SdkMcpServer, deps: ToolDeps): v
 /** Tools that answer without waiting for the project's index to be ready. */
 const NO_WAIT_TOOLS = new Set(['get_setup_context']);
 
+/** Pause before a call that a closing Host did not take is made again. */
+const HOST_CHANGE_RETRY_MS = 200;
+
 export async function executeTool(
     name: string,
     args: any,
@@ -349,6 +352,9 @@ export async function executeTool(
     // otherwise an unknown name would hang until the project finished indexing.
     const handler = toolRegistry.get(name);
     if (!handler) throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+    // Setup status needs no engine and is what a client asks while waiting.
+    // Waiting comes first: whether this session is a Terminal can change in it.
+    if (!NO_WAIT_TOOLS.has(name)) await deps.waitUntilReady();
     if (deps.isTerminal() && deps.getTerminalCoordinator()) {
         // A-4(2): progress is not relayed across the Host↔Terminal IPC boundary
         // (see ipc-coordinator.ts) — Terminal-forwarded tools report no progress.
@@ -357,15 +363,21 @@ export async function executeTool(
             .sort((a, b) => Number(b === active) - Number(a === active))
             .map(ctx => ctx.projectPath);
         const cwd = process.cwd();
-        const result = await deps.getTerminalCoordinator()!.forwardExecuteTool(name, args, { cwd, projects });
+        let result: any;
+        try {
+            result = await deps.getTerminalCoordinator()!.forwardExecuteTool(name, args, { cwd, projects });
+        } catch (err) {
+            if (!(err instanceof HostClosingError)) throw err;
+            // Not started there. This session finds the next Host, or becomes it.
+            await new Promise(r => setTimeout(r, HOST_CHANGE_RETRY_MS));
+            return executeTool(name, args, deps, progress);
+        }
         // The Host added the project; later calls of this session may see it too.
         if (name === 'initialize_project' && !result?.isError) {
             await deps.workspaceManager.mountProject(resolveProjectPath(args?.path, cwd));
         }
         return result;
     }
-    // Setup status needs no engine and is what a client asks while waiting.
-    if (!NO_WAIT_TOOLS.has(name)) await deps.waitUntilReady();
     try {
         return await handler.execute(args, deps, progress);
     } catch (err) {

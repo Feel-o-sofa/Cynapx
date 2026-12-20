@@ -139,7 +139,7 @@ describe('sessions in different projects', () => {
 
         await first.close();
         await eventually(async () => (await second.finds('onlyInX')).length === 1, 'the second session to take over');
-        expect(second.stderr).toContain('Promoted to Host');
+        expect(second.stderr).toContain('Host mode active');
     }, 120_000);
 
     it('answers a session about its own project when the Host serves another one too', async () => {
@@ -221,6 +221,32 @@ describe('sessions in different projects', () => {
         const r = await new Session(rDir).connect();
         expect(await r.finds('onlyInQ', 'onlyInR')).toEqual(['onlyInR']);
         expect(r.stderr).toContain('Starting Terminal mode'); // not a second Host on r's index
+    }, 120_000);
+
+    it('loses no call when the Host of several sessions ends', async () => {
+        const dir = project('x', 'onlyInX');
+        const open = [await new Session(dir).connect(), await new Session(dir).connect(), await new Session(dir).connect(), await new Session(dir).connect()];
+        for (const s of open) await s.tool('initialize_project', { mode: 'current' });
+
+        let searching = true;
+        const failures: string[] = [];
+        const survivor = open[3];
+        const searches = Array.from({ length: 4 }, async () => {
+            while (searching) {
+                const { text, isError } = await survivor.tool('search_symbols', { query: 'onlyInX' });
+                if (isError || !text.includes('onlyInX.ts')) failures.push(text);
+            }
+        });
+        for (const s of open.slice(0, 3)) {
+            await new Promise(r => setTimeout(r, 1000));
+            await s.close(); // the first is the Host, later ones may be
+        }
+        await new Promise(r => setTimeout(r, 1000));
+        searching = false;
+        await Promise.all(searches);
+        expect(failures).toEqual([]);
+        expect(await survivor.finds('onlyInX')).toEqual(['onlyInX']);
+        expect(survivor.stderr).toContain('Host mode active');
     }, 120_000);
 
     it('opens the innermost registered project', async () => {

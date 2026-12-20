@@ -50,6 +50,8 @@ const UPDATE_CHECK_MS = setting('CYNAPX_UPDATE_CHECK_MS', 120_000);
 /** A new server that has not answered `initialize` by then is given up. */
 const SWAP_TIMEOUT_MS = setting('CYNAPX_SWAP_TIMEOUT_MS', 60_000);
 const EXIT_TIMEOUT_MS = 10_000;
+/** A version that did not start is tried again after this time. */
+const RETRY_FAILED_MS = 10 * 60_000;
 
 const log = (text: string) => console.error(`[Launcher] ${text}`);
 
@@ -67,8 +69,8 @@ function parse(line: string): Message | undefined {
 export class Launcher {
     private child?: ChildProcess;
     private running?: CurrentVersion;
-    /** Versions that did not start here; not tried again by this session. */
-    private readonly failed = new Set<string>();
+    /** Versions that did not start here, and when that was. */
+    private readonly failed = new Map<string, number>();
     /** What a new server must be told: the client's handshake and its projects. */
     private initialize?: Message;
     private initialized?: string;
@@ -186,7 +188,8 @@ export class Launcher {
         if (this.held || this.closing || this.open.size > 0) return;
         const next = readCurrent(this.app);
         const previous = this.running!;
-        if (!next || next.commit === previous.commit || this.failed.has(next.commit)) return;
+        if (!next || next.commit === previous.commit ) return;
+        if (Date.now() - (this.failed.get(next.commit) ?? -Infinity) < RETRY_FAILED_MS) return;
 
         this.held = [];
         log(`swapping ${previous.commit.slice(0, 7)} for ${next.commit.slice(0, 7)}`);
@@ -194,7 +197,7 @@ export class Launcher {
             await this.replaceWith(next);
         } catch (err) {
             log(`${next.commit.slice(0, 7)} did not start (${err instanceof Error ? err.message : err}); back to ${previous.commit.slice(0, 7)}`);
-            this.failed.add(next.commit);
+            this.failed.set(next.commit, Date.now());
             try {
                 await this.replaceWith(previous);
             } catch (again) {

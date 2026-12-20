@@ -336,6 +336,7 @@ async function bootstrap() {
     // connects, if the lock's heartbeat is also stale we forcibly reclaim it and
     // re-run acquisition (escalation), instead of looping indefinitely.
     let connectRetries = 0;
+    let shuttingDown = false;
 
     /**
      * Locks the projects besides the primary one that this process is about to
@@ -360,63 +361,20 @@ async function bootstrap() {
 
     // [Restoration 2] Robust Failover with Double-Check
     const attemptFailover = async () => {
-        if (!lockManager) return; // only a Terminal gets here, and it has one
-        const jitter = 500 + Math.random() * 3000;
-        await new Promise(r => setTimeout(r, jitter));
-
-        const lock = await lockManager.getValidLock();
-        if (!lock) {
-            console.error(`[*] Host lost. Attempting promotion...`);
-            const sessionNonce = crypto.randomBytes(32).toString('hex');
-            const ipcPort = await ipcCoordinator.startHost(sessionNonce);
-
-            try {
-                await lockManager.acquire(ipcPort, sessionNonce);
-            } catch (err) {
-                if (err instanceof LockHeldError) {
-                    // Another process won the promotion race — connect to it instead.
-                    ipcCoordinator.close();
-                    await ipcCoordinator.connectToHost(err.lock.ipcPort, err.lock.nonce);
-                    return;
-                }
-                throw err;
-            }
-
-            // A-11: record the promoted Host's IPC identity for project locks.
-            hostIpcPort = ipcPort;
-            hostNonce = sessionNonce;
-
-            // H-1: readyPromise is already resolved from this session's prior
-            // Terminal-mode markReady(true), so executeTool would pass
-            // waitUntilReady() immediately. Reset it BEFORE promoting so any
-            // tool calls that arrive while engine contexts are being rebuilt
-            // block until startHostServices() completes, instead of hitting
-            // an EngineNotReadyError (or worse, an undefined `ctx.xxx!`).
-            mcpServer.markReady(false);
-            mcpServer.promoteToHost();
-
-            try {
-                // H-1: a promoted Host MUST emit heartbeats too. Previously only
-                // acquireAndRun's fresh-acquire path started the timer, so a
-                // failover-promoted Host wrote no heartbeats — once heartbeat age
-                // is used for staleness validation, that omission would make the
-                // promoted Host look stale and invite split-brain. Started
-                // before the services: an index can take longer than that age.
-                startHeartbeatTimer();
-                await lockOtherProjects();
-                // Re-start services for all contexts. Not with --force: it was
-                // for the start of this process, which may be long ago.
-                await startHostServices();
-            } finally {
-                mcpServer.markReady(true);
-            }
-        } else {
-            await ipcCoordinator.connectToHost(lock.ipcPort, lock.nonce);
-        }
+        mcpServer.hostLost();
+        // Several Terminals lose a Host together; the lock picks one of them.
+        await new Promise(r => setTimeout(r, Math.random() * 300));
+        console.error(`[*] Host lost. Looking for another, or taking over...`);
+        // Not with --force: it was for the start of this process, which may be
+        // long ago.
+        await acquireAndRun({ takeover: true });
     };
 
-    /** Becomes Host or Terminal of the primary project; returns when ready. */
-    const acquireAndRun = async ({ index = indexAtStart, force = false } = {}) => {
+    /**
+     * Becomes Host or Terminal of the primary project; returns when ready.
+     * `takeover`: this was a Terminal, and its Host is gone.
+     */
+    const acquireAndRun = async ({ index = indexAtStart, force = false, takeover = false } = {}) => {
         const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
         while (lockManager && primaryPath) {
             const lock = await lockManager.getValidLock();
@@ -439,16 +397,20 @@ async function bootstrap() {
                         await sleep(200);
                     } else {
                         console.error(`[!] Stale lock? Retrying (${connectRetries}/${CONNECT_MAX_RETRIES})...`);
-                        await sleep(2000);
+                        // A closing Host refuses connections before it gives up its lock.
+                        await sleep(connectRetries === 1 ? 300 : 2000);
                     }
                     continue;
                 }
                 connectRetries = 0;
                 mcpServer.setTerminal(ipcCoordinator);
                 if (force) warnForceIgnored(primaryPath, lock.pid);
-                ipcCoordinator.on('disconnected', () => {
-                    console.error("[!] Connection lost. Retrying failover...");
-                    attemptFailover().catch(() => process.exit(1));
+                ipcCoordinator.once('disconnected', () => {
+                    if (shuttingDown) return;
+                    attemptFailover().catch(err => {
+                        console.error(`[Fatal] Failover failed: ${err instanceof Error ? err.stack : err}`);
+                        process.exit(1);
+                    });
                 });
                 return;
             }
@@ -473,18 +435,21 @@ async function bootstrap() {
             hostIpcPort = port;
             hostNonce = sessionNonce;
 
+            // Started before the services: an index can take longer than the age
+            // at which a lock without heartbeats counts as stale.
             startHeartbeatTimer();
+            if (takeover) await lockOtherProjects();
             await startHostServices({ index, force });
             break;
         }
         mcpServer.markReady(true);
     };
 
-    let shuttingDown = false;
     const shutdown = async () => {
         if (shuttingDown) return;
         shuttingDown = true;
         console.error("\n[*] Shutting down gracefully...");
+        await ipcCoordinator.drain();
         await lifecycle.disposeAll();
         await lockManager?.release();
         process.exit(0);

@@ -125,10 +125,11 @@ export class McpServer {
         this.markReady(true);
     }
 
-    public promoteToHost() {
+    /** The Host is gone. Calls wait until this session has another or is it. */
+    public hostLost() {
         this.isTerminal = false;
         this.terminalCoordinator = undefined;
-        log.error("[McpServer] Promoted to Host mode.");
+        this.markReady(false);
     }
 
     public markReady(ready: boolean) {
