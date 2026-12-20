@@ -10,11 +10,11 @@ import {
     McpError
 } from "@modelcontextprotocol/sdk/types.js";
 import { RemediationEngine } from '../graph/remediation-engine';
-import { IpcCoordinator } from './ipc-coordinator';
+import { IpcCoordinator, ToolCaller } from './ipc-coordinator';
 import { EmbeddingProvider } from '../indexer/embedding-manager';
 import { createEmbeddingProviderFromEnv } from '../indexer/embedding-providers/index';
 import { WorkspaceManager, EngineContext } from './workspace-manager';
-import { readRegistry, isPathInside } from '../utils/paths';
+import { readRegistry, isPathInside, getProjectHash } from '../utils/paths';
 import { getVersion } from '../utils/version';
 import { registerResourceHandlers } from './resource-provider';
 import { registerPromptHandlers } from './prompt-provider';
@@ -121,6 +121,7 @@ export class McpServer {
     public setTerminal(coordinator: IpcCoordinator) {
         this.isTerminal = true;
         this.terminalCoordinator = coordinator;
+        this.healthMonitor.stop(); // the Host checks the index
         this.markReady(true);
     }
 
@@ -227,8 +228,27 @@ export class McpServer {
         registerPromptHandlers(this.sdkServer, this.waitUntilReady.bind(this), this.toolProfile);
     }
 
-    public async executeTool(name: string, args: any): Promise<any> {
-        return executeTool(name, args, this.toolDeps);
+    /** `caller` is set for a call forwarded by a Terminal session. */
+    public async executeTool(name: string, args: any, caller?: ToolCaller): Promise<any> {
+        return executeTool(name, args, caller ? this.depsForCaller(caller) : this.toolDeps);
+    }
+
+    /** Tools of a Terminal's call see the Terminal's projects, not this Host's. */
+    private depsForCaller(caller: ToolCaller): ToolDeps {
+        const served = () => caller.projects
+            .map(p => this.workspaceManager.getContextByHash(getProjectHash(p)))
+            .filter((ctx): ctx is EngineContext => ctx !== undefined);
+        return {
+            ...this.toolDeps,
+            callerCwd: caller.cwd,
+            visibleContexts: served,
+            getContext: () => {
+                const active = caller.projects[0];
+                const ctx = active && this.workspaceManager.getContextByHash(getProjectHash(active));
+                if (!ctx) throw new McpError(ErrorCode.InvalidRequest, `The Cynapx Host of this session does not serve ${active ?? 'a project'}.`);
+                return ctx;
+            },
+        };
     }
 
     private buildToolDeps(): ToolDeps {
@@ -239,6 +259,8 @@ export class McpServer {
             getTerminalCoordinator: () => this.terminalCoordinator,
             embeddingProvider: this.embeddingProvider,
             workspaceManager: this.workspaceManager,
+            callerCwd: process.cwd(),
+            visibleContexts: () => this.workspaceManager.getAllContexts(),
             remediationEngine: this.remediationEngine,
             // Use lazy thunks so callbacks set after construction are picked up
             onInitialize: (p: string) => this.onInitializeCallback ? this.onInitializeCallback(p) : Promise.resolve(),

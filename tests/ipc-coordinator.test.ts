@@ -168,7 +168,7 @@ describe('C-3: IPC challenge-response authentication', () => {
         const res = JSON.parse(await raw.nextLine());
         expect(res.id).toBe('legit-1');
         expect(res.result).toEqual({ content: [{ text: 'ok' }] });
-        expect(executeTool).toHaveBeenCalledWith('some_tool', { q: 1 });
+        expect(executeTool).toHaveBeenCalledWith('some_tool', { q: 1 }, undefined);
     });
 
     it('IpcCoordinator Terminal with the correct nonce round-trips end-to-end (no nonce on the wire)', async () => {
@@ -188,7 +188,9 @@ describe('C-3: IPC challenge-response authentication', () => {
             return origWrite(data, ...rest);
         };
 
-        await expect(client.forwardExecuteTool('a_tool', { x: 1 })).resolves.toBe('result-42');
+        const caller = { cwd: '/work/x', projects: ['/work/x'] };
+        await expect(client.forwardExecuteTool('a_tool', { x: 1 }, caller)).resolves.toBe('result-42');
+        expect(executeTool).toHaveBeenCalledWith('a_tool', { x: 1 }, caller);
         for (const w of written) expect(w).not.toContain(NONCE);
         client.close();
     });

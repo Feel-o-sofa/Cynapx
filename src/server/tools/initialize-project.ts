@@ -24,6 +24,19 @@ function assertRegistrablePath(target: string): void {
     }
 }
 
+/**
+ * The project directory a call names: `requested`, else the session's `cwd`.
+ * H-5: symlinks are resolved before any boundary check.
+ */
+export function resolveProjectPath(requested: string | undefined, cwd: string): string {
+    const target = requested ? path.resolve(cwd, requested) : cwd;
+    try {
+        return fs.realpathSync(target);
+    } catch {
+        return target; // does not exist yet
+    }
+}
+
 // H-6: Module-level mutex flag to prevent concurrent initialization across sessions
 let initializationInProgress = false;
 
@@ -46,25 +59,15 @@ export const initializeProjectHandler: ToolHandler = {
             return { content: [{ type: 'text', text: `Unknown mode: ${mode}. Valid values: current, existing, custom` }], isError: true };
         }
 
-        // Determine raw path
-        const rawPath: string = args.path ? args.path : process.cwd();
-
-        // H-5: Resolve symlinks before boundary check
-        let resolvedPath: string;
-        try {
-            resolvedPath = fs.realpathSync(rawPath);
-        } catch {
-            // Path doesn't exist yet — realpathSync fails on non-existent paths.
-            // Fall back to path.resolve() for new project paths.
-            resolvedPath = path.resolve(rawPath);
-        }
+        const cwd = deps.callerCwd ?? process.cwd();
+        const resolvedPath = resolveProjectPath(args.path, cwd);
 
         if (mode === 'current') {
             // Existing behavior: use args.path resolved or fall back to cwd.
             // Apply boundary check when an explicit path was provided.
             if (args.path) {
                 const homeDir = os.homedir();
-                const allowed = [homeDir, process.cwd()];
+                const allowed = [homeDir, cwd];
                 if (!allowed.some(base => isPathInside(resolvedPath, base))) {
                     return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
                 }
@@ -86,7 +89,7 @@ export const initializeProjectHandler: ToolHandler = {
             // Apply boundary check when an explicit path was provided.
             if (args.path) {
                 const homeDir = os.homedir();
-                const allowed = [homeDir, process.cwd()];
+                const allowed = [homeDir, cwd];
                 if (!allowed.some(base => isPathInside(resolvedPath, base))) {
                     return { isError: true, content: [{ type: 'text', text: `Path '${resolvedPath}' is outside allowed boundaries (home dir or cwd).` }] };
                 }

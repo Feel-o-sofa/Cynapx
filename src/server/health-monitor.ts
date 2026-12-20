@@ -22,6 +22,7 @@ export class HealthMonitor {
     private isChecking = false;
 
     start(workspaceManager: WorkspaceManager): void {
+        this.stop();
         this.interval = setInterval(async () => {
             if (this.isChecking) return;
             try {

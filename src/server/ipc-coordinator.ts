@@ -18,7 +18,19 @@ export interface IpcRequest {
     params: {
         name: string;
         args: any;
+        caller?: ToolCaller;
     };
+}
+
+/**
+ * The Terminal session a forwarded call comes from. A Host can serve several
+ * projects, and its own active project and working directory are not the
+ * Terminal's.
+ */
+export interface ToolCaller {
+    cwd: string;
+    /** Paths of the Terminal's projects, its active one first. */
+    projects: string[];
 }
 
 export interface IpcResponse {
@@ -220,7 +232,7 @@ export class IpcCoordinator extends EventEmitter {
                         const req: IpcRequest = JSON.parse(line);
                         if (req.method === 'executeTool' && this.mcpServer) {
                             try {
-                                const result = await this.mcpServer.executeTool(req.params.name, req.params.args);
+                                const result = await this.mcpServer.executeTool(req.params.name, req.params.args, req.params.caller);
                                 socket.write(JSON.stringify({ id: req.id, result }) + '\n');
                             } catch (err: unknown) {
                                 const message = err instanceof Error ? err.message : String(err);
@@ -315,14 +327,14 @@ export class IpcCoordinator extends EventEmitter {
     /**
      * Forwards a tool execution request to the Host.
      */
-    public async forwardExecuteTool(name: string, args: any): Promise<any> {
+    public async forwardExecuteTool(name: string, args: any, caller?: ToolCaller): Promise<any> {
         if (!this.client) throw new Error('Not connected to Host');
 
         const id = crypto.randomUUID();
         const req: IpcRequest = {
             id,
             method: 'executeTool',
-            params: { name, args }
+            params: { name, args, caller }
         };
 
         const timeoutMs = getIpcTimeoutMs(name);

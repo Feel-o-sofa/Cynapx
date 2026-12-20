@@ -43,7 +43,7 @@ export const searchSymbolsHandler: ToolHandler = {
         // O-1/M4: clamp to [1, 200] — negative or zero limits would otherwise
         // reach SQLite as LIMIT -1 (= unlimited).
         const limit = Math.min(Math.max(Math.floor(args.limit) || 10, 1), 200);
-        const contexts = deps.workspaceManager.getAllContexts();
+        const contexts = deps.visibleContexts?.() ?? deps.workspaceManager.getAllContexts();
         // P9-4: wrap keyword-only nodes with a positional confidence score so
         // every code path produces uniform `{ node, score }` pairs. The top
         // keyword hit scores 1, the next 1/2, then 1/3, ... mirroring the

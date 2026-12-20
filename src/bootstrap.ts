@@ -12,7 +12,7 @@ import { McpServer } from './server/mcp-server';
 import { listTools } from './server/tool-dispatcher';
 import { IpcCoordinator } from './server/ipc-coordinator';
 import { LockManager, LockHeldError, CONNECT_MAX_RETRIES, decideConnectFailureAction } from './utils/lock-manager';
-import { findProjectAnchor, addToRegistry, getDatabasePath, getCentralStorageDir } from './utils/paths';
+import { findProjectAnchor, addToRegistry, getProjectHash } from './utils/paths';
 import { getAuditLogger } from './utils/audit-logger';
 import { InteractiveShell } from './server/interactive-shell';
 import { WorkspaceManager, EngineContext } from './server/workspace-manager';
@@ -92,11 +92,18 @@ async function bootstrap() {
         console.error("[*] Call initialize_project from your AI client to register a project.");
     }
 
-    // Use a stable global lock path when no initial project is available.
-    // Once a project is registered the lock identity stays the same for this process.
+    // The project whose lock decides whether this process is Host or Terminal.
+    // Without a project (PENDING) there is no lock: sessions in different
+    // unregistered projects have nothing to share. The first project that
+    // initialize_project registers becomes the primary one.
+    let primaryPath = null as string | null;
+    let lockManager = null as LockManager | null;
+    const setPrimaryProject = (projectPath: string) => {
+        primaryPath = projectPath;
+        lockManager = new LockManager(projectPath);
+    };
     const primaryContext = workspaceManager.getActiveContext();
-    const lockBasePath = primaryContext?.projectPath ?? getCentralStorageDir();
-    const lockManager = new LockManager(lockBasePath);
+    if (primaryContext) setPrimaryProject(primaryContext.projectPath);
     const mcpServer = new McpServer(workspaceManager);
     const ipcCoordinator = new IpcCoordinator(mcpServer);
     // H-5: ensure the embedding sidecar's child process is terminated on shutdown.
@@ -199,7 +206,7 @@ async function bootstrap() {
     );
 
     // Helper: Starts heavy services for ALL currently mounted contexts.
-    const startHostServices = async ({ force = false } = {}) => {
+    const startHostServices = async ({ index = indexAtStart, force = false } = {}) => {
         for (const ctx of workspaceManager.getAllContexts()) {
             // This process's lock covers the first project only. Rebuilding
             // another one under the Host that owns it would pull the index
@@ -207,13 +214,12 @@ async function bootstrap() {
             const owner = force ? LockManager.probeProjectLock(ctx.projectPath) : null;
             const ownedElsewhere = owner !== null && owner.pid !== process.pid;
             if (ownedElsewhere) warnForceIgnored(ctx.projectPath, owner.pid);
-            await startHostServicesForContext(ctx, { index: indexAtStart, force: force && !ownedElsewhere });
+            await startHostServicesForContext(ctx, { index, force: force && !ownedElsewhere });
         }
     };
 
     // A-11: per-project lock identity. The primary `lockManager` keys on the
-    // initial project path (or, in PENDING mode, the global central-storage
-    // dir). When initialize_project later registers a DIFFERENT project, the
+    // primary project. When initialize_project later registers a DIFFERENT project, the
     // primary lock does NOT cover that project — a separate process started
     // inside that project directory would hold *its* project lock and both
     // would believe they are Host, double-indexing the same DB. We therefore
@@ -222,7 +228,6 @@ async function bootstrap() {
     // project (avoid the double-indexing / watermark race); we log and skip,
     // deferring ownership to the existing Host.
     const projectLocks = new Map<string, LockManager>();
-    const primaryLockBase = path.resolve(lockBasePath);
     // This Host's live IPC identity, captured whenever this process becomes (or
     // is promoted to) Host. Project locks acquired on behalf of newly
     // initialized projects reuse it so Terminals reading those locks reach us.
@@ -231,9 +236,17 @@ async function bootstrap() {
     mcpServer.setOnInitialize(async (newPath: string) => {
         const ctx = await workspaceManager.mountProject(newPath);
 
+        // PENDING until now: take this project's lock, or join its Host, the
+        // way a start inside the project would.
+        if (!primaryPath) {
+            setPrimaryProject(newPath);
+            await acquireAndRun({ index: true });
+            return;
+        }
+
         // If this project is already covered by the primary lock (same path),
         // no extra lock is needed — start services directly.
-        if (path.resolve(newPath) === primaryLockBase) {
+        if (getProjectHash(newPath) === getProjectHash(primaryPath)) {
             await startHostServicesForContext(ctx);
             return;
         }
@@ -250,11 +263,11 @@ async function bootstrap() {
             if (err instanceof LockHeldError) {
                 // Another live Host already owns this project — do NOT open the
                 // DB / start a pipeline here (that would be the A-11 split-brain).
-                console.error(
-                    `[!] Project ${newPath} is already hosted by PID ${err.lock.pid} ` +
-                    `(ipcPort=${err.lock.ipcPort}). Skipping host services to avoid double-indexing.`
+                await workspaceManager.unmountProject(ctx.projectHash, { remove: true });
+                throw new Error(
+                    `${newPath} is already open in another Cynapx session (PID ${err.lock.pid}), and this session ` +
+                    `serves ${primaryPath}. Start a session inside ${newPath} to work with it.`
                 );
-                return;
             }
             throw err;
         }
@@ -286,7 +299,7 @@ async function bootstrap() {
     const startHeartbeatTimer = () => {
         if (heartbeatTimer) return;
         heartbeatTimer = setInterval(() => {
-            lockManager.heartbeat().catch(err =>
+            lockManager?.heartbeat().catch(err =>
                 console.error(`[!] Heartbeat write failed: ${err instanceof Error ? err.message : err}`));
             // A-11: project locks acquired for initialize_project'd projects must
             // also heartbeat, or they would look stale and be reclaimed.
@@ -308,6 +321,7 @@ async function bootstrap() {
 
     // [Restoration 2] Robust Failover with Double-Check
     const attemptFailover = async () => {
+        if (!lockManager) return; // only a Terminal gets here, and it has one
         const jitter = 500 + Math.random() * 3000;
         await new Promise(r => setTimeout(r, jitter));
 
@@ -360,44 +374,44 @@ async function bootstrap() {
         }
     };
 
-    const acquireAndRun = async () => {
-        const lock = await lockManager.getValidLock();
-        if (lock && lock.pid !== process.pid) {
-            console.error(`[*] Found Host (PID: ${lock.pid}). Starting Terminal mode...`);
-            try {
-                await ipcCoordinator.connectToHost(lock.ipcPort, lock.nonce);
+    /** Becomes Host or Terminal of the primary project; returns when ready. */
+    const acquireAndRun = async ({ index = indexAtStart, force = false } = {}) => {
+        const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+        while (lockManager && primaryPath) {
+            const lock = await lockManager.getValidLock();
+            if (lock && lock.pid !== process.pid) {
+                console.error(`[*] Found Host (PID: ${lock.pid}). Starting Terminal mode...`);
+                try {
+                    await ipcCoordinator.connectToHost(lock.ipcPort, lock.nonce);
+                } catch {
+                    connectRetries++;
+                    // H-1: PID-reuse defence. A dead Host whose PID was reused keeps
+                    // getValidLock() returning a "live" lock forever; retrying
+                    // connect to its dead port endlessly means the MCP server never
+                    // becomes ready. Decide whether to reclaim (heartbeat stale, or
+                    // retry cap reached) or back off and retry.
+                    const heartbeatStale = lockManager.isHeartbeatStale(lock);
+                    if (decideConnectFailureAction(heartbeatStale, connectRetries) === 'reclaim') {
+                        console.error(`[!] Host PID ${lock.pid} unreachable (retries=${connectRetries}, heartbeatStale=${heartbeatStale}) — reclaiming stale lock.`);
+                        lockManager.forceReclaim(lock.nonce);
+                        connectRetries = 0;
+                        await sleep(200);
+                    } else {
+                        console.error(`[!] Stale lock? Retrying (${connectRetries}/${CONNECT_MAX_RETRIES})...`);
+                        await sleep(2000);
+                    }
+                    continue;
+                }
                 connectRetries = 0;
                 mcpServer.setTerminal(ipcCoordinator);
-                if (forceAtStart) warnForceIgnored(lockBasePath, lock.pid);
+                if (force) warnForceIgnored(primaryPath, lock.pid);
                 ipcCoordinator.on('disconnected', () => {
                     console.error("[!] Connection lost. Retrying failover...");
                     attemptFailover().catch(() => process.exit(1));
                 });
-            } catch (err) {
-                connectRetries++;
-                // H-1: PID-reuse defence. A dead Host whose PID was reused keeps
-                // getValidLock() returning a "live" lock forever; retrying
-                // connect to its dead port endlessly means the MCP server never
-                // becomes ready. Decide whether to reclaim (heartbeat stale, or
-                // retry cap reached) or back off and retry.
-                const action = decideConnectFailureAction(
-                    lockManager.isHeartbeatStale(lock),
-                    connectRetries,
-                );
-                if (action === 'reclaim') {
-                    console.error(`[!] Host PID ${lock.pid} unreachable (retries=${connectRetries}, heartbeatStale=${lockManager.isHeartbeatStale(lock)}) — reclaiming stale lock.`);
-                    lockManager.forceReclaim(lock.nonce);
-                    connectRetries = 0;
-                    const retryTimer = setTimeout(acquireAndRun, 200);
-                    lifecycle.track({ dispose: () => clearTimeout(retryTimer) });
-                    return;
-                }
-                console.error(`[!] Stale lock? Retrying (${connectRetries}/${CONNECT_MAX_RETRIES})...`);
-                const retryTimer = setTimeout(acquireAndRun, 2000);
-                lifecycle.track({ dispose: () => clearTimeout(retryTimer) });
                 return;
             }
-        } else {
+
             const sessionNonce = crypto.randomBytes(32).toString('hex');
             const port = await ipcCoordinator.startHost(sessionNonce);
             try {
@@ -407,9 +421,8 @@ async function bootstrap() {
                     // Lost the race to become Host — fall back to Terminal mode.
                     console.error(`[*] Lost host race to PID ${err.lock.pid}. Retrying as Terminal...`);
                     ipcCoordinator.close();
-                    const retryTimer = setTimeout(acquireAndRun, 200);
-                    lifecycle.track({ dispose: () => clearTimeout(retryTimer) });
-                    return;
+                    await sleep(200);
+                    continue;
                 }
                 throw err;
             }
@@ -419,11 +432,11 @@ async function bootstrap() {
             hostIpcPort = port;
             hostNonce = sessionNonce;
 
-            await startHostServices({ force: forceAtStart });
-
             startHeartbeatTimer();
-            mcpServer.markReady(true);
+            await startHostServices({ index, force });
+            break;
         }
+        mcpServer.markReady(true);
     };
 
     let shuttingDown = false;
@@ -432,7 +445,7 @@ async function bootstrap() {
         shuttingDown = true;
         console.error("\n[*] Shutting down gracefully...");
         await lifecycle.disposeAll();
-        await lockManager.release();
+        await lockManager?.release();
         process.exit(0);
     };
     process.on('SIGINT', shutdown);
@@ -452,7 +465,7 @@ async function bootstrap() {
         console.error("[*] MCP Server ready on stdio (index sync continues in the background).");
     }
 
-    await acquireAndRun();
+    await acquireAndRun({ force: forceAtStart });
 
     if (tool) {
         console.error(`[*] One-Shot CLI: ${tool.name}`);
@@ -476,7 +489,7 @@ async function bootstrap() {
         }
         try {
             await lifecycle.disposeAll();
-            await lockManager.release();
+            await lockManager?.release();
         } catch (e) {
             console.error(`[!] Cleanup after one-shot command failed: ${e instanceof Error ? e.message : e}`);
         }

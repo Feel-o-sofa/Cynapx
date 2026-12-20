@@ -16,6 +16,7 @@ import { RemediationEngine } from '../graph/remediation-engine.js';
 import { IpcCoordinator } from './ipc-coordinator.js';
 import { toolRegistry } from './tools/_registry.js';
 import { EngineNotReadyError } from './tools/_utils.js';
+import { resolveProjectPath } from './tools/initialize-project.js';
 import { ProgressReporter, NOOP_PROGRESS, createProgressReporter } from './tools/_progress.js';
 import { ToolProfile, isToolEnabled, disabledToolMessage } from '../utils/tool-profile.js';
 
@@ -26,6 +27,10 @@ export interface ToolDeps {
     getTerminalCoordinator: () => IpcCoordinator | undefined;
     embeddingProvider: EmbeddingProvider;
     workspaceManager: WorkspaceManager;
+    /** Working directory of the session that called. Absent = this process's. */
+    callerCwd?: string;
+    /** Projects the calling session may see. Absent = every mounted project. */
+    visibleContexts?: () => EngineContext[];
     remediationEngine: RemediationEngine;
     onInitialize?: (targetPath: string) => Promise<void>;
     onPurge?: (hash: string) => Promise<void>;
@@ -347,7 +352,17 @@ export async function executeTool(
     if (deps.isTerminal() && deps.getTerminalCoordinator()) {
         // A-4(2): progress is not relayed across the Host↔Terminal IPC boundary
         // (see ipc-coordinator.ts) — Terminal-forwarded tools report no progress.
-        return deps.getTerminalCoordinator()!.forwardExecuteTool(name, args);
+        const active = deps.workspaceManager.getActiveContext();
+        const projects = deps.workspaceManager.getAllContexts()
+            .sort((a, b) => Number(b === active) - Number(a === active))
+            .map(ctx => ctx.projectPath);
+        const cwd = process.cwd();
+        const result = await deps.getTerminalCoordinator()!.forwardExecuteTool(name, args, { cwd, projects });
+        // The Host added the project; later calls of this session may see it too.
+        if (name === 'initialize_project' && !result?.isError) {
+            await deps.workspaceManager.mountProject(resolveProjectPath(args?.path, cwd));
+        }
+        return result;
     }
     // Setup status needs no engine and is what a client asks while waiting.
     if (!NO_WAIT_TOOLS.has(name)) await deps.waitUntilReady();

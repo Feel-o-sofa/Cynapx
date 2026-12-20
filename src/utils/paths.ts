@@ -302,7 +302,10 @@ export function findProjectAnchor(startPath: string): string | null {
     if (isSystemPath(current)) return null;
 
     const registry = readRegistry();
-    const registeredProject = registry.find(p => isPathInside(current, p.path));
+    // The innermost one: a registered project may contain another.
+    const registeredProject = registry
+        .filter(p => isPathInside(current, p.path))
+        .sort((a, b) => b.path.length - a.path.length)[0];
     if (registeredProject) return registeredProject.path;
 
     while (true) {

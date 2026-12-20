@@ -29,7 +29,7 @@ export const getSetupContextHandler: ToolHandler = {
             // is already true in PENDING (bootstrap marks the host ready before any
             // project is mounted), which used to report ALREADY_INITIALIZED wrongly.
             status: setupCtx ? 'ALREADY_INITIALIZED' : 'INITIALIZATION_REQUIRED',
-            current_path: process.cwd(),
+            current_path: deps.callerCwd ?? process.cwd(),
             registered_projects: registry,
             embeddings: setupCtx?.updatePipeline?.embeddingsAvailable ? 'enabled' : 'disabled',
             disk_usage_mb: diskUsageMB,
