@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Jina embedding sidecar ships with Cynapx again.** `scripts/cynapx_embedder.py` and `scripts/requirements-ml.txt` are in the repository, the npm package, the release archive and the Docker image. Before, a fresh install under the `full` profile had no sidecar and searched by keyword only. The sidecar needs Python 3.9 or later with `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`); the Docker image has Python but not these packages, so it still searches by keyword.
 
 ### Fixed
+- **The server starts again on an index built by Cynapx 2.x or earlier.** Since v3.0.0 it ended with `no such column: symbol_name`, so a project indexed back then could not be opened at all until its index was deleted.
 - **Sessions opened in different projects no longer get each other's project.** Sessions started in folders that were not registered yet shared one server: the second one reported the first one's folder, initialized it instead of its own and searched its code. Each session now works on its own project from the start.
 - **A session gets answers about its own project when another session's process hosts it.** A process that had added a second project with `initialize_project` answered that project's other sessions from its own first project.
 - `initialize_project` reports an error when the project to add is open in another session, where it used to report success although the project could not be used.

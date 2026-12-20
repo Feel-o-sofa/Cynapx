@@ -8,6 +8,9 @@
  * from the existing nodes.tags JSON column.
  */
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { DatabaseManager } from '../src/db/database';
 import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
@@ -38,6 +41,30 @@ describe('DatabaseManager.runMigrations()', () => {
         expect(DatabaseManager.SCHEMA_VERSION).toBeGreaterThanOrEqual(2);
 
         manager.dispose();
+    });
+
+    it('opens an index from before the symbol_name and docstring columns', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-old-index-'));
+        const file = path.join(dir, 'old_v2.db');
+        try {
+            const recent = new DatabaseManager(file);
+            new NodeRepository(recent.getDb()).createNode(makeNode({ qualified_name: 'a.ts#helper' }));
+            recent.getDb().exec(`
+                DROP INDEX idx_nodes_symbol_name;
+                ALTER TABLE nodes DROP COLUMN symbol_name;
+                ALTER TABLE nodes DROP COLUMN docstring;
+                DROP TABLE annotations;
+                PRAGMA user_version = 1;
+            `);
+            recent.dispose();
+
+            const manager = new DatabaseManager(file);
+            expect(manager.getDb().pragma('user_version', { simple: true })).toBe(DatabaseManager.SCHEMA_VERSION);
+            expect(new NodeRepository(manager.getDb()).findNodesBySymbolName('helper').map(n => n.qualified_name)).toEqual(['a.ts#helper']);
+            manager.dispose();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     // CVE-2025-7709 (Phase 13-7): better-sqlite3 was upgraded to 12.x, which

@@ -183,7 +183,8 @@ export class WorkerPool implements Disposable {
         worker.postMessage(entry.task);
     }
 
-    public dispose(): void {
+    /** Resolves once the workers have ended: they run native code, which must not be cut off by the process's end. */
+    public async dispose(): Promise<void> {
         this._disposed = true;
         // Cancel any queued tasks that never started
         for (const entry of this.queue) {
@@ -204,9 +205,10 @@ export class WorkerPool implements Disposable {
                     active.entry.reject(new Error('WorkerPool disposed'));
                 }
             }
-            worker.terminate();
         }
+        const ended = this.workers.map(worker => worker.terminate());
         this.workers = [];
         this.freeWorkers = [];
+        await Promise.allSettled(ended);
     }
 }

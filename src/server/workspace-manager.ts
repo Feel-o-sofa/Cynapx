@@ -279,7 +279,7 @@ export class WorkspaceManager {
         }
 
         // 2. Terminate the worker pool (reject any in-flight/queued parse jobs).
-        try { ctx.workerPool?.dispose(); } catch (err) {
+        try { await ctx.workerPool?.dispose(); } catch (err) {
             log.error(`[WorkspaceManager] workerPool dispose failed (non-fatal): ${err instanceof Error ? err.message : err}`);
         }
 

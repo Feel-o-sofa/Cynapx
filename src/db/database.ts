@@ -69,6 +69,14 @@ export class DatabaseManager implements Disposable {
             throw new Error(`Schema file not found at ${schemaPath}`);
         }
 
+        // schema.sql describes the newest layout. Its CREATE TABLE leaves an older
+        // `nodes` table as it is, and its index on symbol_name then fails. The
+        // column is added first; migration 2 → 3 fills it in.
+        const columns = this.db.prepare('PRAGMA table_info(nodes)').all() as { name: string }[];
+        if (columns.length > 0 && !columns.some(c => c.name === 'symbol_name')) {
+            this.db.exec('ALTER TABLE nodes ADD COLUMN symbol_name TEXT');
+        }
+
         const schema = fs.readFileSync(schemaPath, 'utf8');
         this.db.exec(schema);
     }
