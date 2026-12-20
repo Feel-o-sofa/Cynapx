@@ -108,7 +108,7 @@ claude mcp add --scope user cynapx -- node ~/.cynapx/app/launcher.js   # 다른 
 
 - `CYNAPX_AUTO_UPDATE=0`이면 업데이트를 확인하지 않습니다.
 - `~/.cynapx/app/config.json`으로 저장소나 브랜치를 바꿀 수 있습니다: `{ "repo": "https://github.com/you/Cynapx", "branch": "release" }`. 그 브랜치에 push할 수 있는 사람은 이 컴퓨터에서 코드를 실행할 수 있습니다.
-- `git`과 `npm`이 PATH에 있어야 합니다.
+- `git`과 `npm`이 PATH에 있어야 합니다. 셸이 `~`를 풀어 주지 않는 곳(PowerShell)이나 설정 파일에는 전체 경로를 적으세요.
 
 ## 🛠️ MCP 도구 목록 — 총 27개 (기본 프로파일 21개)
 

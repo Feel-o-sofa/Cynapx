@@ -108,7 +108,7 @@ The session's folder decides the project, so every project uses the same entry. 
 
 - Set `CYNAPX_AUTO_UPDATE=0` to stop looking for updates.
 - `~/.cynapx/app/config.json` can name another repository or branch: `{ "repo": "https://github.com/you/Cynapx", "branch": "release" }`. Whoever can push to that branch can run code on your computer.
-- Needs `git` and `npm` on the PATH.
+- Needs `git` and `npm` on the PATH. Write the full path instead of `~` where the shell does not expand it (PowerShell) and in configuration files.
 
 ## 🛠️ MCP Tools — 27 Total (21 in the default profile)
 
