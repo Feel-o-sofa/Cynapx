@@ -19,7 +19,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as net from 'net';
 import * as readline from 'readline';
-import { IpcCoordinator, computeAuthResponse } from '../src/server/ipc-coordinator';
+import { HostClosingError, IpcCoordinator, computeAuthResponse } from '../src/server/ipc-coordinator';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -262,5 +262,39 @@ describe('H-8: IPC message size limit is per message, not cumulative', () => {
 
         raw.socket.write('y'.repeat(1024 * 1024 + 16) + '\n');
         await withTimeout(raw.closed, 5000, 'host should destroy the socket on oversized terminated message');
+    });
+
+    describe('a Host that closes', () => {
+        /** A Host whose calls end when the test says so, and a Terminal of it. */
+        async function pair() {
+            const finish = new Map<string, (value: string) => void>();
+            const executeTool = vi.fn((name: string) => new Promise(resolve => finish.set(name, resolve)));
+            host = new IpcCoordinator({ executeTool } as any);
+            const client = new IpcCoordinator();
+            await client.connectToHost(await host.startHost(NONCE), NONCE);
+            const started = client.forwardExecuteTool('started', {});
+            started.catch(() => { /* checked by the test */ });
+            await vi.waitFor(() => expect(finish.has('started')).toBe(true));
+            return { host, client, executeTool, finish, started };
+        }
+
+        it('finishes what it has started and has the rest sent again', async () => {
+            const { host, client, executeTool, finish, started } = await pair();
+            const drained = host.drain();
+            await expect(client.forwardExecuteTool('late', {})).rejects.toBeInstanceOf(HostClosingError);
+            const big = 'x'.repeat(5_000_000); // more than a socket takes at once
+            finish.get('started')!(big);
+            await drained;
+            await expect(started).resolves.toBe(big);
+            expect(executeTool).toHaveBeenCalledTimes(1);
+        });
+
+        it('never has a started request sent again, even if its answer is lost', async () => {
+            const { host, client, started } = await pair();
+            void host.drain();
+            await expect(client.forwardExecuteTool('late', {})).rejects.toBeInstanceOf(HostClosingError);
+            for (const socket of (host as any).terminals) socket.destroy(); // the process ended
+            await expect(started).rejects.toThrow('IPC connection closed');
+        });
     });
 });

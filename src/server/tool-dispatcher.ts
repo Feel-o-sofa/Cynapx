@@ -348,7 +348,7 @@ export async function executeTool(
     deps: ToolDeps,
     progress: ProgressReporter = NOOP_PROGRESS
 ): Promise<any> {
-    if (name !== 'initialize_project' || deps.isTerminal() || deps.workspaceManager.getAllContexts().length > 0) {
+    if (firstProject || name !== 'initialize_project' || deps.isTerminal() || deps.workspaceManager.getAllContexts().length > 0) {
         if (firstProject && name !== 'initialize_project' && !NO_WAIT_TOOLS.has(name)) await firstProject;
         return runTool(name, args, deps, progress);
     }

@@ -51,6 +51,8 @@ export class HostClosingError extends Error {
 
 /** How long a closing Host goes on with the requests it has started. */
 const DRAIN_TIMEOUT_MS = 5_000;
+/** How long it waits for its last answers to be received. */
+const FLUSH_TIMEOUT_MS = 1_000;
 
 const MAX_MSG_BYTES = 1 * 1024 * 1024; // 1 MB
 
@@ -135,6 +137,13 @@ export function computeAuthResponse(nonce: string, challenge: string): string {
     return crypto.createHmac('sha256', nonce).update(challenge).digest('hex');
 }
 
+/** Waits for all of `work`, but no longer than `ms`. */
+async function within(ms: number, work: Promise<unknown>[]): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(resolve, ms); })]);
+    clearTimeout(timer);
+}
+
 /**
  * Coordinates communication between Host and Terminal sessions.
  */
@@ -143,8 +152,8 @@ export class IpcCoordinator extends EventEmitter {
     private client: net.Socket | null = null;
     private mcpServer: McpServer | null = null;
     private readonly terminals = new Set<net.Socket>();
-    /** Requests this Host is working on, by the function that gives up on them. */
-    private readonly running = new Map<Promise<void>, () => void>();
+    /** Requests this Host is working on, by id. */
+    private readonly running = new Map<string, { work: Promise<void>; giveUp: () => void }>();
     private draining = false;
     private pendingRequests = new Map<string, { resolve: (val: any) => void, reject: (err: any) => void }>();
 
@@ -265,9 +274,9 @@ export class IpcCoordinator extends EventEmitter {
                                 result => answer({ result }),
                                 (err: unknown) => answer({ error: err instanceof Error ? err.message : String(err) }),
                             );
-                            this.running.set(work, () => answer({ error: 'The Cynapx Host closed before the request was finished' }));
+                            this.running.set(req.id, { work, giveUp: () => answer({ error: 'The Cynapx Host closed before the request was finished' }) });
                             await work;
-                            this.running.delete(work);
+                            this.running.delete(req.id);
                         }
                     } catch (err) {
                         log.error('[IPC Host] Failed to process line:', { detail: err });
@@ -292,14 +301,16 @@ export class IpcCoordinator extends EventEmitter {
         if (!this.server) return;
         this.draining = true;
         this.server.close();
-        for (const socket of this.terminals) socket.write(JSON.stringify({ closing: true }) + '\n');
-        let timer: NodeJS.Timeout | undefined;
-        await Promise.race([
-            Promise.all(this.running.keys()),
-            new Promise(resolve => { timer = setTimeout(resolve, DRAIN_TIMEOUT_MS); }),
-        ]);
-        clearTimeout(timer);
-        for (const giveUp of this.running.values()) giveUp();
+        // The ids tell a Terminal which requests it must not send again, even if
+        // their answers get lost.
+        const started = [...this.running.keys()];
+        for (const socket of this.terminals) socket.write(JSON.stringify({ closing: true, started }) + '\n');
+        await within(DRAIN_TIMEOUT_MS, [...this.running.values()].map(r => r.work));
+        for (const { giveUp } of this.running.values()) giveUp();
+        await within(FLUSH_TIMEOUT_MS, [...this.terminals].map(socket => new Promise(resolve => {
+            socket.once('close', resolve);
+            socket.end();
+        })));
     }
 
     /**
@@ -310,7 +321,8 @@ export class IpcCoordinator extends EventEmitter {
     public async connectToHost(port: number, nonce: string): Promise<void> {
         return new Promise((resolve, reject) => {
             this.client = net.createConnection({ port, host: '127.0.0.1' });
-            let hostClosing = false;
+            /** Set when the Host is closing: the requests it has started. */
+            let startedAtClose: Set<string> | undefined;
 
             this.client.on('error', (err) => {
                 log.error('[IPC Terminal] Connection error:', { detail: err });
@@ -321,9 +333,10 @@ export class IpcCoordinator extends EventEmitter {
                 log.error('[IPC Terminal] Connection closed.');
                 reject(new Error('IPC connection closed')); // before the handshake was done
                 // A-9: reject any in-flight requests so callers don't hang forever.
-                // A Host that said it is closing has answered all it had started.
-                for (const pending of this.pendingRequests.values()) {
-                    pending.reject(hostClosing ? new HostClosingError() : new Error('IPC connection closed'));
+                // A closing Host has said what it had started; the rest can be sent again.
+                for (const [id, pending] of this.pendingRequests) {
+                    const notStarted = startedAtClose && !startedAtClose.has(id);
+                    pending.reject(notStarted ? new HostClosingError() : new Error('IPC connection closed'));
                 }
                 this.pendingRequests.clear();
                 this.emit('disconnected');
@@ -359,7 +372,7 @@ export class IpcCoordinator extends EventEmitter {
                     // A-12: keepalive pings from the Host carry no `id` — ignore.
                     if (parsed && parsed.ping === true) return;
                     if (parsed && parsed.closing === true) {
-                        hostClosing = true;
+                        startedAtClose = new Set(parsed.started);
                         return;
                     }
                     const res: IpcResponse = parsed;
