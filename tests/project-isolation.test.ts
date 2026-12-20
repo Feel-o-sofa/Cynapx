@@ -175,6 +175,54 @@ describe('sessions in different projects', () => {
         expect(await p.finds('onlyInP')).toEqual(['onlyInP']);
     }, 120_000);
 
+    it('can initialize a project again that this Host already serves', async () => {
+        const p = await new Session(project('p', 'onlyInP')).connect();
+        const qDir = project('q', 'onlyInQ');
+        await p.tool('initialize_project', { mode: 'current' });
+        await p.tool('initialize_project', { mode: 'custom', path: qDir });
+        const q = await new Session(qDir).connect();
+        expect(await q.finds('onlyInQ')).toEqual(['onlyInQ']);
+
+        for (const again of [await p.tool('initialize_project', { mode: 'custom', path: qDir }), await q.tool('initialize_project', { mode: 'current' })]) {
+            expect(again.isError, again.text).toBe(false);
+        }
+        expect(await p.finds('onlyInP', 'onlyInQ')).toEqual(['onlyInP', 'onlyInQ']);
+        expect(await q.finds('onlyInQ')).toEqual(['onlyInQ']);
+    }, 120_000);
+
+    it('makes tool calls wait for a first index, in both sessions that start it', async () => {
+        const dir = project('x', 'onlyInX');
+        for (let i = 0; i < 150; i++) fs.writeFileSync(path.join(dir, `more${i}.ts`), `export function more${i}(): number { return ${i}; }\n`);
+        execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+        execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'more'], { cwd: dir, stdio: 'ignore' });
+        const both = [await new Session(dir).connect(), await new Session(dir).connect()];
+
+        const found = await Promise.all(both.map(async s => {
+            const initialized = s.tool('initialize_project', { mode: 'current' });
+            await new Promise(r => setTimeout(r, 300));
+            const early = await s.finds('more149');
+            expect((await initialized).isError).toBe(false);
+            return [...early, ...await s.finds('onlyInX')];
+        }));
+        expect(found).toEqual([['more149', 'onlyInX'], ['more149', 'onlyInX']]);
+    }, 120_000);
+
+    it('takes the locks of its other projects when it takes over from a Host', async () => {
+        const p = await new Session(project('p', 'onlyInP')).connect();
+        const qDir = project('q', 'onlyInQ');
+        const rDir = project('r', 'onlyInR');
+        await p.tool('initialize_project', { mode: 'current' });
+        await p.tool('initialize_project', { mode: 'custom', path: qDir });
+        const q = await new Session(qDir).connect();
+        await q.tool('initialize_project', { mode: 'custom', path: rDir });
+
+        await p.close();
+        await eventually(async () => (await q.finds('onlyInQ', 'onlyInR')).length === 2, 'q to take over');
+        const r = await new Session(rDir).connect();
+        expect(await r.finds('onlyInQ', 'onlyInR')).toEqual(['onlyInR']);
+        expect(r.stderr).toContain('Starting Terminal mode'); // not a second Host on r's index
+    }, 120_000);
+
     it('opens the innermost registered project', async () => {
         const outer = project('outer', 'onlyInOuter');
         const inner = project(path.join('outer', 'inner'), 'onlyInInner');

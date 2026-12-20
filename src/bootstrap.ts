@@ -240,13 +240,31 @@ async function bootstrap() {
         // way a start inside the project would.
         if (!primaryPath) {
             setPrimaryProject(newPath);
-            await acquireAndRun({ index: true });
+            // Calls that arrive during the first index wait for it.
+            mcpServer.markReady(false);
+            try {
+                await acquireAndRun({ index: true });
+            } catch (err) {
+                // Back to PENDING, so that the next attempt starts clean.
+                ipcCoordinator.close();
+                await workspaceManager.unmountProject(ctx.projectHash, { remove: true });
+                await lockManager?.release();
+                primaryPath = null;
+                lockManager = null;
+                mcpServer.markReady(true);
+                throw err;
+            }
             return;
         }
 
         // If this project is already covered by the primary lock (same path),
         // no extra lock is needed — start services directly.
         if (getProjectHash(newPath) === getProjectHash(primaryPath)) {
+            await startHostServicesForContext(ctx);
+            return;
+        }
+        // Nor for one this process has added before and still holds.
+        if (projectLocks.has(ctx.projectHash)) {
             await startHostServicesForContext(ctx);
             return;
         }
@@ -319,6 +337,27 @@ async function bootstrap() {
     // re-run acquisition (escalation), instead of looping indefinitely.
     let connectRetries = 0;
 
+    /**
+     * Locks the projects besides the primary one that this process is about to
+     * host. One that another session holds is left to it.
+     */
+    const lockOtherProjects = async () => {
+        for (const ctx of workspaceManager.getAllContexts()) {
+            if (ctx.projectPath === primaryPath || projectLocks.has(ctx.projectHash)) continue;
+            const projectLock = new LockManager(ctx.projectPath);
+            try {
+                await projectLock.acquire(hostIpcPort, hostNonce);
+            } catch (err) {
+                if (!(err instanceof LockHeldError)) throw err;
+                console.error(`[!] ${ctx.projectPath} is open in another session (PID ${err.lock.pid}); this session no longer serves it.`);
+                await workspaceManager.unmountProject(ctx.projectHash, { remove: true });
+                continue;
+            }
+            projectLocks.set(ctx.projectHash, projectLock);
+            lifecycle.track({ dispose: () => projectLock.release() });
+        }
+    };
+
     // [Restoration 2] Robust Failover with Double-Check
     const attemptFailover = async () => {
         if (!lockManager) return; // only a Terminal gets here, and it has one
@@ -357,15 +396,17 @@ async function bootstrap() {
             mcpServer.promoteToHost();
 
             try {
-                // Re-start services for all contexts. Not with --force: it was
-                // for the start of this process, which may be long ago.
-                await startHostServices();
                 // H-1: a promoted Host MUST emit heartbeats too. Previously only
                 // acquireAndRun's fresh-acquire path started the timer, so a
                 // failover-promoted Host wrote no heartbeats — once heartbeat age
                 // is used for staleness validation, that omission would make the
-                // promoted Host look stale and invite split-brain.
+                // promoted Host look stale and invite split-brain. Started
+                // before the services: an index can take longer than that age.
                 startHeartbeatTimer();
+                await lockOtherProjects();
+                // Re-start services for all contexts. Not with --force: it was
+                // for the start of this process, which may be long ago.
+                await startHostServices();
             } finally {
                 mcpServer.markReady(true);
             }
