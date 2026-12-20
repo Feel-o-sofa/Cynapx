@@ -19,6 +19,7 @@ import { getDatabasePath, getProjectHash, updateRegistryStats } from '../utils/p
 import { loadProfile, ProjectProfile } from '../utils/profile';
 import { getAuditLogger } from '../utils/audit-logger';
 import { getVersion } from '../utils/version';
+import { getIndexFingerprint } from '../utils/index-fingerprint';
 import { GitService } from '../indexer/git-service';
 import { UpdatePipeline } from '../indexer/update-pipeline';
 import { SecurityProvider } from '../utils/security';
@@ -89,7 +90,8 @@ export class WorkspaceManager {
      * Should only be called by the Host process.
      *
      * Version check (Req-3): compares the Cynapx version stored in the DB against the
-     * running binary's version. On a major or minor version change a full reindex is
+     * running binary's version, and the indexer fingerprint with this installation's.
+     * On a major or minor version change, or another indexer, a full reindex is
      * requested by setting ctx.reindexTriggeredByVersion = true. The old index stays
      * until that reindex replaces it, so a start that cannot rebuild it loses nothing.
      */
@@ -150,6 +152,12 @@ export class WorkspaceManager {
                     ctx.reindexTriggeredByVersion = true;
                 }
             }
+            const fingerprint = getIndexFingerprint();
+            if (storedVersion && fingerprint && !ctx.reindexTriggeredByVersion && metadataRepo.getIndexFingerprint() !== fingerprint) {
+                audit.log('reindex_triggered', { project: ctx.projectPath, reason: 'the indexer changed' });
+                log.warn('The indexer changed — triggering full reindex', { project: ctx.projectPath });
+                ctx.reindexTriggeredByVersion = true;
+            }
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             log.error(`[WorkspaceManager] Version check failed (non-fatal): ${msg}`);
@@ -196,6 +204,7 @@ export class WorkspaceManager {
             const currentVersion: string = getVersion();
             const now = new Date().toISOString();
             ctx.metadataRepo.setCynapxVersion(currentVersion);
+            ctx.metadataRepo.setIndexFingerprint(getIndexFingerprint());
             ctx.metadataRepo.setIndexedAt(now);
 
             updateRegistryStats(ctx.projectPath, {

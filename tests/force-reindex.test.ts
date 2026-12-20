@@ -19,7 +19,8 @@ import { MetadataRepository } from '../src/db/metadata-repository';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { GitService } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
-import { WorkspaceManager } from '../src/server/workspace-manager';
+import { EngineContext, WorkspaceManager } from '../src/server/workspace-manager';
+import { computeIndexFingerprint } from '../src/utils/index-fingerprint';
 import { saveProfile } from '../src/utils/profile';
 
 const FILES: Record<string, string> = {
@@ -212,6 +213,52 @@ describe('a full scan for other reasons takes the same path', () => {
         await open({ manager: ctx.dbManager }).pipeline.syncWithGit(dir, { full: ctx.reindexTriggeredByVersion });
         expect(dump(ctx.dbManager!.getDb())).toEqual(await freshDump());
         await wm.dispose();
+    });
+});
+
+describe('an index built by another indexer', () => {
+    async function reopened(change: (ctx: EngineContext) => void) {
+        const wm = new WorkspaceManager();
+        const hash = (await wm.mountProject(dir)).projectHash;
+        const ctx = await wm.initializeEngine(hash);
+        await wm.onIndexComplete(hash, 1, 1);
+        change(ctx);
+        await wm.unmountProject(hash);
+        const again = (await wm.initializeEngine(hash)).reindexTriggeredByVersion;
+        await wm.dispose();
+        return again;
+    }
+
+    it('is rebuilt although the version is the same', async () => {
+        expect(await reopened(() => {})).toBeUndefined();
+        expect(await reopened(ctx => ctx.metadataRepo!.setIndexFingerprint('another'))).toBe(true);
+        // Built before fingerprints were stored: unknown, so rebuilt once.
+        expect(await reopened(ctx => ctx.metadataRepo!.setIndexFingerprint(undefined))).toBe(true);
+    });
+
+    it('is told apart by the indexer sources, not by line endings or embedding code', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-fingerprint-'));
+        const write = (name: string, text: string) => {
+            fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+            fs.writeFileSync(path.join(root, name), text);
+        };
+        try {
+            expect(computeIndexFingerprint(root)).toBeUndefined(); // no sources installed
+            write('schema/schema.sql', 'CREATE TABLE t(a);\n');
+            write('package-lock.json', '{"packages":{"node_modules/tree-sitter-go":{"version":"1.0.0"}}}');
+            write('src/indexer/languages/a.ts', 'a\nb\n');
+            const first = computeIndexFingerprint(root);
+            write('src/indexer/languages/a.ts', 'a\r\nb\r\n');
+            write('src/indexer/embedding-manager.ts', 'x');
+            expect(computeIndexFingerprint(root)).toBe(first);
+            write('package-lock.json', '{"packages":{"node_modules/tree-sitter-go":{"version":"1.0.1"}}}');
+            const newParser = computeIndexFingerprint(root);
+            expect(newParser).not.toBe(first);
+            write('src/indexer/languages/a.ts', 'a\nc\n');
+            expect(computeIndexFingerprint(root)).not.toBe(newParser);
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+        }
     });
 });
 

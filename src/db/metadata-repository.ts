@@ -44,6 +44,15 @@ export class MetadataRepository {
         this.setValue('cynapx_version', version);
     }
 
+    /** Fingerprint of the indexer that built the index (utils/index-fingerprint.ts). */
+    public getIndexFingerprint(): string | undefined {
+        return this.getValue('index_fingerprint') || undefined;
+    }
+
+    public setIndexFingerprint(fingerprint: string | undefined): void {
+        this.setValue('index_fingerprint', fingerprint ?? '');
+    }
+
     public getIndexedAt(): string | undefined {
         const val = this.getValue('indexed_at');
         return val === '' ? undefined : val;
