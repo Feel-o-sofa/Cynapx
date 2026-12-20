@@ -198,8 +198,8 @@ describe('sessions in different projects', () => {
         const both = [await new Session(dir).connect(), await new Session(dir).connect()];
 
         const found = await Promise.all(both.map(async s => {
+            // Sent together, the way an agent makes parallel calls.
             const initialized = s.tool('initialize_project', { mode: 'current' });
-            await new Promise(r => setTimeout(r, 300));
             const early = await s.finds('more149');
             expect((await initialized).isError).toBe(false);
             return [...early, ...await s.finds('onlyInX')];

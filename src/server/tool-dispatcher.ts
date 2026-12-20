@@ -336,7 +336,31 @@ const NO_WAIT_TOOLS = new Set(['get_setup_context']);
 /** Pause before a call that a closing Host did not take is made again. */
 const HOST_CHANGE_RETRY_MS = 200;
 
+/**
+ * The initialize_project call that gives a session without a project its first
+ * one. Calls sent together with it wait for it; they would find nothing.
+ */
+let firstProject: Promise<unknown> | undefined;
+
 export async function executeTool(
+    name: string,
+    args: any,
+    deps: ToolDeps,
+    progress: ProgressReporter = NOOP_PROGRESS
+): Promise<any> {
+    if (name !== 'initialize_project' || deps.isTerminal() || deps.workspaceManager.getAllContexts().length > 0) {
+        if (firstProject && name !== 'initialize_project' && !NO_WAIT_TOOLS.has(name)) await firstProject;
+        return runTool(name, args, deps, progress);
+    }
+    const call = runTool(name, args, deps, progress);
+    const settled = call.catch(() => { /* the caller gets it */ }).finally(() => {
+        if (firstProject === settled) firstProject = undefined;
+    });
+    firstProject = settled;
+    return call;
+}
+
+async function runTool(
     name: string,
     args: any,
     deps: ToolDeps,

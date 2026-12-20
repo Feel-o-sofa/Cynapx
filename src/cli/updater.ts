@@ -20,6 +20,7 @@
  * and becomes current only after it has answered a search through the new
  * launcher. Until then, and whenever a step fails, the old version stays.
  */
+import Database from 'better-sqlite3';
 import { execFileSync, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -37,8 +38,9 @@ interface Config {
 const DEFAULTS: Config = { repo: 'https://github.com/Feel-o-sofa/Cynapx', branch: 'master', requireCi: true };
 const CI_WORKFLOW = 'CI';
 const SMOKE_TIMEOUT_MS = 120_000;
-/** A commit whose installation failed is tried again after this time. */
+/** A commit whose installation, or CI, failed is looked at again after this time. */
 const RETRY_FAILED_MS = 60 * 60_000;
+const RETRY_CI_MS = 10 * 60_000;
 
 export function readConfig(app: string): Config {
     const file = path.join(app, 'config.json');
@@ -46,6 +48,7 @@ export function readConfig(app: string): Config {
 }
 
 function isAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
         process.kill(pid, 0);
         return true;
@@ -54,30 +57,41 @@ function isAlive(pid: number): boolean {
     }
 }
 
-/** Runs `work` unless another updater is at it. */
+/**
+ * Runs `work` unless another updater is at it. The lock is SQLite's, which the
+ * system releases when its process ends in whatever way.
+ */
 async function exclusively(app: string, work: () => Promise<void>): Promise<void> {
-    const lock = path.join(app, 'update.lock');
-    for (let attempt = 0; ; attempt++) {
-        try {
-            fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-            break;
-        } catch (err: any) {
-            if (err.code !== 'EEXIST') throw err;
-            const owner = Number(fs.readFileSync(lock, 'utf8'));
-            if (attempt > 0 || !owner || isAlive(owner)) return;
-            fs.unlinkSync(lock);
-        }
-    }
+    const db = new Database(path.join(app, 'update-lock.db'), { timeout: 0 });
     try {
+        try {
+            db.exec('BEGIN EXCLUSIVE');
+        } catch (err: any) {
+            if (String(err.code).startsWith('SQLITE_BUSY')) return;
+            throw err;
+        }
         await work();
     } finally {
-        fs.unlinkSync(lock);
+        db.close();
     }
 }
 
-/** The environment without credentials: npm runs install scripts of packages. */
+/** What git, npm, node-gyp and a server need, in lower case. */
+const PUBLIC_ENV = new RegExp('^(' + [
+    'path', 'pathext', 'comspec', 'shell', 'os', 'systemroot', 'systemdrive', 'windir', 'temp', 'tmp', 'tmpdir',
+    'home', 'homedrive', 'homepath', 'userprofile', 'user', 'username', 'logname', 'appdata', 'localappdata',
+    'programdata', 'programfiles.*', 'commonprogram.*', 'processor_.*', 'number_of_processors', 'lang', 'lc_.*',
+    'https?_proxy', 'all_proxy', 'no_proxy', 'node_extra_ca_certs', 'ssl_cert_.*',
+    'npm_config_(registry|cache|proxy|https_proxy|cafile|python|msvs_version)', 'vs[a-z0-9]*installdir', 'vcinstalldir',
+].join('|') + ')$');
+
+/**
+ * The environment for code that has not been tried yet: install scripts of
+ * packages and the new version itself. An MCP client's environment can hold
+ * credentials, so only known names are passed on.
+ */
 function publicEnv(): NodeJS.ProcessEnv {
-    return Object.fromEntries(Object.entries(process.env).filter(([name]) => !/TOKEN|SECRET|PASSW|CREDENTIAL|_KEY$|APIKEY/i.test(name)));
+    return Object.fromEntries(Object.entries(process.env).filter(([name]) => PUBLIC_ENV.test(name.toLowerCase())));
 }
 
 function run(command: string, args: string[], cwd: string): string {
@@ -109,17 +123,30 @@ async function fetchCiState(repo: string, commit: string): Promise<CiState> {
     return ciState(((await response.json()) as any).workflow_runs ?? []);
 }
 
-/** Copies the new launcher; a rename, so that no session reads half a file. */
+/** Puts `${target}.tmp` in place of `target`, so that nobody reads half a file. */
+export function replaceFile(target: string): void {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            fs.renameSync(`${target}.tmp`, target);
+            return;
+        } catch (err: any) {
+            // Windows refuses while a session is reading the old file.
+            if (attempt === 500 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+    }
+}
+
 function installLauncher(from: string, app: string): void {
     const target = path.join(app, 'launcher.js');
     fs.copyFileSync(path.join(from, 'dist', 'cli', 'launcher.js'), `${target}.tmp`);
-    fs.renameSync(`${target}.tmp`, target);
+    replaceFile(target);
 }
 
 function writeCurrent(app: string, commit: string, dir: string): void {
     const file = path.join(app, 'current.json');
     fs.writeFileSync(`${file}.tmp`, JSON.stringify({ commit, dir }, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    replaceFile(file);
 }
 
 /**
@@ -143,7 +170,7 @@ async function smokeTest(version: string, commit: string): Promise<void> {
 
         const child = spawn(process.execPath, [path.join(app, 'launcher.js'), '--no-watch'], {
             cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-            env: { ...process.env, HOME: home, USERPROFILE: home, CYNAPX_APP_DIR: app, CYNAPX_AUTO_UPDATE: '0', CYNAPX_EMBED_PROVIDER: 'null' },
+            env: { ...publicEnv(), HOME: home, USERPROFILE: home, CYNAPX_APP_DIR: app, CYNAPX_AUTO_UPDATE: '0', CYNAPX_EMBED_PROVIDER: 'null' },
         });
         let stderr = '';
         child.stderr.on('data', d => { stderr += d; });
@@ -183,7 +210,9 @@ async function smokeTest(version: string, commit: string): Promise<void> {
             clearTimeout(timer);
         }
     } finally {
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        try {
+            fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        } catch { /* left in the temp folder; says nothing about the version */ }
     }
 }
 
@@ -198,7 +227,7 @@ export function removeOldVersions(app: string, keep: string[]): void {
             continue;
         }
         try {
-            inUse.add(path.basename(JSON.parse(fs.readFileSync(file, 'utf8')).dir));
+            for (const dir of JSON.parse(fs.readFileSync(file, 'utf8')).dirs) inUse.add(path.basename(dir));
         } catch {
             return; // being written: which version it uses is not known
         }
@@ -218,7 +247,7 @@ export function removeOldVersions(app: string, keep: string[]): void {
 export async function update(app: string, log: (text: string) => void): Promise<void> {
     fs.mkdirSync(path.join(app, 'versions'), { recursive: true });
     const { repo, branch, requireCi } = readConfig(app);
-    const commit = run('git', ['ls-remote', repo, `refs/heads/${branch}`], app).split(/\s/)[0];
+    const commit = run('git', ['ls-remote', '--', repo, `refs/heads/${branch}`], app).split(/\s/)[0];
     if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`${repo} has no branch ${branch}`);
     const previous = readCurrent(app);
     if (previous?.commit === commit) return;
@@ -226,11 +255,19 @@ export async function update(app: string, log: (text: string) => void): Promise<
     const failedFile = path.join(app, 'failed.json');
     try {
         const failed = JSON.parse(fs.readFileSync(failedFile, 'utf8'));
-        if (failed.commit === commit && Date.now() - failed.at < RETRY_FAILED_MS) return;
+        if (failed.commit === commit && Date.now() < failed.retryAt) return;
     } catch { /* nothing failed */ }
 
-    // Not recorded as failed: a run can be started again on GitHub.
-    if (requireCi && await fetchCiState(repo, commit) !== 'passed') return;
+    const recordFailure = (retryMs: number) => fs.writeFileSync(failedFile, JSON.stringify({ commit, retryAt: Date.now() + retryMs }));
+
+    if (requireCi) {
+        const ci = await fetchCiState(repo, commit);
+        if (ci === 'failed') {
+            log(`the CI of ${commit} failed; not installed`);
+            recordFailure(RETRY_CI_MS); // it can be run again
+        }
+        if (ci !== 'passed') return;
+    }
 
     const dir = path.join('versions', commit.slice(0, 12));
     const final = path.join(app, dir);
@@ -240,7 +277,7 @@ export async function update(app: string, log: (text: string) => void): Promise<
         // Present when the branch went back to a commit installed before.
         if (!fs.existsSync(final)) {
             fs.rmSync(work, { recursive: true, force: true });
-            run('git', ['clone', '-q', '--depth', '1', '--branch', branch, '-c', 'core.autocrlf=false', repo, work], app);
+            run('git', ['clone', '-q', '--depth', '1', '--branch', branch, '-c', 'core.autocrlf=false', '--', repo, work], app);
             const got = run('git', ['rev-parse', 'HEAD'], work).trim();
             if (got !== commit) {
                 log(`${branch} moved on to ${got}; left for the next check`);
@@ -254,7 +291,7 @@ export async function update(app: string, log: (text: string) => void): Promise<
         }
         await smokeTest(final, commit);
     } catch (err) {
-        fs.writeFileSync(failedFile, JSON.stringify({ commit, at: Date.now() }));
+        recordFailure(RETRY_FAILED_MS);
         removeOldVersions(app, previous ? [previous.dir] : []);
         throw err;
     }

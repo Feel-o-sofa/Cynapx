@@ -50,6 +50,8 @@ const UPDATE_CHECK_MS = setting('CYNAPX_UPDATE_CHECK_MS', 120_000);
 /** A new server that has not answered `initialize` by then is given up. */
 const SWAP_TIMEOUT_MS = setting('CYNAPX_SWAP_TIMEOUT_MS', 60_000);
 const EXIT_TIMEOUT_MS = 10_000;
+/** Opening a project again can include building its index. */
+const PROJECT_TIMEOUT_MS = setting('CYNAPX_PROJECT_TIMEOUT_MS', 10 * 60_000);
 /** A version that did not start is tried again after this time. */
 const RETRY_FAILED_MS = 10 * 60_000;
 
@@ -111,9 +113,10 @@ export class Launcher {
     }
 
     private start(version: CurrentVersion): void {
-        // Recorded first, so that the updater keeps this version's files.
+        // Recorded first, so that the updater keeps these versions' files. The
+        // one before counts too: it comes back if this one does not start.
         fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true });
-        fs.writeFileSync(this.sessionFile, JSON.stringify({ dir: version.dir }));
+        fs.writeFileSync(this.sessionFile, JSON.stringify({ dirs: [version.dir, ...(this.running ? [this.running.dir] : [])] }));
         this.running = version;
         const child = spawn(process.execPath, [path.resolve(this.app, version.dir, 'dist', 'bootstrap.js'), ...this.args], {
             stdio: ['pipe', 'pipe', 'inherit'],
@@ -167,18 +170,31 @@ export class Launcher {
                 const args = request.params.arguments ?? {};
                 this.projects.set(JSON.stringify(args), { method: 'tools/call', params: { name: 'initialize_project', arguments: args } });
             }
+            if (request?.method === 'tools/call' && request.params?.name === 'purge_index'
+                && request.params.arguments?.unregister && message.result && !message.result.isError) {
+                this.projects.clear(); // a swap must not register it again
+            }
         }
         process.stdout.write(line + '\n');
     }
 
     /** Sends a request of the launcher itself to the current server. */
-    private request(message: Message): Promise<Message> {
+    private request(message: Message, timeoutMs: number): Promise<Message> {
         const child = this.child!;
         const id = `cynapx-launcher-${this.nextOwnId++}`;
         return new Promise((resolve, reject) => {
-            const gone = () => reject(new Error('the server exited'));
+            const end = () => {
+                clearTimeout(timer);
+                child.off('close', gone);
+                this.own.delete(id);
+            };
+            const gone = () => { end(); reject(new Error('the server exited')); };
+            const timer = setTimeout(() => {
+                end();
+                reject(new Error(`no answer to ${message.params?.name ?? message.method}`));
+            }, timeoutMs);
             child.once('close', gone);
-            this.own.set(id, answer => { child.off('close', gone); resolve(answer); });
+            this.own.set(id, answer => { end(); resolve(answer); });
             child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', ...message, id }) + '\n');
         });
     }
@@ -196,6 +212,7 @@ export class Launcher {
         try {
             await this.replaceWith(next);
         } catch (err) {
+            if (this.closing) return this.exit(0);
             log(`${next.commit.slice(0, 7)} did not start (${err instanceof Error ? err.message : err}); back to ${previous.commit.slice(0, 7)}`);
             this.failed.set(next.commit, Date.now());
             try {
@@ -217,12 +234,7 @@ export class Launcher {
         this.start(version);
         if (!this.initialize) return; // the client has not spoken yet
 
-        let timer: NodeJS.Timeout;
-        const timeout = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('no answer to initialize')), SWAP_TIMEOUT_MS);
-        });
-        const { params } = this.initialize;
-        const answer = await Promise.race([this.request({ method: 'initialize', params }), timeout]).finally(() => clearTimeout(timer));
+        const answer = await this.request({ method: 'initialize', params: this.initialize.params }, SWAP_TIMEOUT_MS);
         if (answer.error) throw new Error(answer.error.message);
         if (this.initialized) {
             this.child!.stdin!.write(this.initialized + '\n');
@@ -230,14 +242,15 @@ export class Launcher {
         }
         // Projects added in this session; the server knows its own folder's.
         for (const project of this.projects.values()) {
-            const added = await this.request(project);
+            const added = await this.request(project, PROJECT_TIMEOUT_MS);
             if (added.error || added.result?.isError) log(`a project of this session could not be opened again: ${JSON.stringify(added.error ?? added.result.content)}`);
         }
     }
 
     /** Ends the server the way a client does, so that it releases its locks. */
     private async stopChild(): Promise<void> {
-        const child = this.child!;
+        const child = this.child;
+        if (!child) return; // the last one could not even be started
         this.child = undefined;
         if (child.exitCode !== null || child.signalCode !== null) return;
         const closed = new Promise(resolve => child.once('close', resolve));
