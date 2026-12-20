@@ -8,7 +8,7 @@ Status: DONE on 2026-12-20 (master `cab3f2f`). Requested in hub owner message #3
 
 Different from the plan:
 - **Channel master.** The version is the same between releases, so an index records a fingerprint of the indexer and is rebuilt when that changes.
-- **A session may join a Host of another version.** Only the Host opens the index, so a schema change cannot meet an older reader, and the swap ends the mix soon. A version check would have left sessions without an index meanwhile.
+- **A session may join a Host of another version.** A Terminal does not open the index itself, and the swap ends the mix soon. An older session can still open it, if it takes over as Host before it is swapped, and a newer Terminal can offer a tool its older Host does not know. **Schema and IPC changes therefore have to stay backwards-compatible.** A version check would have left sessions without an index meanwhile.
 - **Open sessions are swapped (stage 2) from the start.** It needed a safe handover between Hosts: a closing Host finishes what it has started, and the rest is sent again.
 - Checks every two minutes, not five.
 
