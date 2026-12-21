@@ -173,6 +173,20 @@ class SymbolSearch {
         this.add(this.rows(`SELECT n.* FROM nodes n WHERE ${l.sql} ${this.where} ORDER BY length(n.qualified_name) LIMIT 300`, ...l.params, ...this.params));
     }
 
+    /**
+     * The word is the end or middle of longer names: "manager" is also in
+     * LockManager, which an exact `manager` must not hide. Reads only the
+     * symbol_name index; short words are in too many names to say anything.
+     */
+    private addNamesContaining(term: string): void {
+        if (term.length < 4) return;
+        const ids = this.rows(
+            `SELECT id FROM nodes INDEXED BY idx_nodes_symbol_name WHERE symbol_name LIKE ? ESCAPE '\\' LIMIT 300`,
+            `%${escapeLike(term)}%`).map(r => r.id as number).filter(id => !this.found.has(id));
+        if (ids.length === 0) return;
+        this.add(this.rows(`SELECT n.* FROM nodes n WHERE n.id IN (${ids.map(() => '?').join(',')}) ${this.where}`, ...ids, ...this.params));
+    }
+
     private addDocstring(terms: string[]): void {
         const d = likeAll('n.docstring', terms);
         this.add(this.rows(`SELECT n.* FROM nodes n WHERE n.docstring IS NOT NULL AND ${d.sql} ${this.where} LIMIT 50`, ...d.params, ...this.params), true);
@@ -182,7 +196,10 @@ class SymbolSearch {
     gather(terms: string[]): void {
         this.addExact();
         this.addFts(terms, 'and');
-        if (this.hasNameHit(terms)) return;
+        if (this.hasNameHit(terms)) {
+            if (terms.length === 1) this.addNamesContaining(terms[0]);
+            return;
+        }
         this.addSubstring(terms);
         if (terms.length >= 2 && !this.hasNameHit(terms)) this.addDocstring(terms);
     }
