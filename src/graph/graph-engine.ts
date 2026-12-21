@@ -426,6 +426,7 @@ export class GraphEngine {
             maxDepth?: number;
             direction?: 'outgoing' | 'incoming';
             edgeType?: EdgeType;
+            edgeTypes?: readonly EdgeType[];
             useCache?: boolean;
             /**
              * Incoming only: from a method, also step to the interface or base
@@ -437,12 +438,13 @@ export class GraphEngine {
     ): TraversalResult[] {
         const maxDepth = options.maxDepth ?? 5;
         const direction = options.direction ?? 'outgoing';
-        const edgeType = options.edgeType;
+        const edgeTypes = options.edgeTypes ?? (options.edgeType ? [options.edgeType] : undefined);
+        const edgeKey = edgeTypes ? edgeTypes.join(',') : '';
         const useCache = options.useCache ?? true;
         const dispatch = direction === 'incoming' && options.dispatch === true;
 
         if (useCache && strategy === 'BFS') {
-            const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}:${dispatch}`;
+            const cacheKey = `${startNodeId}:${direction}:${edgeKey}:${maxDepth}:${dispatch}`;
             const cached = this.impactCache.get(cacheKey);
             if (cached && (Date.now() - cached.timestamp < 60000)) { // 1 minute cache
                 return cached.results;
@@ -453,14 +455,14 @@ export class GraphEngine {
         const visited = new Set<number>();
 
         if (strategy === 'BFS') {
-            this.bfs(startNodeId, direction, edgeType, maxDepth, results, visited, dispatch);
+            this.bfs(startNodeId, direction, edgeTypes, maxDepth, results, visited, dispatch);
             
             if (useCache) {
-                const cacheKey = `${startNodeId}:${direction}:${edgeType}:${maxDepth}:${dispatch}`;
+                const cacheKey = `${startNodeId}:${direction}:${edgeKey}:${maxDepth}:${dispatch}`;
                 this.impactCache.set(cacheKey, { timestamp: Date.now(), results });
             }
         } else {
-            this.dfs(startNodeId, direction, edgeType, maxDepth, results, visited);
+            this.dfs(startNodeId, direction, edgeTypes, maxDepth, results, visited);
         }
 
         return results;
@@ -605,7 +607,7 @@ export class GraphEngine {
     private bfs(
         startId: number,
         direction: 'outgoing' | 'incoming',
-        edgeType: EdgeType | undefined,
+        edgeTypes: readonly EdgeType[] | undefined,
         maxDepth: number,
         results: TraversalResult[],
         visited: Set<number>,
@@ -642,9 +644,13 @@ export class GraphEngine {
 
             if (entry.depth >= maxDepth) continue;
 
-            const edges = direction === 'outgoing'
-                ? this._edgeRepo.getOutgoingEdges(entry.id, edgeType)
-                : this._edgeRepo.getIncomingEdges(entry.id, edgeType);
+            const singleType = edgeTypes?.length === 1 ? edgeTypes[0] : undefined;
+            const rawEdges = direction === 'outgoing'
+                ? this._edgeRepo.getOutgoingEdges(entry.id, singleType)
+                : this._edgeRepo.getIncomingEdges(entry.id, singleType);
+            const edges = edgeTypes && edgeTypes.length > 1
+                ? rawEdges.filter(e => edgeTypes.includes(e.edge_type))
+                : rawEdges;
             // A caller of `Repo.save` may run `FileRepo.save`: step from the
             // implementation to the method it implements, at no extra depth,
             // over a synthetic `overrides` edge that marks the path.
@@ -818,7 +824,7 @@ export class GraphEngine {
     private dfs(
         currentId: number,
         direction: 'outgoing' | 'incoming',
-        edgeType: EdgeType | undefined,
+        edgeTypes: readonly EdgeType[] | undefined,
         maxDepth: number,
         results: TraversalResult[],
         visited: Set<number>
@@ -851,9 +857,13 @@ export class GraphEngine {
             }
 
             if (entry.depth < maxDepth) {
-                const edges = direction === 'outgoing'
-                    ? this._edgeRepo.getOutgoingEdges(entry.id, edgeType)
-                    : this._edgeRepo.getIncomingEdges(entry.id, edgeType);
+                const singleType = edgeTypes?.length === 1 ? edgeTypes[0] : undefined;
+                const rawEdges = direction === 'outgoing'
+                    ? this._edgeRepo.getOutgoingEdges(entry.id, singleType)
+                    : this._edgeRepo.getIncomingEdges(entry.id, singleType);
+                const edges = edgeTypes && edgeTypes.length > 1
+                    ? rawEdges.filter(e => edgeTypes.includes(e.edge_type))
+                    : rawEdges;
 
                 for (const edge of edges) {
                     const nextId = direction === 'outgoing' ? edge.to_id : edge.from_id;
@@ -862,4 +872,58 @@ export class GraphEngine {
             }
         }
     }
+}
+
+function escapeXmlAttr(value: string): string {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+}
+
+function escapeDotId(value: string): string {
+    return value
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n');
+}
+
+/** Shared GraphML serializer used by REST and MCP graph export. */
+export function serializeGraphML(data: { nodes: CodeNode[]; edges: CodeEdge[] }): string {
+    const nodeMap = new Map<number, string>(
+        data.nodes.map(n => [n.id!, n.qualified_name ?? String(n.id!)])
+    );
+    let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
+    xml += '<graphml xmlns="http://graphml.graphdrawing.org/graphml">\n';
+    xml += '  <graph id="G" edgedefault="directed">\n';
+    for (const n of data.nodes) {
+        xml += `    <node id="${escapeXmlAttr(n.qualified_name ?? String(n.id!))}"/>\n`;
+    }
+    for (const e of data.edges) {
+        const src = nodeMap.get(e.from_id) ?? String(e.from_id);
+        const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
+        xml += `    <edge source="${escapeXmlAttr(src)}" target="${escapeXmlAttr(tgt)}"/>\n`;
+    }
+    xml += '  </graph>\n</graphml>';
+    return xml;
+}
+
+/** Shared Graphviz DOT serializer used by REST and MCP graph export. */
+export function serializeDot(data: { nodes: CodeNode[]; edges: CodeEdge[] }): string {
+    const nodeMap = new Map<number, string>(
+        data.nodes.map(n => [n.id!, n.qualified_name ?? String(n.id!)])
+    );
+    let dot = 'digraph G {\n';
+    for (const n of data.nodes) {
+        dot += `  "${escapeDotId(n.qualified_name ?? String(n.id!))}";\n`;
+    }
+    for (const e of data.edges) {
+        const src = nodeMap.get(e.from_id) ?? String(e.from_id);
+        const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
+        dot += `  "${escapeDotId(src)}" -> "${escapeDotId(tgt)}";\n`;
+    }
+    dot += '}';
+    return dot;
 }

@@ -169,6 +169,14 @@ export const openApiSpec = {
                             },
                         },
                     },
+                    429: {
+                        description: 'Maximum concurrent MCP sessions reached',
+                        content: {
+                            'application/json': {
+                                schema: { $ref: '#/components/schemas/ErrorResponse' },
+                            },
+                        },
+                    },
                     503: {
                         description: 'MCP server not initialized',
                         content: {
@@ -198,6 +206,14 @@ export const openApiSpec = {
                         content: {
                             'application/json': {
                                 schema: { $ref: '#/components/schemas/UnauthorizedError' },
+                            },
+                        },
+                    },
+                    429: {
+                        description: 'Maximum concurrent MCP sessions reached',
+                        content: {
+                            'application/json': {
+                                schema: { $ref: '#/components/schemas/ErrorResponse' },
                             },
                         },
                     },
@@ -330,7 +346,8 @@ export const openApiSpec = {
                                     max_depth: {
                                         type: 'integer',
                                         minimum: 1,
-                                        description: 'Maximum traversal depth (default: 1).',
+                                        maximum: 20,
+                                        description: 'Maximum traversal depth (default: 1, max: 20; larger values are lowered to 20).',
                                         example: 2,
                                     },
                                 },
@@ -417,7 +434,8 @@ export const openApiSpec = {
                                     max_depth: {
                                         type: 'integer',
                                         minimum: 1,
-                                        description: 'Maximum traversal depth (default: 1).',
+                                        maximum: 20,
+                                        description: 'Maximum traversal depth (default: 1, max: 20; larger values are lowered to 20).',
                                         example: 2,
                                     },
                                 },
@@ -504,7 +522,8 @@ export const openApiSpec = {
                                     max_depth: {
                                         type: 'integer',
                                         minimum: 1,
-                                        description: 'Maximum traversal depth (default: 3).',
+                                        maximum: 20,
+                                        description: 'Maximum traversal depth (default: 3, max: 20; larger values are lowered to 20).',
                                         example: 3,
                                     },
                                 },
@@ -528,6 +547,7 @@ export const openApiSpec = {
                                                     node: { $ref: '#/components/schemas/GraphNode' },
                                                     distance: { type: 'integer' },
                                                     impact_path: { type: 'array', items: { type: 'string' } },
+                                                    via_dispatch: { type: 'boolean', description: 'True when reached through an interface/base-class dispatch edge.' },
                                                 },
                                             },
                                         },
@@ -609,6 +629,13 @@ export const openApiSpec = {
                                         type: 'string',
                                         description: 'Filter results to a specific symbol type (e.g. "function").',
                                         example: 'function',
+                                    },
+                                    limit: {
+                                        type: 'integer',
+                                        minimum: 1,
+                                        maximum: 200,
+                                        description: 'Maximum number of results (default: 100, max: 200; larger values are lowered to 200).',
+                                        example: 20,
                                     },
                                 },
                             },
@@ -778,7 +805,8 @@ export const openApiSpec = {
                                     limit: {
                                         type: 'integer',
                                         minimum: 1,
-                                        description: 'Maximum number of results (default: 20).',
+                                        maximum: 200,
+                                        description: 'Maximum number of results (default: 20, max: 200; larger values are lowered to 200).',
                                         example: 10,
                                     },
                                 },
@@ -851,10 +879,10 @@ export const openApiSpec = {
         },
         '/api/graph/export': {
             post: {
-                summary: 'Export graph as Mermaid diagram',
+                summary: 'Export graph (Mermaid, GraphML, or DOT)',
                 description:
                     'Exports the code graph (optionally rooted at a specific symbol) as a Mermaid ' +
-                    'diagram string.',
+                    'diagram (default), GraphML, or Graphviz DOT string.',
                 tags: ['Graph'],
                 requestBody: {
                     required: false,
@@ -871,8 +899,16 @@ export const openApiSpec = {
                                     max_depth: {
                                         type: 'integer',
                                         minimum: 1,
-                                        description: 'Maximum traversal depth from root.',
+                                        maximum: 20,
+                                        description: 'Maximum traversal depth from root (max: 20; larger values are lowered to 20).',
                                         example: 3,
+                                    },
+                                    format: {
+                                        type: 'string',
+                                        enum: ['mermaid', 'graphml', 'dot'],
+                                        default: 'mermaid',
+                                        description: 'Output format (default: mermaid).',
+                                        example: 'mermaid',
                                     },
                                 },
                             },
@@ -881,14 +917,14 @@ export const openApiSpec = {
                 },
                 responses: {
                     200: {
-                        description: 'Mermaid diagram content',
+                        description: 'Exported graph content',
                         content: {
                             'application/json': {
                                 schema: {
                                     type: 'object',
                                     properties: {
-                                        format: { type: 'string', example: 'mermaid' },
-                                        content: { type: 'string', description: 'Mermaid diagram source.' },
+                                        format: { type: 'string', enum: ['mermaid', 'graphml', 'dot'], example: 'mermaid' },
+                                        content: { type: 'string', description: 'Serialized graph output.' },
                                     },
                                 },
                             },
