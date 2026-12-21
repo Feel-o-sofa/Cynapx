@@ -344,3 +344,51 @@ describe('Rust: `use` of a module of the crate depends on its file', () => {
         fs.rmSync(path.join(crate, 'src/main.rs'));
     });
 });
+
+describe('Java and Kotlin: an import of a type of the project depends on its file', () => {
+    let root: string;
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+        fs.writeFileSync(path.join(root, name), src);
+    };
+    // Qualified names are lower case.
+    const files = async (name: string) => (await parser.parse(path.join(root, name), 'c', 1)).edges
+        .filter(e => e.edge_type === 'depends_on' && e.to_qname.startsWith(toCanonical(root)))
+        .map(e => e.to_qname.replace(toCanonical(root) + '/', '')).sort();
+
+    beforeAll(() => {
+        root = fs.mkdtempSync(path.join(dir, 'jvm-'));
+        write('src/main/java/a/b/C.java', 'package a.b;\npublic class C { public static class In {} public static void f() {} }\n');
+        write('src/main/java/a/b/D.java', 'package a.b;\npublic class D {}\n');
+        write('src/main/java/a/x/Main.java', 'package a.x;\nimport a.b.C;\nimport a.b.C.In;\nimport static a.b.C.f;\nimport a.b.*;\nimport java.util.List;\nimport a.b.Missing;\npublic class Main {}\n');
+        write('src/test/java/a/x/MainTest.java', 'package a.x;\nimport a.b.D;\nimport a.x.Main;\nclass MainTest {}\n');
+        write('src/main/kotlin/k/Util.kt', 'package k\nclass Util\nfun helper() {}\n');
+        write('src/main/kotlin/k/Other.kt', 'package k\nclass Elsewhere\n');
+        write('src/main/kotlin/k/User.kt', 'package k\nimport k.Util\nimport k.Elsewhere\nimport k.helper\nimport a.b.C\nimport kotlin.io.*\nclass User\n');
+        write('src/main/java/dup/One.java', 'package dup;\npublic class One {}\n');
+        write('src/main/kotlin/dup/One.kt', 'package dup;\nclass One\n');
+        write('src/main/java/dup/Use.java', 'package dup;\nimport dup.One;\nclass Use {}\n');
+    });
+
+    it('Java: finds the file of a type, of a nested type and of a static member, and nothing for a wildcard, a library or a missing type', async () => {
+        expect(await files('src/main/java/a/x/Main.java')).toEqual(['src/main/java/a/b/c.java']);
+    });
+
+    it('Java: a test imports from main, and its own package-mate file by name', async () => {
+        expect(await files('src/test/java/a/x/MainTest.java')).toEqual(['src/main/java/a/b/d.java', 'src/main/java/a/x/main.java']);
+    });
+
+    it('Kotlin: finds a file declaring the type, also a Java one; a function, a library and a type in another file give none', async () => {
+        expect(await files('src/main/kotlin/k/User.kt')).toEqual(['src/main/java/a/b/c.java', 'src/main/kotlin/k/util.kt']);
+    });
+
+    it('two files that could be the one give no edge', async () => {
+        expect(await files('src/main/java/dup/Use.java')).toEqual([]);
+    });
+
+    it('a file without a package gives no edge, and the existing name edges stay', async () => {
+        write('loose/Loose.java', 'import a.b.C;\nclass Loose {}\n');
+        const g = await parser.parse(path.join(root, 'loose/Loose.java'), 'c', 1);
+        expect(g.edges.filter(e => e.edge_type === 'depends_on').map(e => e.to_qname)).toEqual(['a.b.C']);
+    });
+});

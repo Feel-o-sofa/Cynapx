@@ -7,6 +7,8 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
+import { resolveJvmImport } from './jvm-import';
+import { toCanonical } from '../../utils/paths';
 
 /** True if a method_declaration carries a `@Test` annotation. */
 function hasTestAnnotation(method: Parser.SyntaxNode): boolean {
@@ -45,7 +47,7 @@ export const javaDescriptor: LanguageDescriptor = {
     defaultSymbolType: 'function',
     implicitMemberCalls: true,
     decisionPoints: ['if_statement', 'for_statement', 'enhanced_for_statement', 'while_statement', 'do_statement', 'switch_label', 'catch_clause', 'ternary_expression', 'binary_expression'],
-    resolveImport(node, fromQName, edges, captureName) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath) {
         const text = node.text;
         if (captureName === 'relation.inherits') {
             edges.push({ from_qname: fromQName, to_qname: text, edge_type: 'inherits', dynamic: false });
@@ -53,6 +55,11 @@ export const javaDescriptor: LanguageDescriptor = {
             edges.push({ from_qname: fromQName, to_qname: text, edge_type: 'implements', dynamic: false });
         } else if (captureName?.includes('import')) {
             edges.push({ from_qname: fromQName, to_qname: text, edge_type: 'depends_on', dynamic: false });
+            const file = absFilePath && resolveJvmImport(text, node.tree.rootNode.text, absFilePath);
+            // One edge per file, however many of its types are imported.
+            if (file && !edges.some(e => e.edge_type === 'depends_on' && e.from_qname === fromQName && e.to_qname === toCanonical(file))) {
+                edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false });
+            }
         }
     },
     extractTestSpecs(root, filePath, fileQname): TestSpec[] {
