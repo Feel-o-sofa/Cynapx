@@ -52,6 +52,8 @@ export const getSymbolDetailsHandler: ToolHandler = {
                 const date = new Date(a.created_at * 1000).toISOString().slice(0, 10);
                 text += `- **[${a.kind}]** ${a.body.slice(0, 200)} *(${a.author}, ${date})*\n`;
             }
+            const { total } = db.prepare('SELECT COUNT(*) AS total FROM annotations WHERE node_qname = ?').get(node.qualified_name) as { total: number };
+            if (total > annotations.length) text += `- (+${total - annotations.length} more: get_annotations)\n`;
         }
 
         // P7: surface verified behavior — captured test specs and their assertions.
@@ -69,6 +71,7 @@ export const getSymbolDetailsHandler: ToolHandler = {
                 }
                 text += '\n';
             }
+            if (testSpecs.length > 10) text += `- (+${testSpecs.length - 10} more: get_related_tests)\n`;
         }
 
         text += `\n#### Metrics:\n- LOC: ${node.loc}, CC: ${node.cyclomatic}\n- Static Coupling: Fan-in: ${node.fan_in || 0}, Fan-out: ${node.fan_out || 0}\n`;

@@ -17,6 +17,7 @@ export const proposeRefactorHandler: ToolHandler = {
             return { content: [{ type: 'text', text: 'Error: No active project. Run initialize_project first.' }], isError: true };
         }
         const proposal = await requireEngine(ctx, 'refactorEngine').proposeRefactor(args.qualified_name);
+        if (!proposal) return { isError: true, content: [{ type: 'text', text: 'Symbol not found' }] };
         return { content: [{ type: "text", text: JSON.stringify(proposal, null, 2) }] };
     }
 };

@@ -135,7 +135,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_callees",
-        description: "Get symbols called by a symbol.",
+        description: "Get symbols called by a symbol (calls only, not what it contains or inherits).",
         inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
     },
     {
@@ -175,7 +175,8 @@ export const TOOL_DEFINITIONS = [
             type: "object",
             properties: {
                 metric: { type: "string", enum: ["cyclomatic", "fan_in", "fan_out", "loc"] },
-                threshold: { type: "number", default: 0 }
+                threshold: { type: "number", default: 0 },
+                limit: { type: "number", default: 20, description: "Results to return, at most 200. A note says when more match." }
             },
             required: ["metric"]
         }
