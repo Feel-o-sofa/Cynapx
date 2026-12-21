@@ -830,7 +830,7 @@ d4e5f6a  2026-06-15  "feat: add rate-limit headers"
 
 #### `get_symbol_history`
 
-Return the full commit history of a single symbol with an intent summary — every commit that touched it, in order. Answers *"why does this exist / why is it shaped this way?"*
+Return the full commit history of a single symbol with an intent summary — every commit that touched it, newest first. Answers *"why does this exist / why is it shaped this way?"*
 
 > **Requires `backfill_history`** to have been run first.
 
