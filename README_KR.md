@@ -168,7 +168,7 @@ claude mcp add --scope user cynapx -- node ~/.cynapx/app/launcher.js   # 다른 
 | 도구 | 설명 |
 |---|---|
 | `propose_refactor` † | 심볼의 실제 그래프 위치에 기반한 위험도 인식 리팩토링 제안 |
-| `export_graph` † | 지식 그래프의 Mermaid 다이어그램 + JSON 구조 요약 내보내기 |
+| `export_graph` † | 지식 그래프의 구조 요약을 `json`(Mermaid 포함), `graphml`, `dot`(Graphviz) 형식으로 내보내기 |
 | `check_consistency` | 그래프 무결성을 디스크 상태 및 Git HEAD와 대조 검증 |
 
 ---
@@ -246,7 +246,7 @@ Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 �
 - **Jina 사이드카** — `jina-code-embeddings` (896 차원), `full` 프로파일의 기본값. 스크립트 `scripts/cynapx_embedder.py`는 Cynapx에 포함되어 있으며, Python 3.9 이상과 `torch`, `transformers`가 필요합니다(`pip install -r scripts/requirements-ml.txt`). 모델은 처음 시작할 때 내려받습니다. 이것들이 없으면 키워드 검색만 동작합니다.
 - **프로젝트별 설정** — 제공자는 서버 프로세스 단위로 정해지므로, 각 프로젝트의 MCP 서버 `env` 블록에 위 변수를 지정하세요.
 
-에이전트는 `search_symbols`에 사전 계산된 `query_embedding`을 전달하여 서버측 임베딩을 완전히 우회할 수 있습니다 — 쿼리 벡터를 에이전트가 사용하는 모델 공간 안에 유지합니다.
+에이전트는 `search_symbols`에 사전 계산된 `query_embedding`을 전달하여 서버측 임베딩을 완전히 우회할 수 있습니다 — 벡터는 인덱스가 쓰는 것과 같은 모델·방식으로 생성되어야 합니다(서버가 별도로 덧붙이지 않음).
 
 ---
 

@@ -260,14 +260,14 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 |--------|-----------|-----------|------|
 | `openai` | 네이티브 `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | OpenAI, Azure OpenAI, vLLM, LM Studio 호환 |
 | `ollama` | 네이티브 `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | 완전 로컬 |
-| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | `full`의 기본값. Cynapx에 포함된 `scripts/cynapx_embedder.py`를 `python3` 또는 `python`으로 실행합니다. `torch`와 `transformers` 4.53 이상이 필요하며, Cynapx 폴더에서 `pip install -r scripts/requirements-ml.txt`로 설치합니다. 모델(`jinaai/jina-code-embeddings-0.5b`, 리비전 고정)은 처음 시작할 때 Hugging Face에서 내려받습니다. Python이나 이 패키지가 없으면 키워드 검색만 동작합니다. Docker 이미지에는 Python은 있지만 이 패키지는 없습니다. |
+| `jina-sidecar` | Python 사이드카 | `jina-code-embeddings` (896) | `full`의 기본값. Cynapx에 포함된 `scripts/cynapx_embedder.py`를 `python3` 또는 `python`으로 실행합니다. `torch`와 `transformers` 4.53 이상이 필요하며, Cynapx 폴더에서 `pip install -r scripts/requirements-ml.txt`로 설치합니다. 모델(`jinaai/jina-code-embeddings-0.5b`, 리비전 고정, last-token 풀링 + `nl2code` 지시문)은 처음 시작할 때 Hugging Face에서 내려받습니다. Python이나 이 패키지가 없으면 키워드 검색만 동작합니다. Docker 이미지에는 Python은 있지만 이 패키지는 없습니다. |
 | `null` | — | — | 시맨틱 기능 비활성화; `frontier`의 기본값 |
 
 **프로젝트별 설정.** 제공자는 서버 프로세스 단위로 위 변수에서 결정됩니다 — 프로젝트마다 다른 제공자를 쓰려면 각 프로젝트의 MCP 서버 `env` 블록에 지정하세요.
 
-**쿼리 타임 패스스루.** 자체 모델로 이미 임베딩을 계산한 에이전트는 사전 계산된 `query_embedding` 배열을 `search_symbols`에 전달할 수 있습니다. 서버는 재임베딩을 생략하고 제공된 벡터로 직접 검색하여 — 쿼리를 에이전트 자신의 모델 공간에 유지하고 모델 간 불일치를 방지합니다. 벡터를 제공하면 `semantic: true` 없이도 시맨틱 검색이 활성화됩니다.
+**쿼리 타임 패스스루.** 자체 모델로 이미 임베딩을 계산한 에이전트는 사전 계산된 `query_embedding` 배열을 `search_symbols`에 전달할 수 있습니다. 서버는 재임베딩을 생략하고 제공된 벡터로 직접 검색합니다 — 벡터는 인덱스를 임베딩한 것과 같은 모델·방식으로 생성되어야 합니다(서버가 별도 지시문을 덧붙이지 않음). 벡터를 제공하면 `semantic: true` 없이도 시맨틱 검색이 활성화됩니다.
 
-> **제공자 변경 후 재인덱싱.** 저장된 임베딩은 인덱스 시점에 활성화된 제공자가 생성합니다. 제공자(또는 차원)를 변경하면 `purge_index` 후 `initialize_project`를 실행하여 임베딩을 일관되게 재생성하세요.
+> **제공자 또는 모델 변경 후 재인덱싱.** 저장된 임베딩에는 모델·방식 이름(`embedding_metadata.model_name`)과 차원이 함께 기록됩니다. 제공자, 모델, 풀링 방식 또는 차원을 바꾼 뒤 서버를 다시 시작하면 차원 불일치 테이블을 자동 재생성하고 오래된 벡터를 백그라운드에서 다시 임베딩합니다 — `purge_index`를 실행할 필요가 없습니다.
 
 ### 2.7 도구 프로파일
 
@@ -1014,8 +1014,8 @@ Risk:   Low — 공개 API 변경 없음; 이벤트 기반 분리는 되돌릴 �
 
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `threshold` | number | `0.8` | 패턴을 보고하기 위한 최소 일관성 비율 (0.0~1.0) |
-| `min_count` | number | `3` | 정책으로 간주하기 위한 최소 발생 횟수 |
+| `threshold` | number | `0.9` | 패턴을 보고하기 위한 최소 일관성 비율 (0.0~1.0) |
+| `min_count` | number | `5` | 정책으로 간주하기 위한 최소 발생 횟수 |
 
 **반환값:** `{ policy_id, description, confidence, examples[] }` 배열.
 
@@ -1107,7 +1107,7 @@ LOW confidence (1 of 1 shown):
 
 #### `get_hotspots`
 
-선택한 복잡도 또는 커플링 메트릭으로 상위 20개 심볼을 순위 매깁니다.
+선택한 복잡도 또는 커플링 메트릭으로 상위 심볼을 순위 매깁니다.
 
 **파라미터:**
 
@@ -1115,8 +1115,9 @@ LOW confidence (1 of 1 shown):
 |------|------|--------|------|
 | `metric` | string | 필수 | `cyclomatic`, `fan_in`, `fan_out`, `loc` 중 하나 |
 | `threshold` | number | `0` | 이 임계값 이상의 심볼만 포함 |
+| `limit` | number | `20` | 반환할 최대 심볼 수 (최대 `200`) |
 
-**반환값:** 선택한 메트릭 기준 내림차순으로 정렬된 상위 20개 심볼.
+**반환값:** 선택한 메트릭 기준 내림차순으로 정렬된 상위 `limit`개 심볼.
 
 **호출 예시:**
 
@@ -1276,7 +1277,7 @@ Ordered steps:
 
 > † **`full` 프로파일 전용** — 기본 `frontier` 프로파일에서는 숨겨집니다([§2.7](#27-도구-프로파일)).
 
-서브그래프(또는 전체 프로젝트 그래프)를 Mermaid 다이어그램과 구조화된 JSON으로 내보냅니다.
+서브그래프(또는 전체 프로젝트 그래프)를 `json`(Mermaid 다이어그램 포함), `graphml`, 또는 `dot`(Graphviz) 형식으로 내보냅니다.
 
 **파라미터:**
 
@@ -1284,8 +1285,9 @@ Ordered steps:
 |------|------|--------|------|
 | `root_qname` | string | — | 루트 심볼. 전체 프로젝트 그래프를 내보내려면 생략 |
 | `max_depth` | number | `2` | 루트에서 포함할 홉 수 |
+| `format` | `"json"` \| `"graphml"` \| `"dot"` | `"json"` | 출력 형식 |
 
-**반환값:** Mermaid `graph LR` 다이어그램 + `{ nodes[], edges[] }` JSON.
+**반환값:** 선택한 형식의 그래프 출력(`json`의 경우 Mermaid `graph LR` 요약 포함, `graphml`, `dot`).
 
 **호출 예시:**
 
@@ -1722,17 +1724,19 @@ min_count: 5
 **`registry.json` 형식 (발췌):**
 
 ```json
-{
-  "projects": [
-    {
-      "name": "my-project",
-      "path": "/home/user/my-project",
-      "hash": "a3f9e1d2",
-      "registeredAt": "2026-03-15T10:22:00Z",
-      "lastIndexed": "2026-04-17T14:32:11Z"
-    }
-  ]
-}
+[
+  {
+    "name": "my-project",
+    "path": "/home/user/my-project",
+    "db_path": "/home/user/.cynapx/a3f9e1d2_v2.db",
+    "last_indexed_at": "2026-04-17T14:32:11Z",
+    "last_accessed_at": "2026-04-17T14:32:11Z",
+    "node_count": 4821,
+    "edge_count": 18302,
+    "cynapx_version": "4.11.0",
+    "status": "ok"
+  }
+]
 ```
 
 **`audit.log` 형식 (NDJSON, 한 줄에 하나의 항목):**
@@ -1811,7 +1815,7 @@ rm -rf /Cynapx/경로
 | Rust | `.rs` | 함수, 구조체, 트레이트, 구현, 라이프타임(어노테이션). |
 | GDScript | `.gd` | 클래스, 함수 (Godot Engine 4.x). |
 
-TypeScript가 가장 완전한 기능을 제공합니다 — Tree-sitter만이 아닌 전체 컴파일러 API를 사용하므로, 인터페이스를 통한 메서드 호출을 구체적인 구현으로 해석하는 타입 해석 엣지가 TypeScript 프로젝트에서만 사용 가능합니다.
+TypeScript는 Tree-sitter만이 아닌 전체 TypeScript 컴파일러 API를 사용합니다. Tree-sitter 언어도 타입이 지정된 변수, 반환값, 그리고 `get_callers`·`analyze_impact`에서의 인터페이스·트레이트·기반 클래스 디스패치를 해소합니다.
 
 ---
 
@@ -1821,23 +1825,22 @@ Cynapx는 `LanguageProvider` 확장 포인트를 통해 새 언어 추가를 지
 
 ### 인터페이스
 
-Cynapx 소스(`src/language/LanguageProvider.ts`)에 정의된 `LanguageProvider` 인터페이스를 구현합니다:
+`src/indexer/types.ts`에 정의된 `LanguageProvider` 인터페이스를 구현합니다:
 
 ```typescript
 interface LanguageProvider {
-  // 이 제공자가 처리하는 파일 확장자 (예: ['.rb', '.rbw'])
+  // 이 제공자가 처리하는 파일 확장자 (소문자, 앞의 점 제외, 예: ['rb', 'rake'])
   extensions: string[];
+  languageName: string;
 
-  // 파일을 파싱하고 심볼 + 엣지를 반환
-  parse(filePath: string, source: string): Promise<ParseResult>;
+  // Tree-sitter 문법과 S-expression 쿼리
+  getLanguage(): any;
+  getQuery(): string;
+  mapCaptureToSymbolType(captureName: string): SymbolType;
+  getDecisionPoints(): string[];
 
-  // 선택사항: 모든 파일 파싱 후 파일 간 타입 엣지 해석
-  resolveTypes?(graph: MutableGraph): Promise<void>;
-}
-
-interface ParseResult {
-  symbols: Symbol[];
-  edges: Edge[];
+  // 선택사항: 임포트, docstring, 테스트, 가시성 등 훅
+  resolveImport?(node: Parser.SyntaxNode, filePath: string, edges: RawCodeEdge[], captureName?: string, absFilePath?: string): void;
 }
 ```
 
