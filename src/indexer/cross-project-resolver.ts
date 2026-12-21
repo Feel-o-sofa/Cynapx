@@ -93,6 +93,7 @@ export class CrossProjectResolver {
      * connections until endBatch() is called.
      */
     public beginBatch(): void {
+        this.endBatch(); // a batch left open closes its connections first
         this.batchDbCache = new Map();
         this.rejectedInBatch.clear();
     }
@@ -115,7 +116,14 @@ export class CrossProjectResolver {
             const cached = this.batchDbCache.get(dbPath);
             if (cached) return cached;
             if (this.rejectedInBatch.has(dbPath) || !fs.existsSync(dbPath)) return undefined;
-            const db = new SQLiteDatabase(dbPath, { readonly: true });
+            let db: SQLiteDatabase.Database;
+            try {
+                db = new SQLiteDatabase(dbPath, { readonly: true });
+            } catch (err) {
+                // Not a database, or not readable: no retry in this batch.
+                this.rejectedInBatch.add(dbPath);
+                throw err;
+            }
             if (!this.isTrustedRemoteDb(db, dbPath)) {
                 try { db.close(); } catch { /* ignore */ }
                 this.rejectedInBatch.add(dbPath);

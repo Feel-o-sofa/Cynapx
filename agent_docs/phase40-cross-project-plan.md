@@ -1,6 +1,6 @@
 # Phase 40: links to other projects only on evidence
 
-Status: implemented on branch `fix/cross-project-evidence`, not merged yet. Planned in owner inbox #28; the owner chose option 1 in the claude:master session on 2026-12-21. Follows the "Open" item of phase 39.
+Status: DONE on 2026-12-21 (branch `fix/cross-project-evidence`, reviewed by gemini). Planned in owner inbox #28; the owner chose option 1 in the claude:master session on 2026-12-21. Follows the "Open" item of phase 39.
 
 ## Problem
 `CrossProjectResolver.resolve` (src/indexer/cross-project-resolver.ts) is the last step for a name the indexer could not resolve inside the project. It looked the bare symbol name up in every other registered project and took the first hit. Counted in the live indexes on 2026-12-21 (shadow nodes / edges into them):
@@ -37,14 +37,15 @@ There were four defects:
 ## Tests
 - `tests/phase14-2-cross-project.test.ts` is rewritten. The old test "matches a global (no-#) remote symbol" expected defect 1 and now expects the opposite. Each defect has a test that fails on the old code (9 of the first 13 failed on it), plus an end-to-end test that indexes a file calling `it` next to a project that has `it` and stores no remote node. The code review added five tests (holder project, fallback to an outer root, legacy case, rejected DB within a batch, failed copy), each failing on the first version.
 - `tests/phase12-6-commit-b.test.ts` (batch connection caching) uses exact remote names.
-- Full suite: 84 files, 1,214 tests passed, 3 skipped; `npm run lint` clean.
+- Full suite: 84 files, 1,216 tests passed, 3 skipped; `npm run lint` clean.
+- Cross-review: gemini, hub #442, approved with two minor findings, both fixed (a file that cannot be opened is not retried within the batch; `beginBatch` closes a batch left open).
 
 ## Clean-up of existing indexes
 No migration is needed. The change is in `src/indexer`, so on an install with sources (the PC-wide `~/.cynapx/app`, a checkout) the indexer fingerprint changes and each index is rebuilt in full the next time it is opened; `clearIndex` deletes every node, the shadow nodes included. The npm package, release archive and Docker image carry no sources and rebuild only on the next minor or major version, so they keep the old shadow nodes until then.
 
 ## Known limits
 - Shadow nodes are never removed incrementally, because their `file_path` is a file of the other project. A session started with `--no-index` keeps the old ones until an indexed start.
-- It is not known whether any parser emits an absolute name in another project (for example a relative import `../Other/x.ts` that leaves the root). If none does, no cross-project edge is made at all for now. The old edges were all wrong, so nothing correct is lost.
+- Links that have evidence remain: the TypeScript parser names a call, base type or bound method by the absolute file of its declaration (a relative import, tsconfig `paths`, project references), and the Python and C include parsers emit absolute file paths for imports they find on disk (found by gemini in review, sampled in `typescript-parser.ts` getName and `python.ts`, `c-include.ts`).
 
 ## Acceptance after merge
 After the automatic install, run the count again on the three indexes (shadow nodes whose `qualified_name` starts with `remote:`). Expected: 0 in each.

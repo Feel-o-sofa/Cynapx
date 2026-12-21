@@ -326,6 +326,41 @@ describe('CrossProjectResolver within a batch', () => {
         localDb.close();
     });
 
+    it('does not retry a file that cannot be opened as a database in the same batch', async () => {
+        const dir = tmp();
+        // A directory where the DB file should be: SQLite cannot open it.
+        const notADb = path.join(dir, 'dir.db');
+        fs.mkdirSync(notADb);
+        await registry(project('broken', '/broken/project', notADb));
+
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        resolver.beginBatch();
+        const name = q('/broken/project/x.ts#a');
+        expect(resolver.resolve(name, name)).toBeUndefined();
+        expect((resolver as any).rejectedInBatch.has(notADb)).toBe(true);
+        expect(resolver.resolve(name, name)).toBeUndefined();
+        resolver.endBatch();
+        localDb.close();
+    });
+
+    it('closes the connections of a batch left open when a new one begins', async () => {
+        const remoteDbPath = path.join(tmp(), 'remote.db');
+        const name = q('/other/project/a.ts#f');
+        createRemoteDb(remoteDbPath, [{ qname: name }]);
+        await registry(project('other-project', '/other/project', remoteDbPath));
+
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        resolver.beginBatch();
+        resolver.resolve(name, name);
+        const first = ((resolver as any).batchDbCache as Map<string, Database.Database>).get(remoteDbPath)!;
+        resolver.beginBatch();
+        expect(first.open).toBe(false);
+        resolver.endBatch();
+        localDb.close();
+    });
+
     it('keeps the cached connection when copying a remote row fails', async () => {
         const remoteDbPath = path.join(tmp(), 'remote.db');
         const bad = q('/other/project/a.ts#bad');
