@@ -5,7 +5,8 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { escapeXml, escapeDot, requireEngine } from './_utils.js';
+import { requireEngine } from './_utils.js';
+import { serializeGraphML, serializeDot } from '../../graph/graph-engine.js';
 
 export const exportGraphHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -24,38 +25,10 @@ export const exportGraphHandler: ToolHandler = {
             return { content: [{ type: "text", text: summary }] };
         } else if (format === 'graphml') {
             const data = await graphEngine.getGraphData(graphOptions);
-            const nodeMap = new Map<number, string>(
-                data.nodes.map(n => [n.id!, n.qualified_name ?? String(n.id!)])
-            );
-            let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
-            xml += '<graphml xmlns="http://graphml.graphdrawing.org/graphml">\n';
-            xml += '  <graph id="G" edgedefault="directed">\n';
-            for (const n of data.nodes) {
-                xml += `    <node id="${escapeXml(n.qualified_name ?? String(n.id!))}"/>\n`;
-            }
-            for (const e of data.edges) {
-                const src = nodeMap.get(e.from_id) ?? String(e.from_id);
-                const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-                xml += `    <edge source="${escapeXml(src)}" target="${escapeXml(tgt)}"/>\n`;
-            }
-            xml += '  </graph>\n</graphml>';
-            return { content: [{ type: 'text', text: xml }] };
+            return { content: [{ type: 'text', text: serializeGraphML(data) }] };
         } else if (format === 'dot') {
             const data = await graphEngine.getGraphData(graphOptions);
-            const nodeMap = new Map<number, string>(
-                data.nodes.map(n => [n.id!, n.qualified_name ?? String(n.id!)])
-            );
-            let dot = 'digraph G {\n';
-            for (const n of data.nodes) {
-                dot += `  "${escapeDot(n.qualified_name ?? String(n.id!))}";\n`;
-            }
-            for (const e of data.edges) {
-                const src = nodeMap.get(e.from_id) ?? String(e.from_id);
-                const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-                dot += `  "${escapeDot(src)}" -> "${escapeDot(tgt)}";\n`;
-            }
-            dot += '}';
-            return { content: [{ type: 'text', text: dot }] };
+            return { content: [{ type: 'text', text: serializeDot(data) }] };
         } else {
             return { content: [{ type: 'text', text: `Unknown format: ${format}. Supported: json, graphml, dot` }], isError: true };
         }
