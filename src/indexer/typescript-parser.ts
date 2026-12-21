@@ -48,6 +48,21 @@ function diskStamp(fileName: string): string | undefined {
     return stat?.isFile() ? `${stat.mtimeMs}:${stat.size}` : undefined;
 }
 
+/**
+ * A document registry that keeps parsed files. The service has one root, the
+ * file being parsed, so each parse drops the files the previous root alone
+ * imported (the type declarations of `typescript`, `@types/node`, sibling
+ * modules) and the next one reads and parses them again, the dominant cost of
+ * a batch. A kept file is returned only while its version, the hash of its
+ * content, is the one asked for; otherwise the registry parses it again, so
+ * what a parse sees is what it saw without the keeping. The price is memory:
+ * one SourceFile per file ever imported.
+ */
+function retainingRegistry(): ts.DocumentRegistry {
+    const registry = ts.createDocumentRegistry();
+    return { ...registry, releaseDocument: () => {}, releaseDocumentWithKey: () => {} };
+}
+
 export class TypeScriptParser implements CodeParser {
     private program: ts.Program | null = null;
     private typeChecker: ts.TypeChecker | null = null;
@@ -74,16 +89,30 @@ export class TypeScriptParser implements CodeParser {
     private checkedScripts: Set<string> = new Set();
     private checkedVersion: number | null = null;
     private recheckImports = false;
+    // Import lookups of the current batch: files do not appear or vanish within
+    // one, and each batch starts with new caches (see refreshProgram).
+    private moduleCache!: ts.ModuleResolutionCache;
+    private typeCache!: ts.TypeReferenceDirectiveResolutionCache;
+    // Directory listings of the current batch (see listDirectory).
+    private directoryCache: Map<string, fs.Dirent[] | null> = new Map();
 
     public supports(filePath: string): boolean {
         return TS_EXTENSIONS.some(ext => filePath.endsWith(ext));
     }
 
+    private newResolutionCaches(): void {
+        const canonical = (name: string) => normalizeKey(name);
+        this.moduleCache = ts.createModuleResolutionCache(process.cwd(), canonical, PARSER_COMPILER_OPTIONS);
+        this.typeCache = ts.createTypeReferenceDirectiveResolutionCache(
+            process.cwd(), canonical, PARSER_COMPILER_OPTIONS, this.moduleCache.getPackageJsonInfoCache());
+    }
+
     private ensureLanguageService(): ts.LanguageService {
         if (this.languageService) return this.languageService;
+        this.newResolutionCaches();
 
-        // The service reads hasInvalidatedResolutions, but its host type omits it.
-        const host: ts.LanguageServiceHost & Pick<ts.CompilerHost, 'hasInvalidatedResolutions'> = {
+        // The service reads these two, but its host type omits them.
+        const host: ts.LanguageServiceHost & Pick<ts.CompilerHost, 'hasInvalidatedResolutions' | 'getModuleResolutionCache'> = {
             getScriptFileNames: () => (this.currentFile ? [this.currentFile] : []),
             getScriptVersion: (fileName) => {
                 this.refreshImportedScript(fileName);
@@ -97,6 +126,18 @@ export class TypeScriptParser implements CodeParser {
             // Without this the service reuses the failed lookup for as long as
             // the importing file stays the same.
             hasInvalidatedResolutions: () => this.recheckImports,
+            // The service builds a new program for every root file, and the
+            // program a new resolution cache: the same imports, @types/node's
+            // type references included, were looked up again file by file.
+            // These share the lookups of a batch; see newResolutionCaches.
+            getModuleResolutionCache: () => this.moduleCache,
+            resolveModuleNameLiterals: (literals, containingFile, redirected, options, containingSourceFile) =>
+                literals.map(literal => ts.resolveModuleName(literal.text, containingFile, options, host, this.moduleCache,
+                    redirected, ts.getModeForUsageLocation(containingSourceFile, literal, options))),
+            resolveTypeReferenceDirectiveReferences: (references, containingFile, redirected, options, containingSourceFile) =>
+                references.map(reference => ts.resolveTypeReferenceDirective(
+                    typeof reference === 'string' ? reference : reference.fileName, containingFile, options, host,
+                    redirected, this.typeCache, ts.getModeForFileReference(reference, containingSourceFile?.impliedNodeFormat))),
             getCurrentDirectory: () => process.cwd(),
             getCompilationSettings: () => PARSER_COMPILER_OPTIONS,
             getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
@@ -107,7 +148,7 @@ export class TypeScriptParser implements CodeParser {
             getDirectories: ts.sys.getDirectories,
         };
 
-        this.languageService = ts.createLanguageService(host, ts.createDocumentRegistry());
+        this.languageService = ts.createLanguageService(host, retainingRegistry());
         return this.languageService;
     }
 
@@ -164,6 +205,8 @@ export class TypeScriptParser implements CodeParser {
         if (version !== this.checkedVersion) {
             this.checkedVersion = version;
             this.checkedScripts.clear();
+            this.directoryCache.clear();
+            this.newResolutionCaches();
         }
         // The parsed file itself is always read. Its stamp is taken first: an
         // edit between the two is then seen as a change next time.
@@ -427,6 +470,22 @@ export class TypeScriptParser implements CodeParser {
         return /(^|\/)node_modules\//.test(declaration.fileName) ? undefined : declaration.fileName;
     }
 
+    /**
+     * The entries of a directory, read once per batch: every test file of a
+     * batch walks the same src/ tree to find its production file. Null when the
+     * directory does not exist or cannot be read.
+     */
+    private listDirectory(dir: string): fs.Dirent[] | null {
+        const cached = this.directoryCache.get(dir);
+        if (cached !== undefined) return cached;
+        let entries: fs.Dirent[] | null = null;
+        try {
+            if (fs.existsSync(dir)) entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch { /* unreadable: treated as absent, as before */ }
+        this.directoryCache.set(dir, entries);
+        return entries;
+    }
+
     private isTestFile(filePath: string): boolean {
         // Match *.test.ts, *.test.js, *.spec.ts, *.spec.js and tsx/jsx variants
         if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(filePath)) {
@@ -465,7 +524,6 @@ export class TypeScriptParser implements CodeParser {
         // Fast path: file already exists at the candidate location
         if (fs.existsSync(candidatePath)) return candidatePath;
 
-        const path = require('path') as typeof import('path');
         const basename = path.basename(candidatePath); // e.g. "checksum.ts"
         const ext = path.extname(basename);             // e.g. ".ts"
         const stem = path.basename(basename, ext);      // e.g. "checksum"
@@ -498,10 +556,9 @@ export class TypeScriptParser implements CodeParser {
      * Returns the first match found (depth-first), or null.
      */
     private walkForFileFuzzy(dir: string, stem: string, ext: string): string | null {
-        if (!fs.existsSync(dir)) return null;
         try {
-            const path = require('path') as typeof import('path');
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = this.listDirectory(dir);
+            if (!entries) return null;
             // Files before subdirectories so shallower matches win
             const files = entries.filter(e => !e.isDirectory());
             const dirs  = entries.filter(e => e.isDirectory());
@@ -520,7 +577,6 @@ export class TypeScriptParser implements CodeParser {
 
     /** Walk upward from filePath to find the nearest directory containing package.json */
     private findProjectRoot(filePath: string): string | null {
-        const path = require('path') as typeof import('path');
         let dir = path.dirname(filePath);
         for (let i = 0; i < 8; i++) {
             if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
@@ -532,11 +588,11 @@ export class TypeScriptParser implements CodeParser {
     }
 
     private walkForFile(dir: string, basename: string): string | null {
-        if (!fs.existsSync(dir)) return null;
         try {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = this.listDirectory(dir);
+            if (!entries) return null;
             for (const entry of entries) {
-                const fullPath = require('path').join(dir, entry.name);
+                const fullPath = path.join(dir, entry.name);
                 if (entry.isDirectory()) {
                     const result = this.walkForFile(fullPath, basename);
                     if (result) return result;

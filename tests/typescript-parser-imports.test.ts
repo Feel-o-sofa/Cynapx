@@ -57,4 +57,32 @@ describe('TypeScriptParser: imports that change on disk', () => {
         fs.rmSync(util);
         expect(await callsOf(parser, 3)).not.toContain('util.ts#helper');
     });
+
+    it('sees a package declaration that appears or changes between batches', async () => {
+        const parser = new TypeScriptParser();
+        fs.writeFileSync(main, "import { lib } from 'fakepkg';\nexport function run() { return lib(); }\n");
+        expect(await callsOf(parser, 1)).toEqual(['main.ts#lib']); // not found: the call stays on the import
+
+        const pkg = path.join(dir, 'node_modules', 'fakepkg');
+        fs.mkdirSync(pkg, { recursive: true });
+        fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"fakepkg","types":"index.d.ts"}');
+        fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare function lib(): number;\n');
+        expect(await callsOf(parser, 2)).toEqual(['index.d.ts#lib']);
+
+        fs.writeFileSync(path.join(pkg, 'index.d.ts'), 'export declare function other(): number;\n');
+        expect(await callsOf(parser, 3)).toEqual(['main.ts#lib']);
+    });
+
+    it('a second file of the same batch resolves as it does alone', async () => {
+        fs.writeFileSync(util, 'export function helper() { return 1; }\n');
+        fs.writeFileSync(main, "import { helper } from './util';\nexport function run() { return helper(); }\n");
+        const second = path.join(dir, 'second.ts');
+        fs.writeFileSync(second, "import { helper } from './util';\nexport function again() { return helper(); }\n");
+        const batch = new TypeScriptParser();
+        await batch.parse(main, 'c', 1);
+        const inBatch = await batch.parse(second, 'c', 1);
+        const alone = await new TypeScriptParser().parse(second, 'c', 1);
+        expect(inBatch).toEqual(alone);
+        expect(alone.edges.some(e => e.edge_type === 'calls' && e.to_qname.endsWith('util.ts#helper'))).toBe(true);
+    });
 });
