@@ -489,9 +489,21 @@ function cmdRestore(backupPath: string, opts: { yes?: boolean; force?: boolean }
         process.exit(1);
     }
 
-    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as {
-        project: string; path: string; db_path: string; created_at: string;
-    };
+    let meta: { project: string; path: string; db_path: string; created_at: string };
+    try {
+        const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+        if (!parsed || typeof parsed !== 'object'
+            || typeof parsed.project !== 'string'
+            || typeof parsed.path !== 'string' || !parsed.path.trim()
+            || typeof parsed.db_path !== 'string') {
+            throw new Error('missing required fields (project, path, db_path)');
+        }
+        meta = parsed as { project: string; path: string; db_path: string; created_at: string };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(red(`Invalid backup-meta.json in ${resolvedBackup}: ${msg}`));
+        process.exit(1);
+    }
 
     // S-4: the restore target comes from backup-meta.json, which a backup
     // directory can carry from anywhere. Only allow a project index DB file

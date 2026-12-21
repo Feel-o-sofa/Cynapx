@@ -32,6 +32,7 @@ export class FileWatcher implements Disposable {
     private static readonly MAX_SYNC_RETRIES = 3;
     // H-3: guards against concurrent flush()/syncWithGit() runs.
     private flushing = false;
+    private disposed = false;
     private readonly watchedExtensions: Set<string>;
     // A-6: .gitignore-aware (+ profile excludePatterns/maxFileSize) filter so the
     // watcher ignores the same files the indexer's discovery (ConsistencyChecker)
@@ -85,6 +86,7 @@ export class FileWatcher implements Disposable {
     }
 
     private handleChange(event: ChangeType, filePath: string): void {
+        if (this.disposed) return;
         const ext = filePath.slice(filePath.lastIndexOf('.') + 1).toLowerCase();
         if (!this.watchedExtensions.has(ext)) return;
 
@@ -123,7 +125,7 @@ export class FileWatcher implements Disposable {
     private async flush(): Promise<void> {
         // H-3: if a flush is already running, let the in-flight run pick up
         // newly queued events afterwards rather than racing on this.queue.
-        if (this.flushing) return;
+        if (this.disposed || this.flushing) return;
         if (this.queue.length === 0) return;
 
         this.flushing = true;
@@ -165,6 +167,7 @@ export class FileWatcher implements Disposable {
                 }
             }
 
+            if (this.disposed) return;
             try {
                 if (gitSync) events = this.pipeline.findUnindexed(events);
                 if (events.length > 0) {
@@ -179,7 +182,7 @@ export class FileWatcher implements Disposable {
         }
 
         // H-3: process any events queued while this flush was running.
-        if (this.queue.length === 0) return;
+        if (this.disposed || this.queue.length === 0) return;
         if (this.queue.length >= this.BATCH_THRESHOLD || this.syncFailedCount > 0) {
             void this.flush();
         } else {
@@ -197,6 +200,8 @@ export class FileWatcher implements Disposable {
      * Stops the watcher.
      */
     public dispose(): void {
+        this.disposed = true;
+        this.queue = [];
         // M-8: Clear the flush timer before stopping to prevent post-dispose callbacks
         if (this.timer) {
             clearTimeout(this.timer);
