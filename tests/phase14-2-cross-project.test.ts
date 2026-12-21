@@ -9,7 +9,8 @@
  *    name alone linked vitest's `it` to a Python function of another project.
  *  - A remote node that is itself a shadow (`remote:…`, is_generated) is never
  *    copied again, so no `remote:A:remote:B:…` chains.
- *  - A project nested in this one, or holding it, is not "remote".
+ *  - A project nested in this one is not "remote"; when roots nest, the
+ *    deepest one that has the name wins.
  *  - `file#` (an empty symbol name) names nothing.
  *  - A-3(2): a corrupted / untrusted remote DB (bad user_version or missing
  *    nodes table) is skipped gracefully.
@@ -212,14 +213,30 @@ describe('CrossProjectResolver: nested projects are not remote', () => {
         localDb.close();
     });
 
-    it('skips a project that holds this one', async () => {
+    it('links through a project that holds this one, but only outside this one', async () => {
         const remoteDbPath = path.join(tmp(), 'parent.db');
-        const parentFile = q('/local/gui/api.ts#request');
-        createRemoteDb(remoteDbPath, [{ qname: parentFile }]);
+        const sibling = q('/local/gui/api.ts#request');
+        const own = q('/local/project/a.ts#f');
+        createRemoteDb(remoteDbPath, [{ qname: sibling }, { qname: own }]);
         await registry(project('parent', '/local', remoteDbPath));
 
         const { localDb, nodeRepo } = makeLocalRepo();
-        expect(new CrossProjectResolver(nodeRepo, '/local/project').resolve(parentFile, parentFile)).toBeUndefined();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        expect(resolver.resolve(sibling, sibling)).toBeDefined();
+        expect(resolver.resolve(own, own)).toBeUndefined();
+        localDb.close();
+    });
+
+    it('falls back to an outer root when the inner project has no index', async () => {
+        const dir = tmp();
+        const outerDb = path.join(dir, 'outer.db');
+        const name = q('/other/inner/a.ts#f');
+        createRemoteDb(outerDb, [{ qname: name }]);
+        await registry(project('outer', '/other', outerDb), project('inner', '/other/inner', path.join(dir, 'missing.db')));
+
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const id = new CrossProjectResolver(nodeRepo, '/local/project').resolve(name, name);
+        expect(nodeRepo.getNodeById(id!)?.qualified_name).toBe(`remote:outer:${name}`);
         localDb.close();
     });
 
@@ -278,14 +295,57 @@ describe('Phase 14-2 A-3(2): untrusted / corrupt remote DB is skipped gracefully
         localDb.close();
     });
 
-    it('still reads a legacy remote DB without the symbol_name column', async () => {
+    it('still reads a legacy remote DB, whose names may not be lowercase', async () => {
         const legacyDbPath = path.join(tmp(), 'legacy.db');
         const helper = q('/legacy/project/remote.ts#legacyhelper');
-        createLegacyRemoteDb(legacyDbPath, helper);
+        createLegacyRemoteDb(legacyDbPath, helper.toUpperCase());
         await registry(project('legacy-project', '/legacy/project', legacyDbPath));
 
         const { localDb, nodeRepo } = makeLocalRepo();
         expect(new CrossProjectResolver(nodeRepo, '/local/project').resolve(helper, helper)).toBeDefined();
+        localDb.close();
+    });
+});
+
+describe('CrossProjectResolver within a batch', () => {
+    it('does not open or warn about a rejected remote DB again in the same batch', async () => {
+        const corruptDbPath = path.join(tmp(), 'corrupt.db');
+        createCorruptRemoteDb(corruptDbPath);
+        await registry(project('corrupt-project', '/corrupt/project', corruptDbPath));
+        const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        resolver.beginBatch();
+        for (const name of ['a', 'b', 'c']) {
+            const qname = q(`/corrupt/project/x.ts#${name}`);
+            expect(resolver.resolve(qname, qname)).toBeUndefined();
+        }
+        resolver.endBatch();
+        expect(warnSpy.mock.calls.filter(c => /Skipping remote DB/.test(String(c[0]))).length).toBe(1);
+        localDb.close();
+    });
+
+    it('keeps the cached connection when copying a remote row fails', async () => {
+        const remoteDbPath = path.join(tmp(), 'remote.db');
+        const bad = q('/other/project/a.ts#bad');
+        const good = q('/other/project/a.ts#good');
+        createRemoteDb(remoteDbPath, [{ qname: bad }, { qname: good }]);
+        const db = new Database(remoteDbPath);
+        db.prepare("UPDATE nodes SET tags = '{not json' WHERE qualified_name = ?").run(bad);
+        db.close();
+        await registry(project('other-project', '/other/project', remoteDbPath));
+
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        resolver.beginBatch();
+        expect(resolver.resolve(bad, bad)).toBeUndefined();
+        const cache = (resolver as any).batchDbCache as Map<string, Database.Database>;
+        const cached = cache.get(remoteDbPath);
+        expect(cached?.open).toBe(true);
+        expect(resolver.resolve(good, good)).toBeDefined();
+        expect(cache.get(remoteDbPath)).toBe(cached);
+        resolver.endBatch();
         localDb.close();
     });
 });

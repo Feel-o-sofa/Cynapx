@@ -26,20 +26,21 @@ There were four defects:
 
 ## Change
 - `resolve` links only a name that is absolute and canonical (`c:/other/src/util.ts#helper`, or the file itself) and whose file lies under another project's root. It looks that name up with `qualified_name = ?`, which uses the index. Bare and relative names return nothing.
-- A project that contains this one or lies inside it is not considered. If two other roots hold the file, the deepest one is used.
+- A project inside this one is not considered: it holds only this project's own files. A project that holds this one can link a file outside this one (a sibling folder). If several roots hold the file, they are tried deepest first until one has the name, so an inner project without an index falls back to the outer one.
 - A remote row that is generated, has `remote_project_path`, or is named `remote:…` is never copied.
 - A name that ends in `#` is not looked up.
-- The `symbol_name` probe and the `LIKE` fallback for old remote schemas are gone. An exact lookup works on every schema. The trust checks of a remote DB (A-3(2)) are unchanged.
+- The `symbol_name` probe and the `LIKE` fallback for old remote schemas are gone. On a remote schema older than v3, whose names may not be lowercase, the exact lookup ignores case. The trust checks of a remote DB (A-3(2)) are unchanged, and a DB that fails them is not opened again within the same batch.
+- A remote row that cannot be copied (bad `tags` JSON, a failed local write) is logged at debug level and keeps the remote connection open; only a failed remote lookup closes it (M1).
 - `update-pipeline.ts` is unchanged: both call sites (`resolveNodeId`, `resolveCallTarget`) already pass the full name.
 - No schema or IPC change (phase 39: mixed versions).
 
 ## Tests
-- `tests/phase14-2-cross-project.test.ts` is rewritten. The old test "matches a global (no-#) remote symbol" expected defect 1 and now expects the opposite. Each defect has a test that fails on the old code (9 of 13 failed on it), plus an end-to-end test that indexes a file calling `it` next to a project that has `it` and stores no remote node.
+- `tests/phase14-2-cross-project.test.ts` is rewritten. The old test "matches a global (no-#) remote symbol" expected defect 1 and now expects the opposite. Each defect has a test that fails on the old code (9 of the first 13 failed on it), plus an end-to-end test that indexes a file calling `it` next to a project that has `it` and stores no remote node. The code review added five tests (holder project, fallback to an outer root, legacy case, rejected DB within a batch, failed copy), each failing on the first version.
 - `tests/phase12-6-commit-b.test.ts` (batch connection caching) uses exact remote names.
-- Full suite: 84 files, 1,211 tests passed, 3 skipped; `npm run lint` clean.
+- Full suite: 84 files, 1,214 tests passed, 3 skipped; `npm run lint` clean.
 
 ## Clean-up of existing indexes
-No migration is needed. The change is in `src/indexer`, so the indexer fingerprint changes and each index is rebuilt in full the next time it is opened; `clearIndex` deletes every node, the shadow nodes included.
+No migration is needed. The change is in `src/indexer`, so on an install with sources (the PC-wide `~/.cynapx/app`, a checkout) the indexer fingerprint changes and each index is rebuilt in full the next time it is opened; `clearIndex` deletes every node, the shadow nodes included. The npm package, release archive and Docker image carry no sources and rebuild only on the next minor or major version, so they keep the old shadow nodes until then.
 
 ## Known limits
 - Shadow nodes are never removed incrementally, because their `file_path` is a file of the other project. A session started with `--no-index` keeps the old ones until an indexed start.

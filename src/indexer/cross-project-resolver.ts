@@ -24,6 +24,12 @@ const log = new Logger('CrossProjectResolver');
  */
 const MAX_TRUSTED_SCHEMA_VERSION = DatabaseManager.SCHEMA_VERSION + 100;
 
+/**
+ * Below this schema version an index may hold qualified names that are not
+ * lowercase, so a lookup there ignores case (and cannot use the index).
+ */
+const CANONICAL_NAMES_SCHEMA_VERSION = 3;
+
 /** Raw SQLite row from a remote project's nodes table */
 interface RemoteNodeRow {
     qualified_name: string;
@@ -62,13 +68,20 @@ function isUnder(file: string, root: string): boolean {
  * of a symbol or file under another project's root (a parser resolved an
  * import there). A bare name is never looked up across projects: matching
  * `it` or `path` by name alone joined unrelated projects (vitest's `it` to a
- * Python function of another project). A project that contains this one or
- * lies inside it indexes some of the same files, so it is skipped.
+ * Python function of another project). A project inside this one holds only
+ * this project's own files, so it is never remote.
  */
 export class CrossProjectResolver {
     // O-3: when a batch is open, remote DB connections are kept alive and
     // reused across resolve() calls instead of being opened/closed per symbol.
     private batchDbCache: Map<string, SQLiteDatabase.Database> | null = null;
+
+    // Remote DBs that failed the trust check during the batch: not opened (or
+    // warned about) again until the next batch.
+    private rejectedInBatch = new Set<string>();
+
+    // Remote DBs whose schema predates canonical (lowercase) qualified names.
+    private legacyDbs = new WeakSet<SQLiteDatabase.Database>();
 
     constructor(
         private nodeRepo: NodeRepository,
@@ -81,6 +94,7 @@ export class CrossProjectResolver {
      */
     public beginBatch(): void {
         this.batchDbCache = new Map();
+        this.rejectedInBatch.clear();
     }
 
     /**
@@ -93,16 +107,18 @@ export class CrossProjectResolver {
             try { db.close(); } catch { /* ignore */ }
         }
         this.batchDbCache = null;
+        this.rejectedInBatch.clear();
     }
 
     private openRemoteDb(dbPath: string): SQLiteDatabase.Database | undefined {
         if (this.batchDbCache) {
             const cached = this.batchDbCache.get(dbPath);
             if (cached) return cached;
-            if (!fs.existsSync(dbPath)) return undefined;
+            if (this.rejectedInBatch.has(dbPath) || !fs.existsSync(dbPath)) return undefined;
             const db = new SQLiteDatabase(dbPath, { readonly: true });
             if (!this.isTrustedRemoteDb(db, dbPath)) {
                 try { db.close(); } catch { /* ignore */ }
+                this.rejectedInBatch.add(dbPath);
                 return undefined;
             }
             this.batchDbCache.set(dbPath, db);
@@ -121,7 +137,7 @@ export class CrossProjectResolver {
      * A-3(2): trust/sanity check run immediately after opening a remote DB.
      * Guards against a crafted/garbage file registered as a "remote project":
      *  - `user_version` must be a sane integer within the expected range
-     *    (>= 1, i.e. a Cynapx-migrated DB, and not absurdly far in the future).
+     *    (not negative, and not absurdly far in the future).
      *  - the `nodes` table must exist with the columns we read.
      * Returns false (and logs a warning) when the DB should be skipped.
      */
@@ -150,6 +166,7 @@ export class CrossProjectResolver {
                 log.warn('Skipping remote DB: missing nodes table or qualified_name column', { dbPath });
                 return false;
             }
+            if (userVersion < CANONICAL_NAMES_SCHEMA_VERSION) this.legacyDbs.add(db);
             return true;
         } catch (err) {
             log.warn('Skipping remote DB: sanity check failed', {
@@ -175,52 +192,73 @@ export class CrossProjectResolver {
 
         const localRoot = toCanonical(this.localProjectPath);
         if (isUnder(file, localRoot)) return undefined;
-        // The project whose root holds the file; the deepest one if roots nest.
-        // A project that contains this one indexes this one's files too.
-        const project = readRegistry()
+        // The projects whose root holds the file, deepest first: when roots nest,
+        // the inner project owns the file, and the outer one indexes it too.
+        // A project inside this one holds only this project's files.
+        const holders = readRegistry()
             .map(p => ({ p, root: toCanonical(p.path) }))
-            .filter(({ root }) => root && !isUnder(root, localRoot) && !isUnder(localRoot, root) && isUnder(file, root))
-            .sort((a, b) => b.root.length - a.root.length)[0]?.p;
-        if (!project) return undefined;
+            .filter(({ root }) => root && !isUnder(root, localRoot) && isUnder(file, root))
+            .sort((a, b) => b.root.length - a.root.length)
+            .map(({ p }) => p);
 
-        let remoteDb: SQLiteDatabase.Database | undefined;
-        try {
-            remoteDb = this.openRemoteDb(project.db_path);
-            if (!remoteDb) return undefined;
-            // Qualified names are stored canonical, so the BINARY index applies.
-            const remoteMatch = remoteDb.prepare('SELECT * FROM nodes WHERE qualified_name = ?')
-                .get(canonicalQName) as RemoteNodeRow | undefined;
+        for (const project of holders) {
+            const remoteMatch = this.findRemoteNode(project.db_path, canonicalQName);
             // Never re-export a node that is itself a copy from elsewhere.
             if (!remoteMatch || remoteMatch.is_generated || remoteMatch.remote_project_path
-                || remoteMatch.qualified_name.startsWith('remote:')) return undefined;
+                || remoteMatch.qualified_name.startsWith('remote:')) continue;
+            try {
+                return this.nodeRepo.createNode({
+                    qualified_name: `remote:${project.name}:${remoteMatch.qualified_name}`,
+                    symbol_type: remoteMatch.symbol_type,
+                    language: remoteMatch.language,
+                    file_path: remoteMatch.file_path,
+                    start_line: remoteMatch.start_line,
+                    end_line: remoteMatch.end_line,
+                    visibility: remoteMatch.visibility,
+                    is_generated: true,
+                    last_updated_commit: 'remote',
+                    version: 0,
+                    remote_project_path: project.path,
+                    signature: remoteMatch.signature,
+                    return_type: remoteMatch.return_type,
+                    tags: remoteMatch.tags ? JSON.parse(remoteMatch.tags) : undefined,
+                    history: remoteMatch.history ? JSON.parse(remoteMatch.history) : undefined
+                });
+            } catch (err) {
+                // Bad tags/history JSON in the remote row, or a failed local write:
+                // the remote connection is fine, so it stays cached.
+                log.debug('Could not copy a remote symbol', {
+                    qname: canonicalQName, project: project.name,
+                    error: err instanceof Error ? err.message : String(err)
+                });
+                return undefined;
+            }
+        }
+        return undefined;
+    }
 
-            return this.nodeRepo.createNode({
-                qualified_name: `remote:${project.name}:${remoteMatch.qualified_name}`,
-                symbol_type: remoteMatch.symbol_type,
-                language: remoteMatch.language,
-                file_path: remoteMatch.file_path,
-                start_line: remoteMatch.start_line,
-                end_line: remoteMatch.end_line,
-                visibility: remoteMatch.visibility,
-                is_generated: true,
-                last_updated_commit: 'remote',
-                version: 0,
-                remote_project_path: project.path,
-                signature: remoteMatch.signature,
-                return_type: remoteMatch.return_type,
-                tags: remoteMatch.tags ? JSON.parse(remoteMatch.tags) : undefined,
-                history: remoteMatch.history ? JSON.parse(remoteMatch.history) : undefined
-            });
-        } catch {
-            // Silently ignore errors for a specific remote DB.
+    /** The remote index's node with exactly this qualified name, if any. */
+    private findRemoteNode(dbPath: string, canonicalQName: string): RemoteNodeRow | undefined {
+        let remoteDb: SQLiteDatabase.Database | undefined;
+        try {
+            remoteDb = this.openRemoteDb(dbPath);
+            if (!remoteDb) return undefined;
+            // Qualified names are stored canonical, so the BINARY index applies.
+            const row = remoteDb.prepare('SELECT * FROM nodes WHERE qualified_name = ?')
+                .get(canonicalQName) as RemoteNodeRow | undefined;
+            if (row || !this.legacyDbs.has(remoteDb)) return row;
+            return remoteDb.prepare('SELECT * FROM nodes WHERE qualified_name = ? COLLATE NOCASE LIMIT 1')
+                .get(canonicalQName) as RemoteNodeRow | undefined;
+        } catch (err) {
+            log.debug('Remote DB lookup failed', { dbPath, error: err instanceof Error ? err.message : String(err) });
             // M1: unconditionally close AND evict the cached connection for
             // this path — leaving it open leaks a file handle, and leaving
             // a broken connection cached makes every later resolve() in
             // the batch fail for this project.
-            const broken = this.batchDbCache?.get(project.db_path);
+            const broken = this.batchDbCache?.get(dbPath);
             if (broken) {
                 try { broken.close(); } catch { /* ignore */ }
-                this.batchDbCache?.delete(project.db_path);
+                this.batchDbCache?.delete(dbPath);
             }
             return undefined;
         } finally {
