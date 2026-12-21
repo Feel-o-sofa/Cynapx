@@ -1848,8 +1848,8 @@ rm -rf /path/to/Cynapx
 
 | Language | Extension(s) | Notes |
 |----------|-------------|-------|
-| TypeScript | `.ts`, `.tsx` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. |
-| JavaScript | `.js`, `.jsx` | AST-based via Tree-sitter. No type inference; some dynamic calls unresolvable. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. |
+| JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | Same parser as TypeScript, with the types it can infer; some dynamic calls stay unresolved. |
 | Python | `.py` | Includes inheritance, import, and decorator edges. |
 | Go | `.go` | Struct methods, interfaces, goroutine calls. |
 | Java | `.java` | Classes, interfaces, constructors, annotations. |
