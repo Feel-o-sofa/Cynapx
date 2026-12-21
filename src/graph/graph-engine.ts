@@ -874,7 +874,7 @@ export class GraphEngine {
     }
 }
 
-function escapeXmlAttr(value: string): string {
+export function escapeXml(value: string): string {
     return value
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -883,7 +883,7 @@ function escapeXmlAttr(value: string): string {
         .replace(/'/g, '&apos;');
 }
 
-function escapeDotId(value: string): string {
+export function escapeDot(value: string): string {
     return value
         .replace(/\\/g, '\\\\')
         .replace(/"/g, '\\"')
@@ -899,12 +899,12 @@ export function serializeGraphML(data: { nodes: CodeNode[]; edges: CodeEdge[] })
     xml += '<graphml xmlns="http://graphml.graphdrawing.org/graphml">\n';
     xml += '  <graph id="G" edgedefault="directed">\n';
     for (const n of data.nodes) {
-        xml += `    <node id="${escapeXmlAttr(n.qualified_name ?? String(n.id!))}"/>\n`;
+        xml += `    <node id="${escapeXml(n.qualified_name ?? String(n.id!))}"/>\n`;
     }
     for (const e of data.edges) {
         const src = nodeMap.get(e.from_id) ?? String(e.from_id);
         const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-        xml += `    <edge source="${escapeXmlAttr(src)}" target="${escapeXmlAttr(tgt)}"/>\n`;
+        xml += `    <edge source="${escapeXml(src)}" target="${escapeXml(tgt)}"/>\n`;
     }
     xml += '  </graph>\n</graphml>';
     return xml;
@@ -917,12 +917,12 @@ export function serializeDot(data: { nodes: CodeNode[]; edges: CodeEdge[] }): st
     );
     let dot = 'digraph G {\n';
     for (const n of data.nodes) {
-        dot += `  "${escapeDotId(n.qualified_name ?? String(n.id!))}";\n`;
+        dot += `  "${escapeDot(n.qualified_name ?? String(n.id!))}";\n`;
     }
     for (const e of data.edges) {
         const src = nodeMap.get(e.from_id) ?? String(e.from_id);
         const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-        dot += `  "${escapeDotId(src)}" -> "${escapeDotId(tgt)}";\n`;
+        dot += `  "${escapeDot(src)}" -> "${escapeDot(tgt)}";\n`;
     }
     dot += '}';
     return dot;
