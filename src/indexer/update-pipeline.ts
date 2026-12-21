@@ -551,15 +551,18 @@ export class UpdatePipeline {
         for (const res of results) {
             if (res.status !== 'success') continue;
             const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
-            const stored = this.pathsOf(res.event.file_path).flatMap(f => this.nodeRepo.getNodesByFilePath(f));
+            const paths = this.pathsOf(res.event.file_path);
+            const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             const storedKeys = new Set(stored.map(symbolKey));
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
             }
-            const kept = new Set(nodes.map(symbolKey));
+            // Under a new spelling, an import of the old one may no longer find
+            // the file (it does not where case counts), so all of it changed.
+            const kept = new Set(paths.length > 1 ? [] : nodes.map(symbolKey));
             const changed = new Set(stored.filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
             if (changed.size === 0) continue;
-            for (const edge of this.pathsOf(res.event.file_path).flatMap(f => this.edgeRepo.getEdgesIntoFile(f))) {
+            for (const edge of paths.flatMap(f => this.edgeRepo.getEdgesIntoFile(f))) {
                 const key = toCanonical(edge.from_file);
                 if (!changed.has(toCanonical(edge.to_qname)) || dependents.has(key) || inBatch.has(key)) continue;
                 const commit = this.nodeRepo.getNodeById(edge.from_id)?.last_updated_commit ?? res.event.commit;
