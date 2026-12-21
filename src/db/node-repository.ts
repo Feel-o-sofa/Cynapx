@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import { Database, Statement } from 'better-sqlite3';
+import { searchSymbolRows } from './symbol-search';
 import { CodeNode, CodeEdge, SymbolType, Visibility } from '../types';
 
 /** Raw SQLite row from the nodes table (all columns, JSON fields as strings) */
@@ -304,206 +305,17 @@ export class NodeRepository {
         stmt.run(...values);
     }
 
-    /**
-     * Breaks a search query into the pieces the keyword search needs.
-     * `terms` are lowercase words (camelCase, snake_case, paths and punctuation
-     * all split), `joined` is the query as one identifier ("calculate_checksum"
-     * and "calculateChecksum" both give "calculatechecksum"), and `pathKey` is
-     * the query as a lowercase forward-slash path or `path#symbol` suffix.
-     */
-    private static parseSearchQuery(query: string): { terms: string[]; joined: string; pathKey: string } {
-        // "executeTool()" and "calculateChecksum(file)" name the function, not its arguments.
-        const norm = query.replace(/\([^)]*\)?/g, ' ').replace(/[*"']/g, '').replace(/\\/g, '/').trim();
-        const split = norm
-            .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-            .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-            .toLowerCase()
-            .split(/[^\p{L}\p{N}]+/u)
-            .filter(t => t.length > 0);
-        const terms = [...new Set(split)].slice(0, 8);
-        const hash = norm.lastIndexOf('#');
-        const namePart = hash >= 0 ? norm.slice(hash + 1) : (norm.includes('/') ? '' : norm);
-        const joined = namePart.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, '').replace(/^\.+|\.+$/g, '');
-        const pathKey = norm.toLowerCase().replace(/\s+/g, '');
-        return { terms, joined, pathKey };
-    }
-
-    private static escapeLike(term: string): string {
-        return term.replace(/[\\%_]/g, '\\$&');
-    }
-
-    /** Edit distance, giving up (returning max + 1) once it must exceed `max`. */
-    private static boundedEditDistance(a: string, b: string, max: number): number {
-        if (Math.abs(a.length - b.length) > max) return max + 1;
-        let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
-        for (let i = 1; i <= a.length; i++) {
-            const cur = [i];
-            let rowMin = i;
-            for (let j = 1; j <= b.length; j++) {
-                cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-                if (cur[j] < rowMin) rowMin = cur[j];
-            }
-            if (rowMin > max) return max + 1;
-            prev = cur;
-        }
-        return prev[b.length];
-    }
-
+    /** Keyword search: see symbol-search.ts for how the query is read and ranked. */
     public searchSymbols(
-        query: string, 
-        limit: number = 20, 
-        filters?: { 
-            symbol_type?: SymbolType, 
-            language?: string, 
-            visibility?: Visibility 
+        query: string,
+        limit: number = 20,
+        filters?: {
+            symbol_type?: SymbolType,
+            language?: string,
+            visibility?: Visibility
         }
     ): CodeNode[] {
-        const parsed = NodeRepository.parseSearchQuery(query);
-        if (parsed.terms.length === 0) return [];
-        const { joined, pathKey } = parsed;
-
-        const filterClauses: string[] = [];
-        const filterParams: any[] = [];
-        if (filters?.symbol_type) {
-            filterClauses.push('n.symbol_type = ?');
-            filterParams.push(filters.symbol_type);
-        }
-        if (filters?.language) {
-            filterClauses.push('n.language = ?');
-            filterParams.push(filters.language);
-        }
-        if (filters?.visibility) {
-            filterClauses.push('n.visibility = ?');
-            filterParams.push(filters.visibility);
-        }
-        const whereClause = filterClauses.length > 0 ? `AND ${filterClauses.join(' AND ')}` : '';
-        const fetchCap = Math.max(limit * 10, 100);
-
-        const nameOf = (row: NodeRow): string => {
-            const qn = String(row.qualified_name).toLowerCase();
-            return String(row.symbol_name ?? qn.slice(qn.lastIndexOf('#') + 1)).toLowerCase();
-        };
-
-        // Candidates, by id; `fromDoc` marks rows found only through their docstring.
-        const found = new Map<number, { row: NodeRow; order: number; fromDoc: boolean }>();
-        const add = (rows: NodeRow[], fromDoc = false): void => {
-            for (const row of rows) {
-                const id = row.id as number;
-                if (!found.has(id)) found.set(id, { row, order: found.size, fromDoc });
-            }
-        };
-        const all = (sql: string, ...params: any[]): NodeRow[] => {
-            try {
-                return this.db.prepare(sql).all(...params) as NodeRow[];
-            } catch {
-                return [];
-            }
-        };
-        const hasNameHit = (terms: string[]): boolean => {
-            for (const { row } of found.values()) {
-                const name = nameOf(row);
-                if ((joined && name.includes(joined)) || terms.every(t => name.includes(t))) return true;
-            }
-            return false;
-        };
-        const like = (column: string, terms: string[]) => ({
-            sql: terms.map(() => `${column} LIKE ? ESCAPE '\\'`).join(' AND '),
-            params: terms.map(t => `%${NodeRepository.escapeLike(t)}%`),
-        });
-
-        const gather = (terms: string[], mode: 'and' | 'or'): void => {
-            if (mode === 'and' && joined) {
-                add(all(`SELECT n.* FROM nodes n WHERE n.symbol_name = ? ${whereClause} LIMIT 50`, joined, ...filterParams));
-            }
-            // Every word is a prefix, so "calc check" finds calculate_checksum's file;
-            // the joined form finds a whole identifier whose camelCase parts were
-            // lost when it was lowercased. Quoting keeps AND/OR/NOT plain words.
-            const group = terms.map(t => `"${t}"*`).join(mode === 'and' ? ' ' : ' OR ');
-            const ftsQuery = mode === 'and' && joined && /^[\p{L}\p{N}]+$/u.test(joined) && joined.length > 1
-                ? `(${group}) OR "${joined}"*` : group;
-            add(all(
-                `SELECT n.* FROM fts_symbols f JOIN nodes n ON f.rowid = n.id WHERE fts_symbols MATCH ? ${whereClause} ORDER BY rank LIMIT ?`,
-                ftsQuery, ...filterParams, fetchCap));
-            if (mode === 'and' && !hasNameHit(terms)) {
-                // The words are inside identifiers ("calculate" and "checksum" in
-                // calculatechecksum): only a substring match finds them.
-                const l = like('n.qualified_name', terms);
-                add(all(`SELECT n.* FROM nodes n WHERE ${l.sql} ${whereClause} ORDER BY length(n.qualified_name) LIMIT 300`, ...l.params, ...filterParams));
-                if (terms.length >= 2 && !hasNameHit(terms)) {
-                    const d = like('n.docstring', terms);
-                    add(all(`SELECT n.* FROM nodes n WHERE n.docstring IS NOT NULL AND ${d.sql} ${whereClause} LIMIT 50`, ...d.params, ...filterParams), true);
-                }
-            }
-        };
-
-        let terms = parsed.terms;
-        gather(terms, 'and');
-        if (found.size === 0) {
-            const ascii = terms.filter(t => /^[\x00-\x7f]+$/.test(t));
-            if (ascii.length > 0 && ascii.length < terms.length) {
-                terms = ascii; // a Korean word beside an identifier: the identifier is the search
-                gather(terms, 'and');
-            }
-        }
-        if (found.size === 0 && terms.length > 1) gather(terms, 'or');
-        let editDistance = new Map<number, number>();
-        if (found.size === 0 && /^[a-z0-9_.]{5,}$/.test(joined)) {
-            // A typo: nothing contains the words, so look for the nearest name.
-            const maxEdits = joined.length >= 8 ? 2 : 1;
-            const names = all(`SELECT n.id, n.symbol_name, n.qualified_name FROM nodes n WHERE n.symbol_type != 'file' ${whereClause}`, ...filterParams);
-            const near: Array<{ id: number; d: number }> = [];
-            for (const r of names) {
-                const name = nameOf(r);
-                const d = Math.min(
-                    NodeRepository.boundedEditDistance(joined, name, maxEdits),
-                    NodeRepository.boundedEditDistance(joined, name.slice(name.lastIndexOf('.') + 1), maxEdits));
-                if (d <= maxEdits) near.push({ id: r.id as number, d });
-            }
-            near.sort((a, b) => a.d - b.d);
-            const top = near.slice(0, 50);
-            if (top.length > 0) {
-                add(all(`SELECT n.* FROM nodes n WHERE n.id IN (${top.map(() => '?').join(',')})`, ...top.map(t => t.id)));
-                editDistance = new Map(top.map(t => [t.id, t.d]));
-            }
-        }
-        if (found.size === 0) return [];
-
-        const mentionsTests = terms.some(t => t.startsWith('test') || t.startsWith('fixture') || t.startsWith('example'));
-        const pathy = pathKey.includes('/') || pathKey.includes('#');
-        const scored = [...found.values()].map(({ row, order, fromDoc }) => {
-            const qn = String(row.qualified_name).toLowerCase();
-            const name = nameOf(row);
-            const last = name.slice(name.lastIndexOf('.') + 1);
-            let s = 0;
-            if (joined) {
-                if (name === joined) s += 100;
-                else if (last === joined) s += 90;
-                else if (name.startsWith(joined) || last.startsWith(joined)) s += 60;
-                else if (name.includes(joined)) s += 45;
-            }
-            if (pathy && qn.endsWith(pathKey)) s += 120;
-            let nameHits = 0;
-            let pathHits = 0;
-            for (const t of terms) {
-                if (name.includes(t)) nameHits++;
-                else if (qn.includes(t)) pathHits++;
-            }
-            s += nameHits * 12 + pathHits * 3;
-            if (nameHits + pathHits === terms.length) s += 15;
-            if (nameHits === terms.length) s += 15;
-            const type = String(row.symbol_type);
-            if (type === 'class' || type === 'interface' || type === 'function' || type === 'method') s += 6;
-            else if (type !== 'file') s -= 4;
-            if (!mentionsTests && /\/(tests?|fixtures?|examples?)\//.test(qn)) s -= 12;
-            if (fromDoc) s += 10;
-            const d = editDistance.get(row.id as number);
-            if (d !== undefined) s += 80 - 20 * d;
-            s += Math.log1p(Number(row.fan_in) || 0) * 1.5;
-            s -= name.length * 0.05 + order * 0.02;
-            return { row, s };
-        });
-        scored.sort((a, b) => b.s - a.s);
-        return scored.slice(0, limit).map(x => this.mapRowToNode(x.row));
+        return searchSymbolRows(this.db, query, limit, filters).map(row => this.mapRowToNode(row));
     }
 
     /**

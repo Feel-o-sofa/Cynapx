@@ -47,6 +47,12 @@ beforeAll(() => {
     add('tests/graph-engine.test.ts#fakegraphengine', 'function');
     add('src/utils/paths.ts', 'file');
     add('src/utils/paths.ts#tocanonical', 'function');
+    add('src/indexer/language-registry.ts', 'file');
+    add('src/indexer/language-registry.ts#languageregistry', 'class');
+    for (let i = 0; i < 12; i++) add(`src/misc/registry${i}.ts#registry${i}`, 'function', { fan_in: 50 });
+    add('src/misc/odd.ts#100%', 'function');
+    add('src/misc/odd.ts#a_b', 'function');
+    add('src/misc/odd.ts#axb', 'function');
 });
 
 describe('search_symbols keyword search', () => {
@@ -91,11 +97,40 @@ describe('search_symbols keyword search', () => {
         for (const q of ['"', "'", '*', '(', ')', 'a AND', 'NOT', '%', '_', '\\', '#', 'zzzz qqqq']) {
             expect(() => repo.searchSymbols(q, 5)).not.toThrow();
         }
-        expect(top('%')).toEqual([]);
     });
 
     it('still honours the symbol_type filter', () => {
         const r = repo.searchSymbols('checksum', 10, { symbol_type: 'file' });
         expect(r.map(x => x.symbol_type)).toEqual(['file']);
+    });
+
+    it('puts a typo in one of two words before the OR of the words', () => {
+        expect(top('languge registry')[0]).toBe('src/indexer/language-registry.ts#languageregistry');
+    });
+
+    it('ignores question words such as how, are and the', () => {
+        expect(top('how to calculate the checksum')[0]).toBe('src/utils/checksum.ts#calculatechecksum');
+    });
+
+    it('searches text with no letter or digit literally, not as a wildcard', () => {
+        expect(top('%')).toEqual(['src/misc/odd.ts#100%']);
+        expect(top('_')).toEqual(['src/misc/odd.ts#a_b']);
+        expect(top('==')).toEqual([]);
+    });
+
+    it('takes hostile input without throwing', () => {
+        const hostile = ['"', "'", '*', '(', ')', '^', ':', '-', '{}', '{', '}', 'a AND', 'NOT', 'OR', 'NEAR', 'NEAR(a b)', 'a NEAR b',
+            'x:y', '^x', '-x', '"a" "b', '\0', 'a\0b', '\ud800', 'ab\udc00cd', '%', '_', '\\', '#', '$', '==', 'zzzz qqqq',
+            'a'.repeat(5000), 'ab '.repeat(2000), 'AND OR NOT NEAR', '((((', '"'.repeat(500), '체크섬', '🙂'];
+        for (const q of hostile) {
+            expect(() => repo.searchSymbols(q, 5), JSON.stringify(q.slice(0, 20))).not.toThrow();
+        }
+        expect(() => repo.searchSymbols('a\u0000b', 5)).not.toThrow();
+    });
+
+    it('lets a database error through instead of answering "nothing found"', () => {
+        const db = new Database(':memory:');
+        db.close();
+        expect(() => new NodeRepository(db).searchSymbols('anything')).toThrow();
     });
 });
