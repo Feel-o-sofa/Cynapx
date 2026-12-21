@@ -681,9 +681,10 @@ Source (lines 42–80):
 
 **파라미터:**
 
-| 이름 | 타입 | 설명 |
-|------|------|------|
-| `qualified_name` | string | 호출자를 찾을 심볼 |
+| 이름 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| `qualified_name` | string | 필수 | 호출자를 찾을 심볼 |
+| `limit` | number | `100` | 반환할 최대 호출자 수 (최대 `1000`); 더 있으면 안내 블록으로 전체 개수를 알림 |
 
 **반환값:** `{ qname, line, via? }`의 JSON 배열. `line`은 호출 위치, `via`는 디스패치 호출자가 호출하는 인터페이스·기반 메서드입니다.
 
@@ -711,9 +712,10 @@ qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 
 **파라미터:**
 
-| 이름 | 타입 | 설명 |
-|------|------|------|
-| `qualified_name` | string | 피호출자를 찾을 심볼 |
+| 이름 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| `qualified_name` | string | 필수 | 피호출자를 찾을 심볼 |
+| `limit` | number | `100` | 반환할 최대 피호출자 수 (최대 `1000`); 더 있으면 안내 블록으로 전체 개수를 알림 |
 
 **반환값:** `{ qname, file, line }` 배열.
 
@@ -921,6 +923,7 @@ Drift detected (1):
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `include_heuristic` | boolean | `false` | 선언된 아키텍처가 없어도 내장 휴리스틱 정책을 실행 |
+| `limit` | number | `50` | 반환할 최대 위반 수 (최대 `500`); 선언 규칙 위반이 먼저 나오며, 더 있으면 안내 블록으로 정책별 개수를 알림 |
 
 **반환값:** `{ declared, violations, customRulesLoaded }` (휴리스틱 실행 시 `heuristic`, `note` 추가). `violations`는 위반 객체 배열.
 
@@ -1194,6 +1197,7 @@ Recommendations:
 | `qualified_name` | string | 필수 | 변경을 계획 중인 심볼 |
 | `max_depth` | number | `5` | BFS 깊이 제한, 최대 20 (높을수록 더 넓지만 느림) |
 | `use_cache` | boolean | `true` | 반복 쿼리에 캐시된 순회 결과 사용 |
+| `limit` | number | `100` | 반환할 최대 영향 심볼 수 (최대 `1000`), 가까운 거리·높은 `fan_in` 순; 더 있으면 안내 블록으로 전체 개수를 알림 |
 
 **반환값:** BFS 순서(가까운 것부터)의 `{ node, distance, impact_path, via_dispatch? }` JSON 배열. 디스패치 단계는 거리를 늘리지 않습니다.
 

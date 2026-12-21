@@ -692,9 +692,10 @@ List the symbols that call a given symbol (one hop of incoming edges). For a met
 
 **Parameters:**
 
-| Name | Type | Description |
-|------|------|-------------|
-| `qualified_name` | string | The symbol whose callers you want |
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `qualified_name` | string | required | The symbol whose callers you want |
+| `limit` | number | `100` | Maximum number of callers to return (at most `1000`); a note reports the total when more match |
 
 **Returns:** JSON array of `{ qname, line, via? }`. `line` is the call site; `via` names the interface or base method a dispatch caller calls.
 
@@ -722,9 +723,10 @@ List all symbols directly called by a given symbol (one hop of outgoing `calls` 
 
 **Parameters:**
 
-| Name | Type | Description |
-|------|------|-------------|
-| `qualified_name` | string | The symbol whose callees you want |
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `qualified_name` | string | required | The symbol whose callees you want |
+| `limit` | number | `100` | Maximum number of callees to return (at most `1000`); a note reports the total when more match |
 
 **Returns:** Array of `{ qname, file, line }`.
 
@@ -954,6 +956,7 @@ Without a declaration there is nothing to violate, so the tool says that first i
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `include_heuristic` | boolean | `false` | With no declared architecture, run the built-in heuristic policies anyway |
+| `limit` | number | `50` | Maximum number of violations to return (at most `500`); declared violations come first and a note gives per-policy counts when more match |
 
 **Returns:** `{ declared, violations, customRulesLoaded }` (plus `heuristic`, `note` for a heuristic run), where `violations` is an array of violation objects.
 
@@ -1230,6 +1233,7 @@ BFS traversal of incoming edges to enumerate every symbol that depends (directly
 | `qualified_name` | string | required | The symbol you plan to change |
 | `max_depth` | number | `5` | BFS depth limit, at most 20 (higher = broader but slower) |
 | `use_cache` | boolean | `true` | Use cached traversal results for repeat queries |
+| `limit` | number | `100` | Maximum number of impacted symbols to return (at most `1000`), ordered nearest first then by `fan_in`; a note reports the total when more match |
 
 **Returns:** JSON array of `{ node, distance, impact_path, via_dispatch? }` in BFS order (nearest first). A dispatch step adds no distance.
 
