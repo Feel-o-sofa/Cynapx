@@ -90,6 +90,9 @@ describe('P28-1: toCanonical transform behavior (key normalization)', () => {
     });
 });
 
+/** An exact qname in the remote project: the only kind resolved across projects. */
+const remoteQ = (name: string) => toCanonical(`/other/project/remote.ts#${name}`);
+
 function createRemoteDb(dbPath: string, qualifiedName: string): void {
     const db = new Database(dbPath);
     db.exec(`
@@ -126,7 +129,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
     it('reuses the same remote DB connection across resolve() calls within a batch, and closes it on endBatch', async () => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-cross-project-'));
         const remoteDbPath = path.join(tmpDir, 'remote.db');
-        createRemoteDb(remoteDbPath, 'remote.ts#sharedHelper');
+        createRemoteDb(remoteDbPath, remoteQ('sharedHelper'));
 
         const pathsModule = await import('../src/utils/paths');
         vi.spyOn(pathsModule, 'readRegistry').mockReturnValue([
@@ -148,11 +151,11 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
 
         resolver.beginBatch();
 
-        const id1 = resolver.resolve('sharedHelper', toCanonical('sharedHelper'));
-        const id2 = resolver.resolve('sharedHelper2', toCanonical('sharedHelper2'));
+        const id1 = resolver.resolve(remoteQ('sharedHelper'), remoteQ('sharedHelper'));
+        const id2 = resolver.resolve(remoteQ('sharedHelper2'), remoteQ('sharedHelper2'));
 
         expect(id1).toBeDefined();
-        // Second call doesn't match (different symbol name) but should not throw
+        // Second call doesn't match (no such symbol) but should not throw
         // and should reuse the cached connection.
         expect(id2).toBeUndefined();
 
@@ -172,7 +175,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
     it('M1: closes and evicts a cached connection when resolve() fails for that DB', async () => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-cross-project-'));
         const remoteDbPath = path.join(tmpDir, 'remote.db');
-        createRemoteDb(remoteDbPath, 'remote.ts#sharedHelper');
+        createRemoteDb(remoteDbPath, remoteQ('sharedHelper'));
 
         const pathsModule = await import('../src/utils/paths');
         vi.spyOn(pathsModule, 'readRegistry').mockReturnValue([
@@ -194,7 +197,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
         resolver.beginBatch();
 
         // First resolve succeeds and caches the connection.
-        expect(resolver.resolve('sharedHelper', toCanonical('sharedHelper'))).toBeDefined();
+        expect(resolver.resolve(remoteQ('sharedHelper'), remoteQ('sharedHelper'))).toBeDefined();
         const cache = (resolver as any).batchDbCache as Map<string, Database.Database>;
         const cachedDb = cache.get(remoteDbPath)!;
         expect(cachedDb.open).toBe(true);
@@ -204,7 +207,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
             throw new Error('disk I/O error');
         });
 
-        expect(resolver.resolve('sharedHelper', toCanonical('sharedHelper'))).toBeUndefined();
+        expect(resolver.resolve(remoteQ('sharedHelper'), remoteQ('sharedHelper'))).toBeUndefined();
 
         // The broken connection must be closed AND removed from the cache —
         // not leaked (pre-fix: deleted without close) nor kept (pre-fix:
@@ -214,7 +217,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
         expect(cachedDb.open).toBe(false);
 
         // The next resolve in the same batch reopens a fresh connection and succeeds.
-        expect(resolver.resolve('sharedHelper', toCanonical('sharedHelper'))).toBeDefined();
+        expect(resolver.resolve(remoteQ('sharedHelper'), remoteQ('sharedHelper'))).toBeDefined();
         expect(cache.get(remoteDbPath)?.open).toBe(true);
 
         resolver.endBatch();
@@ -224,7 +227,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
     it('still resolves correctly without beginBatch (open/close per call)', async () => {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-cross-project-'));
         const remoteDbPath = path.join(tmpDir, 'remote.db');
-        createRemoteDb(remoteDbPath, 'remote.ts#anotherHelper');
+        createRemoteDb(remoteDbPath, remoteQ('anotherHelper'));
 
         const pathsModule = await import('../src/utils/paths');
         vi.spyOn(pathsModule, 'readRegistry').mockReturnValue([
@@ -243,7 +246,7 @@ describe('O-3: CrossProjectResolver batch DB connection caching', () => {
         const nodeRepo = new NodeRepository(localDb);
 
         const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
-        const id = resolver.resolve('anotherHelper', toCanonical('anotherHelper'));
+        const id = resolver.resolve(remoteQ('anotherHelper'), remoteQ('anotherHelper'));
         expect(id).toBeDefined();
 
         localDb.close();
