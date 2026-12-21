@@ -12,7 +12,7 @@ import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
 import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
-import { toCanonical } from '../utils/paths';
+import { importPathKey, toCanonical } from '../utils/paths';
 import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
 
 /** Compiler options shared by every parse — identical to the former per-file ts.createProgram call. */
@@ -457,11 +457,12 @@ export class TypeScriptParser implements CodeParser {
 
             // 5. A module specifier that names a file of the project is a dependency on that file.
             const specifier = this.moduleSpecifierOf(node);
-            if (specifier && (/^\.{1,2}(\/|$)/.test(specifier.text) || this.resolution.mayBeAlias(specifier.text))) {
-                // `./sub/late.js`, `..` and `./late` (or its index file) by the name of the file or folder;
-                // an alias of `paths` or `baseUrl` the same way, by the last name of the specifier.
-                const target = path.basename(path.resolve(path.dirname(filePath), specifier.text));
-                importWords.add(target.toLowerCase()).add(target.replace(/\.[^.]+$/, '').toLowerCase());
+            if (specifier && /^\.{1,2}(\/|$)/.test(specifier.text)) {
+                // The whole path, which only one file or folder can have: `types` alone is in too many imports.
+                importWords.add(importPathKey(path.resolve(path.dirname(filePath), specifier.text)));
+            } else if (specifier) {
+                // An alias of `paths` or `baseUrl`: every path it could stand for.
+                for (const candidate of this.resolution.candidates(specifier.text)) importWords.add(importPathKey(candidate));
             }
             const imported = specifier && this.projectFileOf(specifier, sourceFile);
             if (imported && !importedFiles.has(imported)) {

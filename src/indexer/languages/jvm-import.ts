@@ -42,6 +42,7 @@ export function resolveJvmImport(importName: string, importerSource: string, abs
     const segments = importName.split('.');
     for (let n = segments.length; n >= 2; n--) {
         const type = segments[n - 1];
+        if (!/^[\w$]+$/.test(type)) continue; // `a.b.*`
         const pkg = segments.slice(0, n - 1);
         const found = new Set<string>();
         for (const root of roots) {

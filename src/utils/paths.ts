@@ -379,6 +379,11 @@ export function toCanonical(s: string): string {
     return res.toLowerCase().replace(/\/+/g, '/').replace(/\/$/, '');
 }
 
+/** A script file's canonical path without its extension: what `./late`, `./late.js` and `late.d.ts` have in common. */
+export function importPathKey(file: string): string {
+    return toCanonical(file).replace(/(\.d)?\.[cm]?[jt]sx?$/, '');
+}
+
 /** Default disk usage threshold in megabytes (1 GB). */
 export const DISK_THRESHOLD_MB = 1024;
 

@@ -101,7 +101,8 @@ export function resolvePhpImport(node: Parser.SyntaxNode, absFilePath: string): 
         return usedClasses(node).map(c => classFile(c, absFilePath)).filter((f): f is string => !!f);
     }
     const target = node.namedChildren[0] && includedPath(node.namedChildren[0], absFilePath);
-    if (!target) return [];
+    // `require 'x.php'` is looked up in PHP's include path, which is not known here.
+    if (!target || !path.isAbsolute(target)) return [];
     const file = path.resolve(target);
     try {
         return fs.statSync(file).isFile() && file !== path.resolve(absFilePath) ? [file] : [];

@@ -6,6 +6,9 @@
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 
+const DEFAULT_LIMIT = 100;
+const MAX_LIMIT = 1000;
+
 export const analyzeImpactHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         // M-4: validate args.qualified_name is a string
@@ -15,6 +18,10 @@ export const analyzeImpactHandler: ToolHandler = {
         if (args.max_depth !== undefined && !(typeof args.max_depth === 'number' && args.max_depth >= 0)) {
             return { isError: true, content: [{ type: 'text', text: 'Invalid argument: max_depth must be a number, 0 or more.' }] };
         }
+        if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit >= 1)) {
+            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: limit must be a positive integer.' }] };
+        }
+        const limit = Math.min(args.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
         // C-1: null guard for context
         const ctx = deps.getContext();
         if (!ctx || !ctx.graphEngine) {
@@ -27,7 +34,16 @@ export const analyzeImpactHandler: ToolHandler = {
         // or overrides are affected too, since they may run this code.
         const results = ctx.graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', maxDepth: depth, useCache: args.use_cache, dispatch: true });
         // The traversal starts at the symbol itself, which is not its own impact.
-        const formatted = results.filter(r => r.node.id !== node.id).map(r => {
+        // Order nearest first, and within the same distance highest fan_in first.
+        const impacted = results
+            .filter(r => r.node.id !== node.id)
+            .sort((a, b) =>
+                a.distance - b.distance
+                || (b.node.fan_in ?? 0) - (a.node.fan_in ?? 0)
+                || a.node.qualified_name.localeCompare(b.node.qualified_name)
+            );
+        const total = impacted.length;
+        const formatted = impacted.slice(0, limit).map(r => {
             const viaDispatch = r.path.some(step => step.edge?.edge_type === 'overrides' && step.edge.dynamic);
             return {
                 node: r.node.qualified_name,
@@ -36,6 +52,13 @@ export const analyzeImpactHandler: ToolHandler = {
                 ...(viaDispatch ? { via_dispatch: true } : {})
             };
         });
-        return { content: [{ type: "text", text: JSON.stringify(formatted, null, 2) }] };
+        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(formatted, null, 2) }];
+        if (total > formatted.length) {
+            content.push({
+                type: 'text',
+                text: `Showing ${formatted.length} of ${total} impacted symbols (${total - formatted.length} more omitted). Raise limit (at most ${MAX_LIMIT}) or lower max_depth to see others.`
+            });
+        }
+        return { content };
     }
 };

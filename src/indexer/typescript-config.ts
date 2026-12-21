@@ -13,8 +13,8 @@ export interface ResolutionConfig {
     options: ts.CompilerOptions;
     /** The config file the options came from; empty when the fixed options apply. */
     key: string;
-    /** True for a specifier that a `paths` pattern, or `baseUrl`, may turn into a file of the project. */
-    mayBeAlias(specifier: string): boolean;
+    /** The absolute paths (no extension fixed) a `paths` pattern or `baseUrl` may turn a specifier into; none for a plain package. */
+    candidates(specifier: string): string[];
 }
 
 /** The options of a config that decide where an import resolves to; everything else in a config is ignored. */
@@ -51,6 +51,27 @@ function globDirectory(configDir: string, pattern: string): string {
     return slash(path.resolve(configDir, ...literal));
 }
 
+/**
+ * Every path a specifier may stand for under `paths` (each matching pattern's
+ * targets, relative to `baseUrl` or else the config's folder) and under
+ * `baseUrl` itself. Relative specifiers are not aliases.
+ */
+function aliasCandidates(specifier: string, baseUrl: string | undefined, pathsBase: string, paths: Record<string, string[]> | undefined): string[] {
+    if (/^\.{0,2}(\/|$)/.test(specifier)) return [];
+    const out: string[] = [];
+    for (const [pattern, targets] of Object.entries(paths ?? {})) {
+        const star = pattern.indexOf('*');
+        const prefix = star < 0 ? pattern : pattern.slice(0, star);
+        const suffix = star < 0 ? '' : pattern.slice(star + 1);
+        const matches = star < 0 ? specifier === pattern : specifier.length >= pattern.length - 1 && specifier.startsWith(prefix) && specifier.endsWith(suffix);
+        if (!matches) continue;
+        const captured = star < 0 ? '' : specifier.slice(prefix.length, specifier.length - suffix.length);
+        for (const target of targets) out.push(path.resolve(baseUrl ?? pathsBase, target.replace('*', captured)));
+    }
+    if (baseUrl !== undefined) out.push(path.resolve(baseUrl, specifier));
+    return out;
+}
+
 const inside = (dir: string, file: string) => file === dir || file.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
 
 interface Entry {
@@ -73,7 +94,7 @@ export class TypeScriptConfigs {
     readonly fixed: ResolutionConfig;
 
     constructor(private readonly base: ts.CompilerOptions) {
-        this.fixed = { options: base, key: '', mayBeAlias: () => false };
+        this.fixed = { options: base, key: '', candidates: () => [] };
     }
 
     /** A new indexing batch: files may have appeared or changed since, so lookups start over. */
@@ -134,16 +155,15 @@ export class TypeScriptConfigs {
         const picked: Record<string, unknown> = {};
         for (const key of RESOLUTION_KEYS) if (options[key] !== undefined) picked[key] = options[key];
         const hasResolution = picked.baseUrl !== undefined || picked.paths !== undefined || picked.rootDirs !== undefined;
-        const patterns = Object.keys((picked.paths as Record<string, string[]> | undefined) ?? {}).map(p => p.split('*')[0]);
-        const raw = (parsed.raw ?? {}) as { include?: string[]; exclude?: string[]; files?: string[]; references?: Array<{ path: string }> };
+                const raw = (parsed.raw ?? {}) as { include?: string[]; exclude?: string[]; files?: string[]; references?: Array<{ path: string }> };
         const extended = ((parsed.options.configFile as ts.TsConfigSourceFile | undefined)?.extendedSourceFiles ?? []).map((f: string) => path.resolve(f));
         const config: LoadedConfig = {
             resolution: hasResolution
                 ? {
                     options: { ...this.base, ...picked } as ts.CompilerOptions,
                     key: slash(file),
-                    mayBeAlias: (specifier: string) => !/^\.{0,2}(\/|$)/.test(specifier)
-                        && (picked.baseUrl !== undefined || patterns.some(p => specifier.startsWith(p))),
+                    candidates: (specifier: string) => aliasCandidates(specifier, picked.baseUrl as string | undefined,
+                        (picked.pathsBasePath as string | undefined) ?? dir, picked.paths as Record<string, string[]> | undefined),
                 }
                 : this.fixed,
             includes: (raw.include ?? []).map(p => globDirectory(dir, p)),

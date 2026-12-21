@@ -19,7 +19,7 @@ import { DatabaseManager } from '../src/db/database';
 import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
-import { toCanonical } from '../src/utils/paths';
+import { importPathKey, toCanonical } from '../src/utils/paths';
 import type { DeltaGraph } from '../src/indexer/types';
 
 let dir: string;
@@ -485,9 +485,155 @@ describe('PHP: `use` through composer PSR-4 and `require` of a spelled-out path'
 
     it('resolves nothing for a project without composer.json, and nothing for a path that is not spelled out', async () => {
         const bare = fs.mkdtempSync(path.join(dir, 'php-bare-'));
-        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire $x;\n');
+        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire "package.json";\nrequire $x;\n');
         fs.writeFileSync(path.join(bare, 'b.php'), '<?php\n');
         const g = await parser.parse(path.join(bare, 'a.php'), 'c', 1);
         expect(g.edges.filter(e => e.edge_type === 'depends_on')).toEqual([]);
+    });
+});
+
+describe('TypeScript: imports through `paths`, `baseUrl` and linked workspace packages', () => {
+    let n = 0;
+    /** A fresh project folder with `files` written into it, and a parser of its own. */
+    function project(files: Record<string, string>) {
+        const root = fs.mkdtempSync(path.join(dir, `tsp${n++}-`));
+        for (const [name, src] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+            fs.writeFileSync(path.join(root, name), src);
+        }
+        const parser = new TypeScriptParser();
+        let version = 0;
+        return {
+            root,
+            async parse(file: string, newBatch = true): Promise<DeltaGraph> {
+                return parser.parse(path.join(root, file), 'c', newBatch ? ++version : version);
+            },
+        };
+    }
+    const rel = (root: string, q: string) => q.replace(toCanonical(root) + '/', '');
+    const deps = (root: string, g: DeltaGraph) => g.edges.filter(e => e.edge_type === 'depends_on').map(e => rel(root, e.to_qname)).sort();
+    const calls = (root: string, g: DeltaGraph) => g.edges.filter(e => e.edge_type === 'calls').map(e => rel(root, e.to_qname)).sort();
+    const lib = 'export function helper() { return 1; }\n';
+    const useAlias = (spec: string) => `import { helper } from '${spec}';\nexport const x = helper();\n`;
+
+    it('resolves `paths` aliases: the file edge and the call, and no package edge for the alias', async () => {
+        const p = project({
+            'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }',
+            'src/lib/x.ts': lib, 'src/app.ts': useAlias('@/lib/x'),
+        });
+        const g = await p.parse('src/app.ts');
+        expect(deps(p.root, g)).toEqual(['src/lib/x.ts']);
+        expect(calls(p.root, g)).toEqual(['src/lib/x.ts#helper']);
+    });
+
+    it('resolves a bare `baseUrl` import, and `extends` with comments and trailing commas in the config', async () => {
+        const p = project({
+            'base.json': '{\n  // shared\n  "compilerOptions": { "baseUrl": "src", "paths": { "~/*": ["lib/*",], }, },\n}\n',
+            'tsconfig.json': '{ "extends": "./base.json", /* none */ }',
+            'src/lib/y.ts': lib, 'src/app.ts': "import { helper } from 'lib/y';\nimport { helper as h2 } from '~/y';\nexport const x = [helper(), h2()];\n",
+        });
+        expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['src/lib/y.ts']);
+    });
+
+    it('reads jsconfig.json for JavaScript files', async () => {
+        const p = project({
+            'jsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "#/*": ["lib/*"] } } }',
+            'lib/z.js': 'export function helper() { return 1; }\n', 'app.js': useAlias('#/z'),
+        });
+        expect(deps(p.root, await p.parse('app.js'))).toEqual(['lib/z.js']);
+    });
+
+    it('leaves an alias to a missing file as a package edge and links nothing', async () => {
+        const p = project({
+            'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }',
+            'src/app.ts': useAlias('@/lib/missing'),
+        });
+        expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['package:@/lib/missing']);
+    });
+
+    it('lets an alias shadow a package of the same name inside its config only', async () => {
+        const p = project({
+            'shimmed/tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "lodash": ["shim/lodash.ts"] } } }',
+            'shimmed/shim/lodash.ts': lib, 'shimmed/app.ts': useAlias('lodash'),
+            'plain/app.ts': useAlias('lodash'),
+            'node_modules/lodash/index.d.ts': 'export function helper(): number;\n',
+        });
+        expect(deps(p.root, await p.parse('shimmed/app.ts'))).toEqual(['shimmed/shim/lodash.ts']);
+        expect(deps(p.root, await p.parse('plain/app.ts', false))).toEqual(['package:lodash']);
+    });
+
+    it('keeps two configs of one repository apart, in one batch and one parser', async () => {
+        const config = '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }';
+        const p = project({
+            'packages/a/tsconfig.json': config, 'packages/a/src/util.ts': lib, 'packages/a/src/app.ts': useAlias('@/util'),
+            'packages/b/tsconfig.json': config, 'packages/b/src/util.ts': lib, 'packages/b/src/app.ts': useAlias('@/util'),
+        });
+        const a = await p.parse('packages/a/src/app.ts');
+        const b = await p.parse('packages/b/src/app.ts', false);
+        const a2 = await p.parse('packages/a/src/app.ts', false);
+        expect(deps(p.root, a)).toEqual(['packages/a/src/util.ts']);
+        expect(deps(p.root, b)).toEqual(['packages/b/src/util.ts']);
+        expect(deps(p.root, a2)).toEqual(['packages/a/src/util.ts']);
+        expect(calls(p.root, b)).toEqual(['packages/b/src/util.ts#helper']);
+    });
+
+    it('takes the settings from the referenced config of a Vite-style solution tsconfig', async () => {
+        const p = project({
+            'tsconfig.json': '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./tsconfig.node.json" }] }',
+            'tsconfig.app.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } }, "include": ["src"] }',
+            'tsconfig.node.json': '{ "include": ["vite.config.ts"] }',
+            'src/c/x.ts': lib, 'src/app.ts': useAlias('@/c/x'),
+        });
+        expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['src/c/x.ts']);
+    });
+
+    it('follows a workspace package linked into node_modules when it is inside the repository, and not one outside it', async () => {
+        const p = project({
+            '.git/HEAD': 'ref: refs/heads/main\n',
+            'packages/core/package.json': '{ "name": "@app/core", "main": "src/index.ts" }',
+            'packages/core/src/index.ts': lib,
+            'apps/web/app.ts': useAlias('@app/core'),
+            'apps/web/other.ts': useAlias('@outside/lib'),
+        });
+        const outside = fs.mkdtempSync(path.join(dir, 'outside-'));
+        fs.writeFileSync(path.join(outside, 'package.json'), '{ "name": "@outside/lib", "main": "index.ts" }');
+        fs.writeFileSync(path.join(outside, 'index.ts'), lib);
+        try {
+            fs.mkdirSync(path.join(p.root, 'node_modules/@app'), { recursive: true });
+            fs.mkdirSync(path.join(p.root, 'node_modules/@outside'), { recursive: true });
+            fs.symlinkSync(path.join(p.root, 'packages/core'), path.join(p.root, 'node_modules/@app/core'), 'junction');
+            fs.symlinkSync(outside, path.join(p.root, 'node_modules/@outside/lib'), 'junction');
+        } catch {
+            return; // links cannot be made here
+        }
+        expect(deps(p.root, await p.parse('apps/web/app.ts'))).toEqual(['packages/core/src/index.ts']);
+        expect(deps(p.root, await p.parse('apps/web/other.ts', false))).toEqual(['package:@outside/lib']);
+    });
+
+    it('reports every path an alias could stand for in importWords, so a file created later is linked; a plain package is not', async () => {
+        const p = project({
+            'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*", "generated/*"] } } }',
+            'src/app.ts': useAlias('@/lib/Late') + "import { other } from 'lodash';\nexport const y = other;\n",
+        });
+        const g = await p.parse('src/app.ts');
+        expect(g.importWords).toContain(importPathKey(path.join(p.root, 'src/lib/Late')));
+        expect(g.importWords).toContain(importPathKey(path.join(p.root, 'generated/lib/Late')));
+        // baseUrl makes `lodash` a candidate too: the file `<root>/lodash`.
+        expect(g.importWords!.filter(w => w.includes('lodash'))).toEqual([importPathKey(path.join(p.root, 'lodash'))]);
+    });
+
+    it('has no alias words without a config', async () => {
+        const p = project({ 'src/app.ts': useAlias('@/lib/Late') });
+        expect((await p.parse('src/app.ts')).importWords).toEqual([]);
+    });
+
+    it('sees an edited tsconfig in the next batch', async () => {
+        const p = project({
+            'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*"] } } }',
+            'src/a/x.ts': lib, 'src/b/x.ts': lib, 'src/app.ts': useAlias('@/x'),
+        });
+        expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['package:@/x']);
+        fs.writeFileSync(path.join(p.root, 'tsconfig.json'), '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/b/*"] } } }');
+        expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['src/b/x.ts']);
     });
 });

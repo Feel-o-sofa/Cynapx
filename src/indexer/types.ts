@@ -52,7 +52,8 @@ export interface DeltaGraph {
     testSpecs?: TestSpec[];  // P7
     /**
      * Lowercase words of the file's import statements that may name a file of
-     * the project, found or not. When a file of that name appears, the imports
+     * the project, found or not; in TypeScript and JavaScript, where the path
+     * is known, its importPathKey(). When a file of that name appears, the imports
      * of this one are resolved again.
      */
     importWords?: string[];

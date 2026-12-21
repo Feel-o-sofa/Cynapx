@@ -15,8 +15,15 @@ import { requireEngine } from './_utils.js';
  * declares no such rule. So an undeclared project is told that first, and
  * the heuristic check runs only when asked for (`include_heuristic: true`).
  */
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 500;
+
 export const checkArchitectureViolationsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
+        if (args?.limit !== undefined && !(Number.isInteger(args.limit) && args.limit >= 1)) {
+            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: limit must be a positive integer.' }] };
+        }
+        const limit = Math.min(args?.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
         const ctx = deps.getContext();
         if (!ctx) {
             return { content: [{ type: 'text', text: 'Error: No active project. Run initialize_project first.' }], isError: true };
@@ -37,12 +44,27 @@ export const checkArchitectureViolationsHandler: ToolHandler = {
             return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
         }
 
-        const violations = await archEngine.checkViolations();
+        const allViolations = await archEngine.checkViolations();
+        // Declared (custom) rule violations come before built-in heuristic ones.
+        const sorted = [...allViolations].sort((a, b) =>
+            Number(b.policyId.startsWith('custom:')) - Number(a.policyId.startsWith('custom:'))
+        );
+        const violations = sorted.slice(0, limit);
         const payload: Record<string, unknown> = { declared, violations, customRulesLoaded: archEngine.hasCustomRules };
         if (!declared) {
             payload.heuristic = true;
             payload.note = 'No architecture is declared: these come from layers inferred from paths and names, not from declared rules.';
         }
-        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+        const content: ToolResult['content'] = [{ type: 'text', text: JSON.stringify(payload, null, 2) }];
+        if (sorted.length > violations.length) {
+            const byPolicy = new Map<string, number>();
+            for (const v of sorted) byPolicy.set(v.policyId, (byPolicy.get(v.policyId) ?? 0) + 1);
+            const breakdown = [...byPolicy.entries()].map(([id, n]) => `${id}: ${n}`).join(', ');
+            content.push({
+                type: 'text',
+                text: `Showing ${violations.length} of ${sorted.length} violations (${sorted.length - violations.length} more omitted; by policy: ${breakdown}). Raise limit (at most ${MAX_LIMIT}) to see more.`
+            });
+        }
+        return { content };
     }
 };
