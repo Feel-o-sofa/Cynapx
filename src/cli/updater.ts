@@ -288,21 +288,46 @@ export async function update(app: string, log: (text: string) => void): Promise<
     removeOldVersions(app, previous ? [dir, previous.dir] : [dir]);
 }
 
+const MAX_LOG_BYTES = 256 * 1024;
+
+/** Formats an updater failure without duplicating stderr already in err.message. */
+export function formatUpdateError(err: unknown): string {
+    const msg = String((err as any)?.message ?? err).trimEnd();
+    const stderr = (err as any)?.stderr ? String((err as any).stderr).trim() : '';
+    if (!stderr || msg.includes(stderr)) return msg;
+    return `${msg}\n${stderr.slice(-2000)}`;
+}
+
+/** Appends a timestamped entry to update.log, deduplicating consecutive identical messages and capping file size. */
+export function appendUpdateLog(logFile: string, text: string, maxBytes = MAX_LOG_BYTES): boolean {
+    const trimmed = text.trimEnd();
+    if (fs.existsSync(logFile)) {
+        const existing = fs.readFileSync(logFile, 'utf8');
+        if (existing.trimEnd().endsWith(trimmed)) return false;
+        if (Buffer.byteLength(existing, 'utf8') > maxBytes) {
+            const keep = Math.floor(maxBytes / 2);
+            const tail = existing.slice(-keep);
+            const nl = tail.indexOf('\n');
+            fs.writeFileSync(logFile, nl >= 0 ? tail.slice(nl + 1) : tail, 'utf8');
+        }
+    }
+    fs.appendFileSync(logFile, `${new Date().toISOString()} ${trimmed}\n`, 'utf8');
+    return true;
+}
+
 async function main(): Promise<void> {
     const app = appDir();
     fs.mkdirSync(app, { recursive: true });
     const logFile = path.join(app, 'update.log');
     const log = (text: string) => {
         // Without a network every check fails the same way; once is enough.
-        if (fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').trimEnd().endsWith(text.trimEnd())) return;
-        const line = `${new Date().toISOString()} ${text}`;
-        fs.appendFileSync(logFile, `${line}\n`);
-        console.error(line);
+        if (!appendUpdateLog(logFile, text)) return;
+        console.error(`${new Date().toISOString()} ${text.trimEnd()}`);
     };
     try {
         await exclusively(app, () => update(app, log));
     } catch (err: any) {
-        log(`update failed: ${err?.message ?? err}${err?.stderr ? `\n${String(err.stderr).slice(-2000)}` : ''}`);
+        log(`update failed: ${formatUpdateError(err)}`);
         process.exitCode = 1;
     }
 }
