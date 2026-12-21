@@ -286,6 +286,22 @@ describe('through the update pipeline', () => {
         } finally { manager.dispose(); }
     });
 
+    it('scopes a call to the file a Rust `use` names, where the name alone would be ambiguous', async () => {
+        const { root, manager, db, pipeline } = await index({});
+        try {
+            const w = (name: string, src: string) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), src); };
+            w('Cargo.toml', '[package]\nname = "x"\n');
+            w('src/lib.rs', 'mod a;\nmod b;\nmod c;\n');
+            w('src/a.rs', 'pub fn helper() {}\n');
+            w('src/b.rs', 'pub fn helper() {}\n');
+            w('src/c.rs', 'use crate::b::helper;\npub fn run() { helper(); }\n');
+            const names = ['lib', 'a', 'b', 'c'].map(n => path.join(root, 'src', `${n}.rs`));
+            await pipeline.processBatch(names.map(f => ({ event: 'ADD' as const, file_path: f, commit: 'c' })), 1);
+            expect((db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'calls'`).all() as { f: string; t: string }[])
+                .map(r => `${path.basename(r.f.split('#')[0])}#${tail(r.f)} -> ${path.basename(r.t.split('#')[0])}#${tail(r.t)}`)).toEqual(['c.rs#run -> b.rs#helper']);
+        } finally { manager.dispose(); }
+    });
+
     it('moves an annotation on a nested Python function to its new qualified name', async () => {
         const { root, manager, db, pipeline } = await index({ 'n.py': 'def outer():\n    def inner():\n        return 1\n    return inner()\n' });
         try {
@@ -345,5 +361,133 @@ describe('TypeScript and JavaScript: imports of files of the project', () => {
             'node_modules/somepkg/index.ts': 'export const x = 1;\n',
         });
         expect(d).toEqual(['package:somepkg']);
+    });
+});
+
+describe('Rust: `use` of a module of the crate depends on its file', () => {
+    let crate: string;
+    // `mod x;` lists both files it may be in, and the pipeline drops the one that does not exist.
+    const rel = (g: DeltaGraph) => [...new Set(g.edges.filter(e => e.edge_type === 'depends_on' && !e.to_qname.startsWith('crate:'))
+        .filter(e => fs.existsSync(path.join(crate, e.to_qname.replace(toCanonical(crate) + '/', ''))))
+        .map(e => e.to_qname.replace(toCanonical(crate) + '/', '')))].sort();
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(crate, name)), { recursive: true });
+        fs.writeFileSync(path.join(crate, name), src);
+    };
+    const parseRs = (name: string) => parser.parse(path.join(crate, name), 'c', 1);
+
+    beforeAll(() => {
+        crate = fs.mkdtempSync(path.join(dir, 'crate-'));
+        write('Cargo.toml', '[package]\nname = "x"\n');
+        write('src/lib.rs', 'mod a;\nmod b;\nuse a::inner::X;\nuse std::collections::HashMap;\nuse serde::Serialize;\npub fn root() {}\n');
+        write('src/a.rs', 'use crate::b::Item;\nuse super::root;\nuse self::inner::X;\nuse crate::b::{helper as h, Other, self};\nuse crate::missing::Thing;\nmod inner;\n');
+        write('src/a/inner.rs', 'use super::super::b::Item;\npub struct X;\n');
+        write('src/b/mod.rs', 'pub struct Item;\npub fn helper() {}\npub struct Other;\nuse crate::a::*;\n');
+    });
+
+    it('resolves `crate::`, `self::`, `super::`, groups, aliases and wildcards by walking mod files', async () => {
+        expect(rel(await parseRs('src/a.rs'))).toEqual(['src/a/inner.rs', 'src/b/mod.rs', 'src/lib.rs'].sort());
+        expect(rel(await parseRs('src/a/inner.rs'))).toEqual(['src/b/mod.rs']);
+        expect(rel(await parseRs('src/b/mod.rs'))).toEqual(['src/a.rs']);
+    });
+
+    it('resolves a 2018 path through a child module, and nothing for std or other crates', async () => {
+        // `mod a; mod b;` give src/a.rs and src/b/mod.rs; only `use a::inner::X` reaches src/a/inner.rs.
+        expect(rel(await parseRs('src/lib.rs'))).toEqual(['src/a.rs', 'src/a/inner.rs', 'src/b/mod.rs']);
+    });
+
+    it('an unknown module resolves to the deepest file that exists, not to a guess', async () => {
+        const g = await parseRs('src/a.rs');
+        expect(rel(g)).not.toContain('src/missing.rs');
+    });
+
+    it('makes no file edge for a file outside src, and none when lib.rs and main.rs both exist for a root item', async () => {
+        write('src/bin/tool.rs', 'use crate::b::Item;\nfn main() {}\n');
+        expect(rel(await parseRs('src/bin/tool.rs'))).toEqual([]);
+        write('src/main.rs', 'fn main() {}\n');
+        write('src/c.rs', 'use crate::root_item;\n');
+        expect(rel(await parseRs('src/c.rs'))).toEqual([]);
+        fs.rmSync(path.join(crate, 'src/main.rs'));
+    });
+});
+
+describe('Java and Kotlin: an import of a type of the project depends on its file', () => {
+    let root: string;
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+        fs.writeFileSync(path.join(root, name), src);
+    };
+    // Qualified names are lower case.
+    const files = async (name: string) => (await parser.parse(path.join(root, name), 'c', 1)).edges
+        .filter(e => e.edge_type === 'depends_on' && e.to_qname.startsWith(toCanonical(root)))
+        .map(e => e.to_qname.replace(toCanonical(root) + '/', '')).sort();
+
+    beforeAll(() => {
+        root = fs.mkdtempSync(path.join(dir, 'jvm-'));
+        write('src/main/java/a/b/C.java', 'package a.b;\npublic class C { public static class In {} public static void f() {} }\n');
+        write('src/main/java/a/b/D.java', 'package a.b;\npublic class D {}\n');
+        write('src/main/java/a/x/Main.java', 'package a.x;\nimport a.b.C;\nimport a.b.C.In;\nimport static a.b.C.f;\nimport a.b.*;\nimport java.util.List;\nimport a.b.Missing;\npublic class Main {}\n');
+        write('src/test/java/a/x/MainTest.java', 'package a.x;\nimport a.b.D;\nimport a.x.Main;\nclass MainTest {}\n');
+        write('src/main/kotlin/k/Util.kt', 'package k\nclass Util\nfun helper() {}\n');
+        write('src/main/kotlin/k/Other.kt', 'package k\nclass Elsewhere\n');
+        write('src/main/kotlin/k/User.kt', 'package k\nimport k.Util\nimport k.Elsewhere\nimport k.helper\nimport a.b.C\nimport kotlin.io.*\nclass User\n');
+        write('src/main/java/dup/One.java', 'package dup;\npublic class One {}\n');
+        write('src/main/kotlin/dup/One.kt', 'package dup;\nclass One\n');
+        write('src/main/java/dup/Use.java', 'package dup;\nimport dup.One;\nclass Use {}\n');
+    });
+
+    it('Java: finds the file of a type, of a nested type and of a static member, and nothing for a wildcard, a library or a missing type', async () => {
+        expect(await files('src/main/java/a/x/Main.java')).toEqual(['src/main/java/a/b/c.java']);
+    });
+
+    it('Java: a test imports from main, and its own package-mate file by name', async () => {
+        expect(await files('src/test/java/a/x/MainTest.java')).toEqual(['src/main/java/a/b/d.java', 'src/main/java/a/x/main.java']);
+    });
+
+    it('Kotlin: finds a file declaring the type, also a Java one; a function, a library and a type in another file give none', async () => {
+        expect(await files('src/main/kotlin/k/User.kt')).toEqual(['src/main/java/a/b/c.java', 'src/main/kotlin/k/util.kt']);
+    });
+
+    it('two files that could be the one give no edge', async () => {
+        expect(await files('src/main/java/dup/Use.java')).toEqual([]);
+    });
+
+    it('a file without a package gives no edge, and the existing name edges stay', async () => {
+        write('loose/Loose.java', 'import a.b.C;\nclass Loose {}\n');
+        const g = await parser.parse(path.join(root, 'loose/Loose.java'), 'c', 1);
+        expect(g.edges.filter(e => e.edge_type === 'depends_on').map(e => e.to_qname)).toEqual(['a.b.C']);
+    });
+});
+
+describe('PHP: `use` through composer PSR-4 and `require` of a spelled-out path', () => {
+    let root: string;
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+        fs.writeFileSync(path.join(root, name), src);
+    };
+    const files = async (name: string) => (await parser.parse(path.join(root, name), 'c', 1)).edges
+        .filter(e => e.edge_type === 'depends_on').map(e => e.to_qname.replace(toCanonical(root) + '/', '')).sort();
+
+    beforeAll(() => {
+        root = fs.mkdtempSync(path.join(dir, 'php-'));
+        write('composer.json', JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/', 'App\\Models\\': ['models/', 'more/'] } }, 'autoload-dev': { 'psr-4': { 'Tests\\': 'tests/' } } }));
+        write('app/Service/Mailer.php', '<?php\nnamespace App\\Service;\nclass Mailer {}\n');
+        write('models/User.php', '<?php\nnamespace App\\Models;\nclass User {}\n');
+        write('app/Models/User.php', '<?php\nnamespace App\\Models;\nclass User {}\n');
+        write('app/helpers.php', '<?php\nfunction h() {}\n');
+        write('lib/x.php', '<?php\n');
+        write('app/Main.php', '<?php\nnamespace App;\nuse App\\Service\\Mailer;\nuse App\\Models\\{User, Missing};\nuse Vendor\\Pkg\\Thing;\nuse function App\\helpers\\f;\nuse App\\Service\\Mailer as M2;\nrequire __DIR__ . \'/helpers.php\';\nrequire_once dirname(__DIR__) . \'/lib/x.php\';\ninclude \'helpers.php\';\nrequire $dynamic;\nclass Main {}\n');
+    });
+
+    it('resolves a class by the PSR-4 prefix (the longest first, directories in order) and a path spelled with __DIR__ or dirname()', async () => {
+        expect(await files('app/Main.php')).toEqual(['app/helpers.php', 'app/service/mailer.php', 'lib/x.php', 'models/user.php']);
+    });
+
+    it('resolves nothing for a project without composer.json, and nothing for a path that is not spelled out', async () => {
+        const bare = fs.mkdtempSync(path.join(dir, 'php-bare-'));
+        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire $x;\n');
+        fs.writeFileSync(path.join(bare, 'b.php'), '<?php\n');
+        const g = await parser.parse(path.join(bare, 'a.php'), 'c', 1);
+        expect(g.edges.filter(e => e.edge_type === 'depends_on')).toEqual([]);
     });
 });

@@ -7,6 +7,8 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
+import { resolvePhpImport } from './php-import';
+import { toCanonical } from '../../utils/paths';
 
 /** True if the enclosing class looks like a PHPUnit test class (`FooTest` / extends TestCase). */
 function isTestClass(cls: Parser.SyntaxNode): boolean {
@@ -62,7 +64,17 @@ export const phpDescriptor: LanguageDescriptor = {
             .replace(/^\s*(?:\/\/|#)\s?/gm, '')
             .trim();
     },
-    resolveImport(node, fromQName, edges, captureName) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath) {
+        if (captureName?.startsWith('import')) {
+            // A class imported by `use` (through composer's PSR-4 map) or a file that `require` spells out.
+            if (!absFilePath) return;
+            for (const file of new Set(resolvePhpImport(node, absFilePath).map(toCanonical))) {
+                if (!edges.some(e => e.edge_type === 'depends_on' && e.from_qname === fromQName && e.to_qname === file)) {
+                    edges.push({ from_qname: fromQName, to_qname: file, edge_type: 'depends_on', dynamic: false });
+                }
+            }
+            return;
+        }
         if (captureName?.startsWith('relation')) {
             edges.push({
                 from_qname: fromQName,

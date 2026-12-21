@@ -7,6 +7,8 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
+import { resolveJvmImport } from './jvm-import';
+import { toCanonical } from '../../utils/paths';
 
 /** True if a function_declaration carries a `@Test` annotation (JUnit / kotlin.test). */
 function hasTestAnnotation(fn: Parser.SyntaxNode): boolean {
@@ -87,7 +89,7 @@ export const kotlinDescriptor: LanguageDescriptor = {
             .replace(/^\s*\/\/\s?/gm, '')
             .trim();
     },
-    resolveImport(node, fromQName, edges, captureName) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath) {
         const text = node.text;
 
         if (captureName === 'relation.inherits') {
@@ -104,6 +106,11 @@ export const kotlinDescriptor: LanguageDescriptor = {
                 edge_type: 'depends_on',
                 dynamic: false
             });
+            const file = absFilePath && resolveJvmImport(text, node.tree.rootNode.text, absFilePath);
+            // One edge per file, however many of its types are imported.
+            if (file && !edges.some(e => e.edge_type === 'depends_on' && e.from_qname === fromQName && e.to_qname === toCanonical(file))) {
+                edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false });
+            }
         }
     },
     extractTestSpecs(root, filePath, fileQname): TestSpec[] {
