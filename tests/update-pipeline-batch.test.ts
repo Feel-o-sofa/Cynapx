@@ -30,6 +30,7 @@ function makeMockNodeRepo() {
     return {
         getNodeIdsByFilePath: vi.fn().mockReturnValue([]),
         getNodesByFilePath: vi.fn().mockReturnValue([]),
+        getNodeByQualifiedName: vi.fn().mockReturnValue(undefined),
         deleteNodesByFilePath: vi.fn(),
         createNode: vi.fn().mockImplementation(() => nextId++),
     } as any;
