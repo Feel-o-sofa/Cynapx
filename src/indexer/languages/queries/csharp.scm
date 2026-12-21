@@ -8,4 +8,4 @@
 (base_list [(identifier) (qualified_name) (predefined_type) (generic_name)] @relation.inherits)
 
 (invocation_expression function: [(identifier) (member_access_expression name: (identifier))] @call.name) @call.expr
-(using_directive [(identifier) (qualified_name)] @import.name) @import.def
+(using_directive [(identifier) (qualified_name)] @import.name)

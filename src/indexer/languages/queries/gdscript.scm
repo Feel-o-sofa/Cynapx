@@ -2,4 +2,4 @@
 (function_definition name: (name) @function.name) @function.def
 (signal_statement name: (name) @event.name) @event.def
 (call) @call.expr
-(extends_statement) @import.def
+(extends_statement) @import.extends

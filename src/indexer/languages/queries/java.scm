@@ -10,4 +10,4 @@
 (extends_interfaces (type_list [(type_identifier) (scoped_type_identifier) (generic_type)] @relation.inherits))
 
 (method_invocation name: (identifier) @call.name) @call.expr
-(import_declaration [(scoped_identifier) (identifier)] @import.name) @import.def
+(import_declaration [(scoped_identifier) (identifier)] @import.name)

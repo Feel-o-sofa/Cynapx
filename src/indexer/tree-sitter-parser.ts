@@ -104,8 +104,11 @@ export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefine
 export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const types = new Map<string, string>();
     const bounds = typeParameterBounds(defNode);
+    // Go writes a generic type's arguments in brackets: `s *Stack[int]` is a Stack.
+    // Elsewhere brackets mean a collection (Python `List[X]`), which is not typed here.
+    const isGo = defNode.childForFieldName('parameters')?.namedChildren.some(c => c.type === 'parameter_declaration') ?? false;
     for (const [name, raw] of parameterRawTypes(defNode)) {
-        const typeName = namedType(raw);
+        const typeName = namedType(isGo ? raw.replace(/^(\*?\w+(?:\.\w+)?)\[.*\]$/s, '$1') : raw);
         // `r: &R` with `R: Repo`: a type parameter is typed by its bound.
         if (typeName) types.set(name, bounds.get(typeName) ?? typeName);
     }
