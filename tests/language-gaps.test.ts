@@ -285,6 +285,22 @@ describe('through the update pipeline', () => {
         } finally { manager.dispose(); }
     });
 
+    it('scopes a call to the file a Rust `use` names, where the name alone would be ambiguous', async () => {
+        const { root, manager, db, pipeline } = await index({});
+        try {
+            const w = (name: string, src: string) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), src); };
+            w('Cargo.toml', '[package]\nname = "x"\n');
+            w('src/lib.rs', 'mod a;\nmod b;\nmod c;\n');
+            w('src/a.rs', 'pub fn helper() {}\n');
+            w('src/b.rs', 'pub fn helper() {}\n');
+            w('src/c.rs', 'use crate::b::helper;\npub fn run() { helper(); }\n');
+            const names = ['lib', 'a', 'b', 'c'].map(n => path.join(root, 'src', `${n}.rs`));
+            await pipeline.processBatch(names.map(f => ({ event: 'ADD' as const, file_path: f, commit: 'c' })), 1);
+            expect((db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'calls'`).all() as { f: string; t: string }[])
+                .map(r => `${path.basename(r.f.split('#')[0])}#${tail(r.f)} -> ${path.basename(r.t.split('#')[0])}#${tail(r.t)}`)).toEqual(['c.rs#run -> b.rs#helper']);
+        } finally { manager.dispose(); }
+    });
+
     it('moves an annotation on a nested Python function to its new qualified name', async () => {
         const { root, manager, db, pipeline } = await index({ 'n.py': 'def outer():\n    def inner():\n        return 1\n    return inner()\n' });
         try {
@@ -390,5 +406,38 @@ describe('Java and Kotlin: an import of a type of the project depends on its fil
         write('loose/Loose.java', 'import a.b.C;\nclass Loose {}\n');
         const g = await parser.parse(path.join(root, 'loose/Loose.java'), 'c', 1);
         expect(g.edges.filter(e => e.edge_type === 'depends_on').map(e => e.to_qname)).toEqual(['a.b.C']);
+    });
+});
+
+describe('PHP: `use` through composer PSR-4 and `require` of a spelled-out path', () => {
+    let root: string;
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+        fs.writeFileSync(path.join(root, name), src);
+    };
+    const files = async (name: string) => (await parser.parse(path.join(root, name), 'c', 1)).edges
+        .filter(e => e.edge_type === 'depends_on').map(e => e.to_qname.replace(toCanonical(root) + '/', '')).sort();
+
+    beforeAll(() => {
+        root = fs.mkdtempSync(path.join(dir, 'php-'));
+        write('composer.json', JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/', 'App\\Models\\': ['models/', 'more/'] } }, 'autoload-dev': { 'psr-4': { 'Tests\\': 'tests/' } } }));
+        write('app/Service/Mailer.php', '<?php\nnamespace App\\Service;\nclass Mailer {}\n');
+        write('models/User.php', '<?php\nnamespace App\\Models;\nclass User {}\n');
+        write('app/Models/User.php', '<?php\nnamespace App\\Models;\nclass User {}\n');
+        write('app/helpers.php', '<?php\nfunction h() {}\n');
+        write('lib/x.php', '<?php\n');
+        write('app/Main.php', '<?php\nnamespace App;\nuse App\\Service\\Mailer;\nuse App\\Models\\{User, Missing};\nuse Vendor\\Pkg\\Thing;\nuse function App\\helpers\\f;\nuse App\\Service\\Mailer as M2;\nrequire __DIR__ . \'/helpers.php\';\nrequire_once dirname(__DIR__) . \'/lib/x.php\';\ninclude \'helpers.php\';\nrequire $dynamic;\nclass Main {}\n');
+    });
+
+    it('resolves a class by the PSR-4 prefix (the longest first, directories in order) and a path spelled with __DIR__ or dirname()', async () => {
+        expect(await files('app/Main.php')).toEqual(['app/helpers.php', 'app/service/mailer.php', 'lib/x.php', 'models/user.php']);
+    });
+
+    it('resolves nothing for a project without composer.json, and nothing for a path that is not spelled out', async () => {
+        const bare = fs.mkdtempSync(path.join(dir, 'php-bare-'));
+        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire $x;\n');
+        fs.writeFileSync(path.join(bare, 'b.php'), '<?php\n');
+        const g = await parser.parse(path.join(bare, 'a.php'), 'c', 1);
+        expect(g.edges.filter(e => e.edge_type === 'depends_on')).toEqual([]);
     });
 });
