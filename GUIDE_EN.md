@@ -267,7 +267,7 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 
 **Query-time pass-through.** Agents that already compute embeddings with their own model can pass a pre-computed `query_embedding` array to `search_symbols`. The server skips re-embedding and searches directly with the supplied vector — it must come from the same model and method the index was embedded with (the server adds no instruction prefix to it). Supplying a vector enables semantic search even without `semantic: true`.
 
-> **Re-indexing after a provider or model change.** Stored embeddings record the model/method name (`embedding_metadata.model_name`) and dimension. When you switch providers, models, pooling methods, or dimensions, Cynapx automatically recreates the vector table on dimension mismatch and re-embeds stale vectors on the next refresh — no `purge_index` required.
+> **Re-indexing after a provider or model change.** Stored embeddings record the model/method name (`embedding_metadata.model_name`) and dimension. When you switch providers, models, pooling methods, or dimensions, restart the server and Cynapx automatically recreates the vector table on dimension mismatch and re-embeds stale vectors in the background — no `purge_index` required.
 
 ### 2.7 Tool Profiles
 
@@ -1143,7 +1143,7 @@ LOW confidence (1 of 1 shown):
 
 #### `get_hotspots`
 
-Rank the top 20 symbols by a chosen complexity or coupling metric.
+Rank the top symbols by a chosen complexity or coupling metric.
 
 **Parameters:**
 
@@ -1151,8 +1151,9 @@ Rank the top 20 symbols by a chosen complexity or coupling metric.
 |------|------|---------|-------------|
 | `metric` | string | required | One of: `cyclomatic`, `fan_in`, `fan_out`, `loc` |
 | `threshold` | number | `0` | Only include symbols with a metric value above this threshold |
+| `limit` | number | `20` | Maximum number of symbols to return (at most `200`) |
 
-**Returns:** Top 20 symbols sorted descending by the chosen metric.
+**Returns:** Top `limit` symbols sorted descending by the chosen metric.
 
 **Example call:**
 
