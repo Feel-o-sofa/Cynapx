@@ -8,6 +8,8 @@ import { ToolHandler, ToolResult } from './_types.js';
 
 const ALLOWED_METRICS = ['cyclomatic', 'fan_in', 'fan_out', 'loc'] as const;
 type AllowedMetric = typeof ALLOWED_METRICS[number];
+const DEFAULT_LIMIT = 20;
+const MAX_LIMIT = 200;
 
 export const getHotspotsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -21,13 +23,25 @@ export const getHotspotsHandler: ToolHandler = {
         if (args.threshold !== undefined && (typeof args.threshold !== 'number' || Number.isNaN(args.threshold))) {
             return { isError: true, content: [{ type: 'text', text: 'Invalid argument: threshold must be a number.' }] };
         }
+        if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit >= 1)) {
+            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: limit must be a positive integer.' }] };
+        }
+        const limit = Math.min(args.limit ?? DEFAULT_LIMIT, MAX_LIMIT);
+        const threshold = args.threshold || 0;
         // C-1: null guard for context
         const ctx = deps.getContext();
         if (!ctx || !ctx.dbManager) {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const db = ctx.dbManager.getDb();
-        const hotspots = db.prepare(`SELECT qualified_name, symbol_type, ${args.metric} FROM nodes WHERE ${args.metric} >= ? ORDER BY ${args.metric} DESC LIMIT 20`).all(args.threshold || 0);
-        return { content: [{ type: "text", text: JSON.stringify(hotspots, null, 2) }] };
+        const hotspots = db.prepare(`SELECT qualified_name, symbol_type, ${args.metric} FROM nodes WHERE ${args.metric} >= ? ORDER BY ${args.metric} DESC LIMIT ?`).all(threshold, limit);
+        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(hotspots, null, 2) }];
+        if (hotspots.length === limit) {
+            const { total } = db.prepare(`SELECT COUNT(*) AS total FROM nodes WHERE ${args.metric} >= ?`).get(threshold) as { total: number };
+            if (total > limit) {
+                content.push({ type: 'text', text: `Showing the top ${limit} of ${total}. Raise limit (at most ${MAX_LIMIT}) or threshold to see others.` });
+            }
+        }
+        return { content };
     }
 };

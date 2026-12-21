@@ -66,7 +66,7 @@ export interface ArchitectureViolation {
  * ArchitectureEngine detects violations of architectural policies.
  */
 export class ArchitectureEngine {
-    private cycleCache: { timestamp: number; cycles: number[][] } | null = null;
+    private cycleCache: { timestamp: number; generation: number; cycles: number[][] } | null = null;
     private customRules: ArchRule[] | null = null;
 
     private policies: ArchitecturePolicy[] = [
@@ -231,8 +231,9 @@ export class ArchitectureEngine {
     }
 
     private detectCycles(): number[][] {
-        // Return cached result if fresh (< 60 seconds)
-        if (this.cycleCache && (Date.now() - this.cycleCache.timestamp < 60_000)) {
+        // Return cached result if fresh (< 60 seconds, and nothing indexed since)
+        const generation = this.graphEngine.generation;
+        if (this.cycleCache && this.cycleCache.generation === generation && (Date.now() - this.cycleCache.timestamp < 60_000)) {
             return this.cycleCache.cycles;
         }
 
@@ -296,7 +297,7 @@ export class ArchitectureEngine {
             }
         }
 
-        this.cycleCache = { timestamp: Date.now(), cycles };
+        this.cycleCache = { timestamp: Date.now(), generation, cycles };
         return cycles;
     }
 

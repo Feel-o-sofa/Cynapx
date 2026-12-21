@@ -44,7 +44,8 @@ export const getAnnotationsHandler: ToolHandler = {
         const params: any[] = [];
         if (hasQname) {
             conditions.push('node_qname = ?');
-            params.push(args.qualified_name);
+            // An annotation can outlive its symbol: then the name is used as given.
+            params.push(ctx.graphEngine.getNodeByQualifiedName(args.qualified_name)?.qualified_name ?? args.qualified_name);
         }
         if (hasKind) {
             conditions.push('kind = ?');

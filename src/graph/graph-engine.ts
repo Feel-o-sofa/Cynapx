@@ -154,7 +154,12 @@ export class GraphEngine {
         return this._edgeRepo;
     }
 
+    private _generation = 0;
+    /** Changes whenever the graph was written: results computed under another value are stale. */
+    public get generation(): number { return this._generation; }
+
     public invalidateCache(): void {
+        this._generation++;
         this.impactCache = new LRUCache<string, { timestamp: number, results: TraversalResult[] }>(5_000);
         this.nodeCache = new LRUCache<number, CodeNode>(10_000);
         this.qnameCache = new LRUCache<string, CodeNode>(10_000);

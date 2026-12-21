@@ -48,7 +48,7 @@ export const getRelatedTestsHandler: ToolHandler = {
         const db = graphEngine.nodeRepo.getDb();
         const specs = db.prepare(
             'SELECT title, assertions, file_path, start_line FROM test_specs WHERE target_qname = ?'
-        ).all(args.qualified_name) as { title: string; assertions: string; file_path: string; start_line: number }[];
+        ).all(node.qualified_name) as { title: string; assertions: string; file_path: string; start_line: number }[];
 
         if (node.symbol_type !== 'file') {
             const fileSpecs = db.prepare(

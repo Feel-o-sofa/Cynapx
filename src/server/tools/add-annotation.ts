@@ -32,17 +32,18 @@ export const addAnnotationHandler: ToolHandler = {
 
         const db = ctx.graphEngine.nodeRepo.getDb();
 
-        // Check the node exists
-        const existing = db.prepare('SELECT id FROM nodes WHERE qualified_name = ?').get(args.qualified_name);
-        if (!existing) {
+        // Saved under the stored name, whichever spelling was given, so that
+        // every reader finds it.
+        const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
+        if (!node) {
             return { isError: true, content: [{ type: 'text', text: `Symbol not found: ${args.qualified_name}. The annotation was not saved.` }] };
         }
 
         db.prepare(
             'INSERT INTO annotations (node_qname, kind, body, author) VALUES (?, ?, ?, ?)'
-        ).run(args.qualified_name, args.kind, args.body, author);
+        ).run(node.qualified_name, args.kind, args.body, author);
 
         const preview = args.body.slice(0, 50);
-        return { content: [{ type: 'text', text: `Annotation added to \`${args.qualified_name}\`: [${args.kind}] ${preview}` }] };
+        return { content: [{ type: 'text', text: `Annotation added to \`${node.qualified_name}\`: [${args.kind}] ${preview}` }] };
     }
 };

@@ -114,25 +114,24 @@ export class EdgeRepository {
     }
 
     /**
-     * Returns incoming edges for a node, including the caller's qualified_name via JOIN.
-     * Avoids N+1 getNodeById calls in get_callers.
+     * Callers of a node, with their qualified names (one JOIN, no N+1): incoming
+     * call edges only, not the file's `defines`, nor subclasses' `inherits`.
      */
-    /** Callers of a node: incoming `calls` edges only (not the file's `defines`, nor subclasses' `inherits`). */
     public getIncomingEdgesWithCallerNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
         if (!this._inWithCallerStmt) {
             this._inWithCallerStmt = this.db.prepare(
                 `SELECT n.qualified_name, e.call_site_line
                  FROM edges e
                  LEFT JOIN nodes n ON n.id = e.from_id
-                 WHERE e.to_id = ? AND e.edge_type = 'calls'`
+                 WHERE e.to_id = ? AND e.edge_type IN ('calls', 'dynamic_calls')`
             );
         }
         return this._inWithCallerStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null }[];
     }
 
     /**
-     * Returns outgoing edges for a node, including the callee's qualified_name via JOIN.
-     * Avoids N+1 getNodeById calls in get_callees.
+     * Callees of a node, with their qualified names (one JOIN, no N+1): outgoing
+     * call edges only, not what it `defines`, `contains` or `inherits`.
      */
     public getOutgoingEdgesWithCalleeNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
         if (!this._outWithCalleeStmt) {
@@ -140,7 +139,7 @@ export class EdgeRepository {
                 `SELECT n.qualified_name, e.call_site_line
                  FROM edges e
                  LEFT JOIN nodes n ON n.id = e.to_id
-                 WHERE e.from_id = ?`
+                 WHERE e.from_id = ? AND e.edge_type IN ('calls', 'dynamic_calls')`
             );
         }
         return this._outWithCalleeStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null }[];

@@ -359,12 +359,12 @@ export class NodeRepository {
             const likeFilter = filterClauses.length > 0 ? `AND ${filterClauses.join(' AND ')}` : '';
             const stmt = this.db.prepare(`
                 SELECT * FROM nodes n 
-                WHERE n.qualified_name LIKE ? 
+                WHERE n.qualified_name LIKE ? ESCAPE '\\'
                 ${likeFilter}
                 ORDER BY length(n.qualified_name) ASC
                 LIMIT ?
             `);
-            const rows = stmt.all(`%${sanitizedQuery}%`, ...params.slice(1));
+            const rows = stmt.all(`%${sanitizedQuery.replace(/[\\%_]/g, c => `\\${c}`)}%`, ...params.slice(1));
             return rows.map(row => this.mapRowToNode(row));
         }
     }

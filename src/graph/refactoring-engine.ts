@@ -69,7 +69,7 @@ export class RefactoringEngine {
             direction: 'incoming',
             maxDepth: 5,
             useCache: true
-        });
+        }).filter(r => r.node.id !== node.id); // the traversal starts at the symbol itself
 
         const risk = this.calculateRisk(node, impact);
         const reasons = this.getRiskReasons(node, impact);
@@ -121,7 +121,8 @@ export class RefactoringEngine {
             steps.push(`2. [Preparation] Ensure unit tests cover all direct callers (${node.fan_in} nodes).`);
         }
 
-        steps.push(`4. [Verification] Run full integration tests, focusing on: ${impact.slice(0, 3).map(i => i.node.qualified_name).join(', ')}...`);
+        const focus = impact.slice(0, 3).map(i => i.node.qualified_name).join(', ');
+        steps.push(`4. [Verification] Run full integration tests${focus ? `, focusing on: ${focus}${impact.length > 3 ? '...' : ''}` : ''}.`);
         steps.push(`5. [Cleanup] Update documentation and historical context via 'backfill_history'.`);
 
         return steps;

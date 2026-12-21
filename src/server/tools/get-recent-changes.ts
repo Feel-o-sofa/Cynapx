@@ -84,6 +84,10 @@ export const getRecentChangesHandler: ToolHandler = {
             return tb - ta;
         }).slice(0, limit);
 
+        if (sorted.length === 0 && cutoffMs !== null && rows.length > 0) {
+            return { content: [{ type: 'text', text: `No changes in the last ${args.since_days} day(s). Older commits are recorded; raise since_days to see them.` }] };
+        }
+
         if (sorted.length === 0) {
             return { content: [{ type: 'text', text: 'No recent changes found. Run `backfill_history` first to populate commit history.' }] };
         }

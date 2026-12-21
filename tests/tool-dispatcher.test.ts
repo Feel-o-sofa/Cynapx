@@ -917,11 +917,10 @@ describe('executeTool: add_annotation', () => {
     it('inserts the annotation and returns a preview on success', async () => {
         const runMock = vi.fn();
         const db = {
-            prepare: vi.fn()
-                .mockReturnValueOnce({ get: vi.fn().mockReturnValue({ id: 1 }) }) // node exists check
-                .mockReturnValueOnce({ run: runMock }), // insert
+            prepare: vi.fn().mockReturnValueOnce({ run: runMock }), // insert
         };
-        const result = await executeTool('add_annotation', { qualified_name: 'a#b', kind: 'gotcha', body: 'retry limit is 3 not 5' }, makeDepsWithDb(db));
+        const graph = { getNodeByQualifiedName: vi.fn().mockReturnValue({ id: 1, qualified_name: 'a#b' }) };
+        const result = await executeTool('add_annotation', { qualified_name: 'a#b', kind: 'gotcha', body: 'retry limit is 3 not 5' }, makeDepsWithDb(db, graph));
         expect(result.isError).toBeUndefined();
         expect(runMock).toHaveBeenCalledWith('a#b', 'gotcha', 'retry limit is 3 not 5', 'agent');
         expect(result.content[0].text).toMatch(/Annotation added to `a#b`: \[gotcha\]/);
