@@ -71,6 +71,17 @@ export class LockHeldError extends Error {
     }
 }
 
+/** Returns true when `pid` is alive (EPERM means alive under another user/privilege). */
+function isPidAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err: any) {
+        return err?.code === 'EPERM';
+    }
+}
+
 /**
  * Manages project-specific session locks to ensure a single host per project.
  */
@@ -104,10 +115,8 @@ export class LockManager {
         } catch {
             return null;
         }
-        // PID liveness (process.kill(pid, 0) throws ESRCH for a dead process).
-        try {
-            process.kill(lock.pid, 0);
-        } catch {
+        // PID liveness (ESRCH = dead; EPERM = alive under another user/privilege).
+        if (!isPidAlive(lock.pid)) {
             return null;
         }
         // Heartbeat freshness — a stale heartbeat (with PID possibly reused)
@@ -134,10 +143,10 @@ export class LockManager {
             const lock: LockInfo = JSON.parse(data);
 
             // Check if process is alive
-            try {
-                process.kill(lock.pid, 0);
+            if (isPidAlive(lock.pid)) {
                 return lock;
-            } catch (e: any) {
+            }
+            {
                 // PID is dead — but re-read to guard against TOCTOU
                 log.error(`[*] Stale lock detected (PID ${lock.pid} is dead). Cleaning up residual files...`);
 
@@ -201,12 +210,10 @@ export class LockManager {
                 const retryData = fs.readFileSync(this.lockPath, 'utf8');
                 const retryLock: LockInfo = JSON.parse(retryData);
                 // Re-run liveness on the recovered lock.
-                try {
-                    process.kill(retryLock.pid, 0);
+                if (isPidAlive(retryLock.pid)) {
                     return retryLock;
-                } catch {
-                    // PID dead — fall through to genuine cleanup below.
                 }
+                // PID dead — fall through to genuine cleanup below.
             } catch {
                 // Still unparseable after the retry — treat as genuinely corrupt.
             }

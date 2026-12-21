@@ -95,6 +95,22 @@ describe('LockManager.probeProjectLock (A-9 refuse-on-live-Host primitive)', () 
         LockManager.probeProjectLock(projectDir);
         expect(fs.existsSync(lockPath)).toBe(true);
     });
+
+    it('treats EPERM from process.kill(pid, 0) as an alive process', () => {
+        writeLock(projectDir, { pid: 999999 });
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
+            const err: any = new Error('Operation not permitted');
+            err.code = 'EPERM';
+            throw err;
+        });
+        try {
+            const lock = LockManager.probeProjectLock(projectDir);
+            expect(lock).not.toBeNull();
+            expect(lock!.pid).toBe(999999);
+        } finally {
+            killSpy.mockRestore();
+        }
+    });
 });
 
 describe('VACUUM INTO online backup (A-9 backup mechanism)', () => {
@@ -168,5 +184,24 @@ describe('cynapx-admin restore error handling', () => {
         expect(res2.status).toBe(1);
         expect(res2.stderr).toMatch(/Invalid backup-meta\.json/);
         expect(res2.stderr).not.toMatch(/TypeError/);
+    });
+
+    it('reports real node/edge counts in inspect for a legacy DB without index_metadata', () => {
+        const cynapxDir = path.join(fakeHome, '.cynapx');
+        fs.mkdirSync(cynapxDir, { recursive: true });
+        const dbPath = getDatabasePath(projectDir);
+        const db = new Database(dbPath);
+        db.exec('CREATE TABLE nodes (id INTEGER PRIMARY KEY, qualified_name TEXT); CREATE TABLE edges (id INTEGER PRIMARY KEY);');
+        db.exec("INSERT INTO nodes VALUES (1, 'a.ts#f'), (2, 'a.ts#g'); INSERT INTO edges VALUES (1);");
+        db.close();
+        fs.writeFileSync(path.join(cynapxDir, 'registry.json'), JSON.stringify([
+            { name: path.basename(projectDir), path: projectDir, db_path: dbPath, last_accessed_at: new Date().toISOString() },
+        ]));
+
+        const res = runAdmin(['inspect', path.basename(projectDir)]);
+        const plain = res.stdout.replace(/\x1b\[[0-9;]*m/g, '');
+        expect(res.status).toBe(0);
+        expect(plain).toMatch(/Nodes:\s+2/);
+        expect(plain).toMatch(/Edges:\s+1/);
     });
 });
