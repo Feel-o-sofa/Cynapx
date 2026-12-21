@@ -3,16 +3,8 @@
 exports[`tree-sitter parser — Go (sample.go) > snapshot: all captures 1`] = `
 [
   {
-    "name": "import.def",
-    "text": ""fmt"",
-  },
-  {
     "name": "import.name",
     "text": ""fmt"",
-  },
-  {
-    "name": "import.def",
-    "text": ""strings"",
   },
   {
     "name": "import.name",

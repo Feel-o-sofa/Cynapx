@@ -1,0 +1,208 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ *
+ * Symbol and edge extraction for declarations the tree-sitter languages used
+ * to miss or to name twice: Rust impl blocks, Java and Kotlin anonymous
+ * classes, enums, records and structs, Go generics, Python nested functions.
+ * Each case also states what must not appear, since a wrong node or edge
+ * misleads callers more than a missing one.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { TreeSitterParser } from '../src/indexer/tree-sitter-parser';
+import { createDefaultParser } from '../src/indexer/default-parser';
+import { DatabaseManager } from '../src/db/database';
+import { NodeRepository } from '../src/db/node-repository';
+import { EdgeRepository } from '../src/db/edge-repository';
+import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { toCanonical } from '../src/utils/paths';
+import type { DeltaGraph } from '../src/indexer/types';
+
+let dir: string;
+const parser = new TreeSitterParser();
+
+beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-gaps-')); });
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+async function parse(name: string, src: string): Promise<DeltaGraph> {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, src);
+    return parser.parse(file, 'c', 1);
+}
+
+/** Member path after `#` of every non-file node, lowercase as qualified names are. */
+const symbols = (g: DeltaGraph) => g.nodes.filter(n => n.symbol_type !== 'file').map(n => n.qualified_name.slice(n.qualified_name.indexOf('#') + 1));
+const tail = (q: string) => (q.includes('#') ? q.slice(q.indexOf('#') + 1) : q);
+/** "from -> to" of every edge of a type; qualified names are cut to their member path. */
+const edges = (g: DeltaGraph, type: string) => g.edges.filter(e => e.edge_type === type).map(e => `${tail(e.from_qname)} -> ${tail(e.to_qname)}`);
+const duplicates = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);
+
+describe('Rust impl blocks', () => {
+    it('qualifies methods of a generic impl by the type name and adds no node of its own', async () => {
+        const g = await parse('rs1.rs', 'pub struct S<T> { v: T }\nimpl<T: Clone> S<T> {\n    pub fn get(&self) -> T { self.v.clone() }\n}\n');
+        expect(symbols(g).sort()).toEqual(['s', 's.get']);
+        expect(symbols(g).filter(s => s.includes('<'))).toEqual([]);
+    });
+
+    it('keeps the struct\'s own line range and visibility when impl blocks follow it', async () => {
+        const g = await parse('rs2.rs', 'pub struct S { v: i32 }\nimpl S { fn a(&self) {} }\nimpl Default for S { fn default() -> Self { S { v: 0 } } }\n');
+        expect(duplicates(symbols(g))).toEqual([]);
+        const s = g.nodes.find(n => n.qualified_name.endsWith('#s'))!;
+        expect([s.start_line, s.end_line, s.visibility]).toEqual([1, 1, 'public']);
+    });
+
+    it('gives the type, not the impl block, the implements edge', async () => {
+        const g = await parse('rs3.rs', 'trait Shape { fn area(&self) -> f64; }\nstruct Sq<T>(T);\nstruct Ref;\nimpl<T> Shape for Sq<T> { fn area(&self) -> f64 { 1.0 } }\nimpl Shape for &Ref { fn area(&self) -> f64 { 1.0 } }\n');
+        expect(edges(g, 'implements').sort()).toEqual(['ref -> Shape', 'sq -> Shape']);
+        expect(symbols(g)).toContain('sq.area');
+        expect(symbols(g)).toContain('ref.area');
+    });
+
+    it('starts the implements edge of a type inside a module at the module-qualified type', async () => {
+        const g = await parse('rs4.rs', 'mod m {\n    pub trait T {}\n    pub struct S;\n    impl T for S {}\n}\n');
+        expect(symbols(g)).toContain('m.s');
+        expect(edges(g, 'implements')).toEqual(['m.s -> T']);
+    });
+
+    it('still qualifies methods of an impl for a type declared in another file', async () => {
+        const g = await parse('rs5.rs', 'use crate::model::Repo;\nimpl Repo { pub fn load(&self) {} }\nfn load() {}\n');
+        expect(g.nodes.filter(n => n.symbol_type === 'function').map(n => tail(n.qualified_name)).sort()).toEqual(['load', 'repo.load']);
+        expect(g.nodes.filter(n => n.symbol_type === 'class')).toEqual([]);
+    });
+});
+
+describe('Java and Kotlin anonymous classes', () => {
+    it('does not give an anonymous class\'s method the name of the enclosing type\'s method', async () => {
+        const g = await parse('Anon.java', 'public class B {\n  void go() {}\n  public void run() {\n    Runnable r = new Runnable() { public void run() { go(); } };\n  }\n}\n');
+        expect(symbols(g).sort()).toEqual(['b', 'b.go', 'b.run']);
+        // The call inside the anonymous method belongs to the method that creates it.
+        expect(edges(g, 'calls')).toEqual(['b.run -> b.go']);
+    });
+
+    it('keeps real nested and local classes', async () => {
+        const g = await parse('Nest.java', 'public class O {\n  class In { void a() {} }\n  static class SN { void b() {} }\n}\n');
+        expect(symbols(g).sort()).toEqual(['o', 'o.in', 'o.in.a', 'o.sn', 'o.sn.b']);
+    });
+
+    it('does the same for a Kotlin object expression', async () => {
+        const g = await parse('anon.kt', 'class K {\n    fun go() {}\n    fun run() {\n        val r = object : Runnable { override fun run() { go() } }\n    }\n}\n');
+        expect(duplicates(symbols(g))).toEqual([]);
+        expect(symbols(g).sort()).toEqual(['k', 'k.go', 'k.run']);
+    });
+});
+
+describe('enums, records and structs', () => {
+    it('indexes Java enums and records as classes that own their methods', async () => {
+        const g = await parse('Types.java', 'public enum Level implements Ranked { LOW; public int w() { return 1; } }\npublic record Point(int x, int y) implements Ranked { public int sum() { return x + y; } }\ninterface Ranked {}\n');
+        expect(symbols(g).sort()).toEqual(['level', 'level.w', 'point', 'point.sum', 'ranked']);
+        expect(g.nodes.filter(n => /#(level|point)$/.test(n.qualified_name)).map(n => n.symbol_type)).toEqual(['class', 'class']);
+        expect(edges(g, 'implements').sort()).toEqual(['level -> Ranked', 'point -> Ranked']);
+    });
+
+    it('indexes C# structs, enums and records, with a record struct', async () => {
+        const g = await parse('Types.cs', 'namespace N;\npublic record R(int A) { public int Sum() => A; }\npublic record struct RS(int A);\npublic struct S : IDisposable { public void M() { } }\npublic enum E { A, B }\n');
+        expect(symbols(g).sort()).toEqual(['e', 'r', 'r.sum', 'rs', 's', 's.m']);
+        expect(edges(g, 'inherits')).toEqual(['s -> IDisposable']);
+    });
+
+    it('indexes PHP enums that implement an interface, without orphaning their methods', async () => {
+        const g = await parse('Status.php', '<?php\ninterface HasLabel {}\nenum Status: string implements HasLabel { case A = "a"; public function label(): string { return "x"; } }\nfunction label() {}\n');
+        expect(symbols(g).sort()).toEqual(['haslabel', 'label', 'status', 'status.label']);
+        expect(edges(g, 'implements')).toEqual(['status -> HasLabel']);
+    });
+});
+
+describe('Go', () => {
+    it('types a local built from a generic composite literal like a plain one', async () => {
+        const g = await parse('gen.go', 'package main\ntype Stack[T any] struct{ items []T }\nfunc (s *Stack[T]) Push(x T) {}\ntype Plain struct{}\nfunc (p *Plain) Push() {}\nfunc a() { s := &Stack[int]{}; s.Push(1) }\nfunc b() { p := &Plain{}; p.Push() }\n');
+        expect(edges(g, 'calls').sort()).toEqual(['a -> Stack.Push', 'b -> Plain.Push']);
+    });
+
+    it('does not turn an import into a symbol, and still records the dependency once', async () => {
+        const g = await parse('imp.go', 'package main\nimport (\n  "fmt"\n  alias "github.com/x/y"\n)\nfunc run() { fmt.Println() }\n');
+        expect(symbols(g)).toEqual(['run']);
+        const deps = g.edges.filter(e => e.edge_type === 'depends_on').map(e => `${e.from_qname.includes('#') ? tail(e.from_qname) : 'file'} -> ${e.to_qname}`);
+        expect(deps.sort()).toEqual([`file -> package:fmt`, `file -> package:github.com/x/y`]);
+    });
+});
+
+describe('Python nested functions and super()', () => {
+    it('keeps same-named nested functions of different functions apart', async () => {
+        const g = await parse('nest.py', 'def a():\n    def wrapper():\n        return 1\n    return wrapper()\ndef b():\n    def wrapper():\n        return 2\n    return wrapper()\n');
+        expect(symbols(g).sort()).toEqual(['a', 'a.wrapper', 'b', 'b.wrapper']);
+        expect(edges(g, 'calls').sort()).toEqual(['a -> a.wrapper', 'b -> b.wrapper']);
+    });
+
+    it('resolves a call between sibling nested functions and qualifies a method\'s nested function', async () => {
+        const g = await parse('sib.py', 'def outer():\n    def one():\n        return two()\n    def two():\n        return 1\n    return one()\nclass C:\n    def m(self):\n        def inner():\n            return 1\n        return inner()\n')
+        expect(symbols(g).sort()).toEqual(['c', 'c.m', 'c.m.inner', 'outer', 'outer.one', 'outer.two']);
+        expect(edges(g, 'calls').sort()).toEqual(['c.m -> c.m.inner', 'outer -> outer.one', 'outer.one -> outer.two']);
+    });
+
+    it('keeps the members of a class inside a function under the class', async () => {
+        const g = await parse('local_class.py', 'def outer():\n    class C:\n        def m(self):\n            def helper(): pass\n            helper()\n');
+        const own = g.nodes.filter(n => n.symbol_type !== 'file').map(n => n.qualified_name.split('#')[1]);
+        expect(own).toEqual(['outer', 'c', 'c.m', 'c.m.helper']);
+    });
+
+    it('does not resolve a bare call in a nested function to a method of the enclosing class', async () => {
+        const g = await parse('bare.py', 'class C:\n    def helper(self): pass\n    def m(self):\n        def inner():\n            return helper()\n        return inner()\n');
+        expect(edges(g, 'calls')).not.toContain('c.m.inner -> c.helper');
+    });
+
+    it('makes no edge to `super` itself and keeps the edge to the base method', async () => {
+        const g = await parse('sup.py', 'class A:\n    def helper(self): pass\nclass B(A):\n    def helper(self):\n        super().helper()\n');
+        expect(edges(g, 'calls')).toEqual(['b.helper -> A.helper']);
+    });
+});
+
+describe('through the update pipeline', () => {
+    async function index(files: Record<string, string>) {
+        const root = fs.mkdtempSync(path.join(dir, 'proj-'));
+        for (const [name, src] of Object.entries(files)) fs.writeFileSync(path.join(root, name), src);
+        const manager = new DatabaseManager(':memory:');
+        const db = manager.getDb();
+        const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+        (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+        return { root, manager, db, pipeline };
+    }
+    const callPairs = (db: any) => (db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'calls'`).all() as { f: string; t: string }[])
+        .map(r => `${tail(r.f)} -> ${tail(r.t)}`).sort();
+
+    it('links a method call through a generic constructor\'s return type', async () => {
+        const { root, manager, db, pipeline } = await index({ 'g.go': 'package main\ntype Pair[K any] struct{ k K }\nfunc (p Pair[K]) String() string { return "" }\nfunc NewPair[K any](k K) *Pair[K] { return &Pair[K]{k} }\nfunc run() { p := NewPair(1); p.String() }\n' });
+        try {
+            await pipeline.processBatch([{ event: 'ADD', file_path: path.join(root, 'g.go'), commit: 'c' }], 1);
+            expect(callPairs(db)).toEqual(['run -> newpair', 'run -> pair.string']);
+        } finally { manager.dispose(); }
+    });
+
+    it('links a call into a Rust impl of a type from another file, and the implements edge from the type', async () => {
+        const { root, manager, db, pipeline } = await index({
+            'model.rs': 'pub trait Shape { fn area(&self) -> f64; }\npub struct Sq;\n',
+            'imp.rs': 'use crate::model::{Shape, Sq};\nimpl Shape for Sq { fn area(&self) -> f64 { 1.0 } }\n',
+        });
+        try {
+            await pipeline.processBatch(['model.rs', 'imp.rs'].map(f => ({ event: 'ADD' as const, file_path: path.join(root, f), commit: 'c' })), 1);
+            const nodes = (db.prepare('SELECT qualified_name AS q, symbol_type AS t FROM nodes').all() as { q: string; t: string }[]).map(r => `${r.t} ${tail(r.q)}`);
+            expect(nodes).toContain('function sq.area');
+            expect(nodes.filter(n => n.startsWith('class'))).toEqual(['class sq']);
+        } finally { manager.dispose(); }
+    });
+
+    it('moves an annotation on a nested Python function to its new qualified name', async () => {
+        const { root, manager, db, pipeline } = await index({ 'n.py': 'def outer():\n    def inner():\n        return 1\n    return inner()\n' });
+        try {
+            const file = path.join(root, 'n.py');
+            const legacy = toCanonical(`${file}#inner`);
+            db.prepare('INSERT INTO annotations (node_qname, kind, body, author, created_at, commit_hash) VALUES (?, ?, ?, ?, ?, ?)').run(legacy, 'note', 'keep me', 'test', 1, null);
+            await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1);
+            const rows = db.prepare('SELECT node_qname AS q FROM annotations').all() as { q: string }[];
+            expect(rows.map(r => tail(r.q))).toEqual(['outer.inner']);
+        } finally { manager.dispose(); }
+    });
+});

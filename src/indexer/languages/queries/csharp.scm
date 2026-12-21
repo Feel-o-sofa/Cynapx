@@ -1,5 +1,8 @@
 (class_declaration (identifier) @class.name) @class.def
 (interface_declaration (identifier) @interface.name) @interface.def
+(struct_declaration (identifier) @class.name) @class.def
+(enum_declaration (identifier) @class.name) @class.def
+(record_declaration (identifier) @class.name) @class.def
 (method_declaration (identifier) @function.name parameters: (parameter_list) @function.params) @function.def
 
 (base_list [(identifier) (qualified_name) (predefined_type) (generic_name)] @relation.inherits)
