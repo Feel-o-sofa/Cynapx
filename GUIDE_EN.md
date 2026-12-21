@@ -260,14 +260,14 @@ Cynapx's semantic layer (vector search, `find_similar_symbols`, and the optional
 |----------|-----------|---------------|-------|
 | `openai` | native `fetch` → `/v1/embeddings` | `text-embedding-3-small` (1536) | Compatible with OpenAI, Azure OpenAI, vLLM, LM Studio |
 | `ollama` | native `fetch` → `localhost:11434/api/embed` | `nomic-embed-text` (768) | Fully local |
-| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Default under `full`. Runs `scripts/cynapx_embedder.py`, which ships with Cynapx, under `python3` or `python`. Needs `torch` and `transformers` 4.53 or later: `pip install -r scripts/requirements-ml.txt` in the Cynapx folder. The model (`jinaai/jina-code-embeddings-0.5b`, at a pinned revision) is downloaded from Hugging Face on the first start. Without Python or these packages search stays keyword-only; the Docker image has Python but not the packages. |
+| `jina-sidecar` | Python sidecar | `jina-code-embeddings` (896) | Default under `full`. Runs `scripts/cynapx_embedder.py`, which ships with Cynapx, under `python3` or `python`. Needs `torch` and `transformers` 4.53 or later: `pip install -r scripts/requirements-ml.txt` in the Cynapx folder. The model (`jinaai/jina-code-embeddings-0.5b`, at a pinned revision, last-token pooling with `nl2code` instructions) is downloaded from Hugging Face on the first start. Without Python or these packages search stays keyword-only; the Docker image has Python but not the packages. |
 | `null` | — | — | Disables semantic features; default under `frontier` |
 
 **Per project.** The provider is chosen per server process from these variables — set them in each project's MCP server `env` block to use different providers per project.
 
-**Query-time pass-through.** Agents that already compute embeddings with their own model can pass a pre-computed `query_embedding` array to `search_symbols`. The server skips re-embedding and searches directly with the supplied vector — keeping the query in the agent's own model space and avoiding cross-model mismatch. Supplying a vector enables semantic search even without `semantic: true`.
+**Query-time pass-through.** Agents that already compute embeddings with their own model can pass a pre-computed `query_embedding` array to `search_symbols`. The server skips re-embedding and searches directly with the supplied vector — it must come from the same model and method the index was embedded with (the server adds no instruction prefix to it). Supplying a vector enables semantic search even without `semantic: true`.
 
-> **Re-indexing after a provider change.** Stored embeddings are produced by whichever provider was active at index time. If you switch providers (or dimensions), run `purge_index` then `initialize_project` to regenerate embeddings consistently.
+> **Re-indexing after a provider or model change.** Stored embeddings record the model/method name (`embedding_metadata.model_name`) and dimension. When you switch providers, models, pooling methods, or dimensions, Cynapx automatically recreates the vector table on dimension mismatch and re-embeds stale vectors on the next refresh — no `purge_index` required.
 
 ### 2.7 Tool Profiles
 
@@ -1048,8 +1048,8 @@ Analyze the graph to surface implicit architectural conventions — patterns tha
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `threshold` | number | `0.8` | Minimum consistency ratio (0.0–1.0) for a pattern to be reported |
-| `min_count` | number | `3` | Minimum occurrences before treating a pattern as a policy |
+| `threshold` | number | `0.9` | Minimum consistency ratio (0.0–1.0) for a pattern to be reported |
+| `min_count` | number | `5` | Minimum occurrences before treating a pattern as a policy |
 
 **Returns:** Array of `{ policy_id, description, confidence, examples[] }`.
 
@@ -1312,7 +1312,7 @@ Ordered steps:
 
 > † **`full` profile only** — hidden under the default `frontier` profile ([§2.7](#27-tool-profiles)).
 
-Export a subgraph (or the full project graph) as a Mermaid diagram and structured JSON.
+Export a subgraph (or the full project graph) as `json` (with an embedded Mermaid diagram), `graphml`, or `dot` (Graphviz).
 
 **Parameters:**
 
@@ -1320,8 +1320,9 @@ Export a subgraph (or the full project graph) as a Mermaid diagram and structure
 |------|------|---------|-------------|
 | `root_qname` | string | — | Root symbol. Omit to export the full project graph |
 | `max_depth` | number | `2` | Hops from root to include |
+| `format` | `"json"` \| `"graphml"` \| `"dot"` | `"json"` | Output format |
 
-**Returns:** Mermaid `graph LR` diagram + `{ nodes[], edges[] }` JSON.
+**Returns:** Formatted graph output (`json` with Mermaid `graph LR` summary, `graphml`, or `dot`).
 
 **Example call:**
 
@@ -1768,17 +1769,19 @@ Policies with high confidence (> 0.9) are good candidates for Architecture Decis
 **`registry.json` format (excerpt):**
 
 ```json
-{
-  "projects": [
-    {
-      "name": "my-project",
-      "path": "/home/user/my-project",
-      "hash": "a3f9e1d2",
-      "registeredAt": "2026-03-15T10:22:00Z",
-      "lastIndexed": "2026-04-17T14:32:11Z"
-    }
-  ]
-}
+[
+  {
+    "name": "my-project",
+    "path": "/home/user/my-project",
+    "db_path": "/home/user/.cynapx/a3f9e1d2_v2.db",
+    "last_indexed_at": "2026-04-17T14:32:11Z",
+    "last_accessed_at": "2026-04-17T14:32:11Z",
+    "node_count": 4821,
+    "edge_count": 18302,
+    "cynapx_version": "4.11.0",
+    "status": "ok"
+  }
+]
 ```
 
 **`audit.log` format (NDJSON, one entry per line):**
@@ -1857,7 +1860,7 @@ rm -rf /path/to/Cynapx
 | Rust | `.rs` | Functions, structs, traits, impls, lifetimes (as annotations). |
 | GDScript | `.gd` | Classes, functions (Godot Engine 4.x). |
 
-TypeScript is the most feature-complete provider — it uses the full compiler API rather than Tree-sitter alone, which means type-resolved edges (e.g., resolving a method call through an interface to its concrete implementation) are available only for TypeScript projects.
+TypeScript uses the full TypeScript Compiler API rather than Tree-sitter alone; Tree-sitter languages also resolve typed variables, return values, and interface/trait/base-class dispatch for `get_callers` and `analyze_impact`.
 
 ---
 
@@ -1867,23 +1870,22 @@ Cynapx supports adding new languages via the `LanguageProvider` extension point.
 
 ### Interface
 
-Implement the `LanguageProvider` interface defined in the Cynapx source (`src/language/LanguageProvider.ts`):
+Implement the `LanguageProvider` interface defined in `src/indexer/types.ts`:
 
 ```typescript
 interface LanguageProvider {
-  // File extensions this provider handles (e.g. ['.rb', '.rbw'])
+  // File extensions this provider handles (lower-case, no leading dot, e.g. ['rb', 'rake'])
   extensions: string[];
+  languageName: string;
 
-  // Parse a file and return symbols + edges
-  parse(filePath: string, source: string): Promise<ParseResult>;
+  // Tree-sitter grammar and S-expression query
+  getLanguage(): any;
+  getQuery(): string;
+  mapCaptureToSymbolType(captureName: string): SymbolType;
+  getDecisionPoints(): string[];
 
-  // Optional: resolve cross-file type edges after all files are parsed
-  resolveTypes?(graph: MutableGraph): Promise<void>;
-}
-
-interface ParseResult {
-  symbols: Symbol[];
-  edges: Edge[];
+  // Optional hooks for imports, docstrings, tests, visibility, etc.
+  resolveImport?(node: Parser.SyntaxNode, filePath: string, edges: RawCodeEdge[], captureName?: string, absFilePath?: string): void;
 }
 ```
 

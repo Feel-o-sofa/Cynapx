@@ -94,5 +94,6 @@ The embedding layer is pluggable (OpenAI-compatible, Ollama, Jina sidecar, or no
 `CYNAPX_EMBED_*` environment variables. It is off by default under the `frontier` profile;
 `search_symbols` then answers semantic requests from the keyword index and says so.
 When embeddings are on and your runtime already produces them, pass
-them as `query_embedding` to `search_symbols` to avoid a server-side re-embed and any
+them as `query_embedding` to `search_symbols` (produced by the same model and method
+the index uses; the server adds nothing to it) to avoid a server-side re-embed and any
 cross-model mismatch. See [GUIDE_EN.md §2.6](./GUIDE_EN.md#26-model-agnostic-embeddings).

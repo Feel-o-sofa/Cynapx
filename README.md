@@ -246,7 +246,7 @@ Cynapx's semantic layer is **pluggable** so it can serve any AI agent model — 
 - **Jina sidecar** — `jina-code-embeddings` (896 dims), the default under the `full` profile. Its script, `scripts/cynapx_embedder.py`, ships with Cynapx and needs Python 3.9+ with `torch` and `transformers` (`pip install -r scripts/requirements-ml.txt`); the model is downloaded on the first start. Without them search stays keyword-only.
 - **Per project** — the provider is chosen per server process; set these variables in each project's MCP server `env` block.
 
-Agents can also bypass server-side embedding entirely by passing a pre-computed `query_embedding` to `search_symbols` — keeping the query vector in the same model space the agent uses.
+Agents can also bypass server-side embedding entirely by passing a pre-computed `query_embedding` to `search_symbols` — it must come from the same model and method the index uses (the server adds nothing to it).
 
 ---
 
