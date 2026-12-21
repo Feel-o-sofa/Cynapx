@@ -13,7 +13,7 @@ import { GitService, DiffFailedError, ListFilesFailedError } from './git-service
 import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, RawCodeEdge, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
-import { toCanonical } from '../utils/paths';
+import { importPathKey, toCanonical } from '../utils/paths';
 import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
 import { CrossProjectResolver } from './cross-project-resolver';
@@ -150,6 +150,15 @@ function moduleNames(file: string): string[] {
     const dir = path.posix.basename(path.posix.dirname(file));
     if (ext === '.go' || ['mod', '__init__', 'index'].includes(stem)) return [dir, stem];
     return [stem];
+}
+
+/** What DeltaGraph.importWords of other files may hold for a file: a name of its module, or its path. */
+function importNames(file: string): string[] {
+    const canonical = toCanonical(file);
+    const key = importPathKey(canonical);
+    if (key !== canonical) return key.endsWith('/index') ? [key, path.posix.dirname(key)] : [key];
+    // `foo.bar.php` is imported by words split at the dots; the first one is enough.
+    return [...new Set(moduleNames(canonical).map(name => name.split('.')[0]))];
 }
 
 /** The key under which unresolved_refs keeps a word of an import statement: no symbol has a slash in its name. */
@@ -558,7 +567,7 @@ export class UpdatePipeline {
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             const storedKeys = new Set(stored.map(symbolKey));
             if (stored.length === 0 && res.event.event !== 'DELETE') {
-                for (const name of moduleNames(toCanonical(res.event.file_path))) appeared.add(importKey(name));
+                for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
             }
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));

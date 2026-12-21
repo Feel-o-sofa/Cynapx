@@ -485,7 +485,7 @@ describe('PHP: `use` through composer PSR-4 and `require` of a spelled-out path'
 
     it('resolves nothing for a project without composer.json, and nothing for a path that is not spelled out', async () => {
         const bare = fs.mkdtempSync(path.join(dir, 'php-bare-'));
-        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire $x;\n');
+        fs.writeFileSync(path.join(bare, 'a.php'), '<?php\nuse App\\Service\\Mailer;\nrequire "b.php";\nrequire "package.json";\nrequire $x;\n');
         fs.writeFileSync(path.join(bare, 'b.php'), '<?php\n');
         const g = await parser.parse(path.join(bare, 'a.php'), 'c', 1);
         expect(g.edges.filter(e => e.edge_type === 'depends_on')).toEqual([]);

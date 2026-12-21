@@ -644,6 +644,9 @@ const ANONYMOUS_CLASS_TYPES = new Set(['object_creation_expression', 'object_lit
 /** Symbol types whose members are qualified by their name (`file#Type.member`). */
 const OWNER_SYMBOL_TYPES = new Set<SymbolType>(['class', 'interface', 'module']);
 
+/** Words of import statements that never name a file. */
+const IMPORT_KEYWORDS = new Set(['import', 'from', 'as', 'pub', 'crate', 'self', 'super', 'include_once', 'require_once', 'dirname', '__dir__', '__file__', 'php', 'h', 'hpp']);
+
 /**
  * Optimized Generic TreeSitterParser that delegates language-specific logic to LanguageProviders.
  */
@@ -1150,7 +1153,7 @@ export class TreeSitterParser implements CodeParser {
                     if (cName.startsWith('import')) {
                         // `mod x { … }` in Rust carries its whole body: only its name counts.
                         const text = (node.type === 'mod_item' ? node.childForFieldName('name') ?? node : node).text;
-                        for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) importWords.add(word);
+                        for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) { if (!IMPORT_KEYWORDS.has(word)) importWords.add(word); }
                     }
                     if (provider.resolveImport) {
                         provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath);
