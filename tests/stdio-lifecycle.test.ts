@@ -28,7 +28,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 // `node_modules/.bin/tsx` shim: on Windows that shim is a `.cmd` file, which
 // `spawn` cannot start without a shell (ENOENT). Going through node directly
 // also means signals and stdin EOF reach the server process itself.
-const TSX_CLI = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const TSX_CLI = require.resolve('tsx/cli');
 
 function spawnTsx(args: string[], env: NodeJS.ProcessEnv) {
     return spawn(process.execPath, [TSX_CLI, ...args], {

@@ -15,7 +15,7 @@ import * as path from 'path';
 import * as readline from 'readline';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const TSX_CLI = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const TSX_CLI = require.resolve('tsx/cli');
 
 let root: string;
 let sessions: Session[];
