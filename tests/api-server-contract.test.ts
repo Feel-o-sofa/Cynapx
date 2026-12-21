@@ -75,7 +75,7 @@ describe('G4 — REST API 503 NOT_INITIALIZED when pending', () => {
 });
 
 describe('G4 — REST API bounds, hotspots limit, impact dispatch, export formats', () => {
-    it('honours limit on /api/analysis/hotspots and rejects limit > 200', async () => {
+    it('honours limit on /api/analysis/hotspots and clamps limit > 200', async () => {
         const db = new Database(':memory:');
         db.exec(`
             CREATE TABLE nodes (
@@ -101,26 +101,42 @@ describe('G4 — REST API bounds, hotspots limit, impact dispatch, export format
         expect(res.body.hotspots).toHaveLength(2);
         expect(res.body.hotspots[0].metric_value).toBe(50);
 
-        const tooHigh = await request(server)
+        const clamped = await request(server)
             .post('/api/analysis/hotspots')
             .set('Authorization', AUTH)
-            .send({ metric: 'loc', limit: 201 });
-        expect(tooHigh.status).toBe(400);
+            .send({ metric: 'loc', limit: 500 });
+        expect(clamped.status).toBe(200);
+        expect(clamped.body.hotspots).toHaveLength(5);
         db.close();
     });
 
-    it('rejects max_depth > 20 and search limit > 200 with 400', async () => {
-        const ctx = { graphEngine: { getNodeByQualifiedName: () => null, nodeRepo: { searchSymbols: () => [] } } };
+    it('clamps max_depth > 20 and search limit > 200, and filters callers/callees to call edges only', async () => {
+        const target = { id: 1, qualified_name: 'a.ts#f', symbol_type: 'function', file_path: 'a.ts', start_line: 1, end_line: 2, loc: 1, cyclomatic: 1, fan_in: 0, fan_out: 0 };
+        const traverse = vi.fn().mockReturnValue([]);
+        const searchSymbols = vi.fn().mockReturnValue([]);
+        const exportToMermaid = vi.fn().mockResolvedValue('graph LR');
+        const ctx = { graphEngine: { getNodeByQualifiedName: () => target, traverse, exportToMermaid, nodeRepo: { searchSymbols } } };
         const server = makeServer(fakeMcpServer(ctx));
 
         expect((await request(server).post('/api/graph/callers').set('Authorization', AUTH)
-            .send({ symbol: { qualified_name: 'a#f' }, max_depth: 21 })).status).toBe(400);
+            .send({ symbol: { qualified_name: 'a.ts#f' }, max_depth: 50 })).status).toBe(200);
+        expect(traverse).toHaveBeenLastCalledWith(1, 'BFS', expect.objectContaining({
+            direction: 'incoming', maxDepth: 20, edgeTypes: ['calls', 'dynamic_calls'],
+        }));
+
         expect((await request(server).post('/api/graph/callees').set('Authorization', AUTH)
-            .send({ symbol: { qualified_name: 'a#f' }, max_depth: 21 })).status).toBe(400);
+            .send({ symbol: { qualified_name: 'a.ts#f' }, max_depth: 50 })).status).toBe(200);
+        expect(traverse).toHaveBeenLastCalledWith(1, 'BFS', expect.objectContaining({
+            direction: 'outgoing', maxDepth: 20, edgeTypes: ['calls', 'dynamic_calls'],
+        }));
+
         expect((await request(server).post('/api/graph/export').set('Authorization', AUTH)
-            .send({ max_depth: 21 })).status).toBe(400);
+            .send({ max_depth: 50 })).status).toBe(200);
+        expect(exportToMermaid).toHaveBeenLastCalledWith(expect.objectContaining({ maxDepth: 20 }));
+
         expect((await request(server).post('/api/search/symbols').set('Authorization', AUTH)
-            .send({ query: 'foo', limit: 201 })).status).toBe(400);
+            .send({ query: 'foo', limit: 500 })).status).toBe(200);
+        expect(searchSymbols).toHaveBeenLastCalledWith('foo', 200);
     });
 
     it('/api/analysis/impact uses dispatch: true, excludes self, and sets via_dispatch', async () => {

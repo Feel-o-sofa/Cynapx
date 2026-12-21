@@ -23,12 +23,11 @@ import swaggerUi from 'swagger-ui-express';
 // hono/express@5 server without re-running the audit gate.
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Server as SdkMcpServer } from '@modelcontextprotocol/sdk/server/index.js';
-import { TraversalResult } from '../graph/graph-engine';
+import { TraversalResult, serializeGraphML, serializeDot } from '../graph/graph-engine';
 import { CodeNode, CodeEdge } from '../types';
 import { McpServer } from './mcp-server';
 import { EngineContext } from './workspace-manager';
 import { openApiSpec } from './openapi';
-import { escapeXml, escapeDot } from './tools/_utils';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -77,26 +76,30 @@ const GetSymbolSchema = z.object({
     qualified_name: z.string().min(1),
 });
 
+const MAX_DEPTH_CAP = 20;
+const MAX_LIMIT_CAP = 200;
+const CALL_EDGE_TYPES = ['calls', 'dynamic_calls'] as const;
+
 const GetCallersSchema = z.object({
     symbol: SymbolRefSchema,
-    max_depth: z.number().int().min(1).max(20).optional(),
+    max_depth: z.number().int().positive().optional(),
 });
 
 const GetCalleesSchema = z.object({
     symbol: SymbolRefSchema,
-    max_depth: z.number().int().min(1).max(20).optional(),
+    max_depth: z.number().int().positive().optional(),
 });
 
 const ImpactAnalysisSchema = z.object({
     symbol: SymbolRefSchema,
-    max_depth: z.number().int().min(1).max(20).optional(),
+    max_depth: z.number().int().positive().optional(),
 });
 
 const HotspotsSchema = z.object({
     metric: z.enum(['loc', 'cyclomatic', 'fan_in', 'fan_out', 'fan_in_dynamic', 'fan_out_dynamic']),
     threshold: z.number().optional(),
     symbol_type: z.string().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
+    limit: z.number().int().positive().optional(),
 });
 
 const TestsSchema = z.object({
@@ -105,12 +108,12 @@ const TestsSchema = z.object({
 
 const SymbolSearchSchema = z.object({
     query: z.string().min(1),
-    limit: z.number().int().min(1).max(200).optional(),
+    limit: z.number().int().positive().optional(),
 });
 
 const ExportGraphSchema = z.object({
     root_qname: z.string().optional(),
-    max_depth: z.number().int().min(1).max(20).optional(),
+    max_depth: z.number().int().positive().optional(),
     format: z.enum(['mermaid', 'graphml', 'dot']).optional(),
 });
 
@@ -442,35 +445,14 @@ export class ApiServer {
         if (!ctx) return;
         try {
             const { root_qname, max_depth, format = 'mermaid' } = body;
-            const opts = { rootQName: root_qname, maxDepth: max_depth };
+            const opts = { rootQName: root_qname, maxDepth: max_depth ? Math.min(max_depth, MAX_DEPTH_CAP) : undefined };
             if (format === 'mermaid') {
                 const result = await ctx.graphEngine!.exportToMermaid(opts);
                 return res.json({ format: 'mermaid', content: result });
             }
             const data = await ctx.graphEngine!.getGraphData(opts);
-            const nodeMap = new Map<number, string>(
-                data.nodes.map(n => [n.id!, n.qualified_name ?? String(n.id!)])
-            );
-            if (format === 'graphml') {
-                let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<graphml xmlns="http://graphml.graphdrawing.org/graphml">\n  <graph id="G" edgedefault="directed">\n';
-                for (const n of data.nodes) xml += `    <node id="${escapeXml(n.qualified_name ?? String(n.id!))}"/>\n`;
-                for (const e of data.edges) {
-                    const src = nodeMap.get(e.from_id) ?? String(e.from_id);
-                    const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-                    xml += `    <edge source="${escapeXml(src)}" target="${escapeXml(tgt)}"/>\n`;
-                }
-                xml += '  </graph>\n</graphml>';
-                return res.json({ format: 'graphml', content: xml });
-            }
-            let dot = 'digraph G {\n';
-            for (const n of data.nodes) dot += `  "${escapeDot(n.qualified_name ?? String(n.id!))}";\n`;
-            for (const e of data.edges) {
-                const src = nodeMap.get(e.from_id) ?? String(e.from_id);
-                const tgt = nodeMap.get(e.to_id) ?? String(e.to_id);
-                dot += `  "${escapeDot(src)}" -> "${escapeDot(tgt)}";\n`;
-            }
-            dot += '}';
-            res.json({ format: 'dot', content: dot });
+            const content = format === 'graphml' ? serializeGraphML(data) : serializeDot(data);
+            res.json({ format, content });
         } catch (e: any) {
             res.status(500).json({ error_code: 'EXPORT_FAILED', message: e.message });
         }
@@ -525,7 +507,11 @@ export class ApiServer {
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
             if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'incoming', maxDepth: max_depth || 1 });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'incoming',
+                maxDepth: Math.min(max_depth || 1, MAX_DEPTH_CAP),
+                edgeTypes: CALL_EDGE_TYPES,
+            });
             res.json({
                 root: this.mapToGraphNode(node),
                 callers: results.filter(r => r.node.id !== node.id).map(r => ({ 
@@ -548,7 +534,11 @@ export class ApiServer {
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
             if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'outgoing', maxDepth: max_depth || 1 });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'outgoing',
+                maxDepth: Math.min(max_depth || 1, MAX_DEPTH_CAP),
+                edgeTypes: CALL_EDGE_TYPES,
+            });
             res.json({
                 root: this.mapToGraphNode(node),
                 callees: results.filter(r => r.node.id !== node.id).map(r => ({ 
@@ -571,7 +561,11 @@ export class ApiServer {
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
             if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'incoming', maxDepth: max_depth || 3, dispatch: true });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'incoming',
+                maxDepth: Math.min(max_depth || 3, MAX_DEPTH_CAP),
+                dispatch: true,
+            });
             res.json({ 
                 affected_nodes: results.filter(r => r.node.id !== node.id).map(r => {
                     const viaDispatch = r.path.some(step => step.edge?.edge_type === 'overrides' && step.edge.dynamic);
@@ -594,7 +588,8 @@ export class ApiServer {
         const ctx = this.getActiveContext(res, { needDb: true });
         if (!ctx) return;
         try {
-            const { metric, threshold, symbol_type, limit = 100 } = body;
+            const { metric, threshold, symbol_type } = body;
+            const limit = Math.min(body.limit ?? 100, MAX_LIMIT_CAP);
             const db = ctx.dbManager!.getDb();
 
             const params: any[] = [threshold || 0];
@@ -646,7 +641,7 @@ export class ApiServer {
         try {
             const { query, limit } = body;
             
-            const nodes = ctx.graphEngine!.nodeRepo.searchSymbols(query, limit || 20);
+            const nodes = ctx.graphEngine!.nodeRepo.searchSymbols(query, Math.min(limit || 20, MAX_LIMIT_CAP));
             res.json({ 
                 matches: nodes.map(n => ({ 
                     symbol: { qualified_name: n.qualified_name, symbol_type: n.symbol_type }, 
