@@ -143,6 +143,12 @@ describe('Python nested functions and super()', () => {
         expect(edges(g, 'calls').sort()).toEqual(['c.m -> c.m.inner', 'outer -> outer.one', 'outer.one -> outer.two']);
     });
 
+    it('keeps the members of a class inside a function under the class', async () => {
+        const g = await parse('local_class.py', 'def outer():\n    class C:\n        def m(self):\n            def helper(): pass\n            helper()\n');
+        const own = g.nodes.filter(n => n.symbol_type !== 'file').map(n => n.qualified_name.split('#')[1]);
+        expect(own).toEqual(['outer', 'c', 'c.m', 'c.m.helper']);
+    });
+
     it('does not resolve a bare call in a nested function to a method of the enclosing class', async () => {
         const g = await parse('bare.py', 'class C:\n    def helper(self): pass\n    def m(self):\n        def inner():\n            return helper()\n        return inner()\n');
         expect(edges(g, 'calls')).not.toContain('c.m.inner -> c.helper');

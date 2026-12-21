@@ -821,10 +821,17 @@ export class TreeSitterParser implements CodeParser {
         const isFunction = (type: SymbolType) => type === 'function' || type === 'method';
         const ownerPath = (def: Definition): string[] => {
             const owners: string[] = [];
+            // A class inside a function keeps its plain name, so its members do too.
+            let inType = false;
             for (let current = def.node.parent; current; current = current.parent) {
                 const owner = definitionById.get(current.id);
                 if (!owner || TRANSPARENT_SCOPES.has(current.type)) continue;
-                if (OWNER_SYMBOL_TYPES.has(owner.type) || (qualifiesNestedFunctions && isFunction(def.type) && isFunction(owner.type))) owners.unshift(owner.name);
+                if (OWNER_SYMBOL_TYPES.has(owner.type)) {
+                    inType = true;
+                    owners.unshift(owner.name);
+                } else if (qualifiesNestedFunctions && !inType && isFunction(def.type) && isFunction(owner.type)) {
+                    owners.unshift(owner.name);
+                }
             }
             const receiverType = provider.ownerTypeName?.(def.node);
             if (receiverType) owners.push(receiverType);
