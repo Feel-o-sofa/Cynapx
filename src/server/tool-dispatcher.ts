@@ -123,7 +123,8 @@ export const TOOL_DEFINITIONS = [
             properties: {
                 qualified_name: { type: "string" },
                 max_depth: { type: "number", default: 5, description: "BFS depth, at most 20" },
-                use_cache: { type: "boolean", default: true }
+                use_cache: { type: "boolean", default: true },
+                limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
             },
             required: ["qualified_name"]
         }
@@ -131,12 +132,26 @@ export const TOOL_DEFINITIONS = [
     {
         name: "get_callers",
         description: "Get direct callers of a symbol, plus callers through an interface or base method it implements or overrides (marked via).",
-        inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
+        inputSchema: {
+            type: "object",
+            properties: {
+                qualified_name: { type: "string" },
+                limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
+            },
+            required: ["qualified_name"]
+        }
     },
     {
         name: "get_callees",
         description: "Get symbols called by a symbol (calls only, not what it contains or inherits).",
-        inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
+        inputSchema: {
+            type: "object",
+            properties: {
+                qualified_name: { type: "string" },
+                limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
+            },
+            required: ["qualified_name"]
+        }
     },
     {
         name: "get_related_tests",
@@ -149,7 +164,8 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                include_heuristic: { type: "boolean", default: false, description: "With no declared architecture, run the built-in heuristic layer policies anyway (their findings are guesses, not violations of a declared rule)." }
+                include_heuristic: { type: "boolean", default: false, description: "With no declared architecture, run the built-in heuristic layer policies anyway (their findings are guesses, not violations of a declared rule)." },
+                limit: { type: "number", default: 50, description: "Violations to return, at most 500. Declared rules come first; a note says when more match." }
             }
         }
     },
