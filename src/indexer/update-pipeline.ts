@@ -251,6 +251,29 @@ export class UpdatePipeline {
     private writeLock: Promise<void> = Promise.resolve();
     private crossProjectResolver?: CrossProjectResolver;
 
+    private embeddingRefresh?: Promise<void>;
+    private embeddingRefreshAgain = false;
+
+    /**
+     * Starts an embedding refresh without waiting for it. One at a time: a
+     * request that arrives while one runs makes it go round once more, so the
+     * second pass sees what the first one stored and nothing is embedded twice.
+     * A no-op for NullEmbeddingProvider.
+     */
+    public refreshEmbeddingsInBackground(): void {
+        if (this.embeddingRefresh) { this.embeddingRefreshAgain = true; return; }
+        this.embeddingRefresh = (async () => {
+            do {
+                this.embeddingRefreshAgain = false;
+                try {
+                    await this.embeddingManager.refreshAll();
+                } catch (err) {
+                    log.error(`[UpdatePipeline] Background embedding refresh failed: ${err}`);
+                }
+            } while (this.embeddingRefreshAgain);
+        })().finally(() => { this.embeddingRefresh = undefined; });
+    }
+
     public get embeddingsAvailable(): boolean {
         return this.embeddingManager.isAvailable;
     }
@@ -525,7 +548,7 @@ export class UpdatePipeline {
         for (const res of results) {
             if (res.status !== 'success') continue;
             const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
-            const stored = this.nodeRepo.getNodesByFilePath(res.event.file_path);
+            const stored = this.pathsOf(res.event.file_path).flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             const storedKeys = new Set(stored.map(symbolKey));
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
@@ -533,7 +556,7 @@ export class UpdatePipeline {
             const kept = new Set(nodes.map(symbolKey));
             const changed = new Set(stored.filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
             if (changed.size === 0) continue;
-            for (const edge of this.edgeRepo.getEdgesIntoFile(res.event.file_path)) {
+            for (const edge of this.pathsOf(res.event.file_path).flatMap(f => this.edgeRepo.getEdgesIntoFile(f))) {
                 const key = toCanonical(edge.from_file);
                 if (!changed.has(toCanonical(edge.to_qname)) || dependents.has(key) || inBatch.has(key)) continue;
                 const commit = this.nodeRepo.getNodeById(edge.from_id)?.last_updated_commit ?? res.event.commit;
@@ -554,6 +577,23 @@ export class UpdatePipeline {
         if (dependents.size === 0) return [];
         log.info(`Resolving ${dependents.size} unchanged file(s) again that refer to symbols added, changed or removed.`);
         return (await this.parseEvents([...dependents.values()], version)).filter(r => r.status === 'success');
+    }
+
+    /**
+     * The spellings under which the index may hold a file's rows: the event's
+     * own, and the stored one when it differs only in case and is no longer a
+     * real name on disk (`util.py` renamed to `Util.py`; qualified names are
+     * lowercase, so the new spelling would otherwise add its edges to the old
+     * rows). Where both spellings are different files, the stored one is a
+     * real name and is left alone. Costs one indexed lookup by qualified name.
+     */
+    private pathsOf(filePath: string): string[] {
+        const stored = this.nodeRepo.getNodeByQualifiedName(toCanonical(filePath))?.file_path;
+        if (!stored || stored === filePath || toCanonical(stored) !== toCanonical(filePath)) return [filePath];
+        try {
+            if (fs.realpathSync.native(stored) === stored) return [filePath]; // still a name on disk
+        } catch { /* gone: stale */ }
+        return [filePath, stored];
     }
 
     /** Files with an unresolved reference to one of these names. */
@@ -660,14 +700,19 @@ export class UpdatePipeline {
             // Pass 1: Definitions
             for (const res of results) {
                 if (res.status === 'success') {
-                    incoming.push(...this.edgeRepo.getEdgesIntoFile(res.event.file_path)
-                        .filter(e => !replacedFiles.has(toCanonical(e.from_file))));
-                    // Delete edges for nodes being removed, then delete the nodes
-                    const nodeIds = this.nodeRepo.getNodeIdsByFilePath(res.event.file_path);
-                    for (const id of nodeIds) {
-                        this.edgeRepo.deleteEdgesByNodeId(id);
+                    for (const oldPath of this.pathsOf(res.event.file_path)) {
+                        incoming.push(...this.edgeRepo.getEdgesIntoFile(oldPath)
+                            .filter(e => !replacedFiles.has(toCanonical(e.from_file))));
+                        // Delete edges for nodes being removed, then delete the nodes
+                        for (const id of this.nodeRepo.getNodeIdsByFilePath(oldPath)) {
+                            this.edgeRepo.deleteEdgesByNodeId(id);
+                        }
+                        this.nodeRepo.deleteNodesByFilePath(oldPath);
+                        if (oldPath !== res.event.file_path) {
+                            this.db.prepare('DELETE FROM test_specs WHERE file_path = ?').run(oldPath);
+                            this.db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?').run(oldPath);
+                        }
                     }
-                    this.nodeRepo.deleteNodesByFilePath(res.event.file_path);
                     this.replaceTestSpecs(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta.testSpecs);
                     if (res.event.event !== 'DELETE') {
                         const history = this.gitService ? historyByFile.get(res.event.file_path) : undefined;
@@ -733,10 +778,7 @@ export class UpdatePipeline {
                 log.error(`[UpdatePipeline] Skipping lastIndexedCommit advance to ${targetCommit}: ${failedFiles.length} file(s) failed and ${retry} — ${failedFiles.join(', ')}`);
             }
 
-            // Trigger embedding update in background
-            this.embeddingManager.refreshAll().catch(err => {
-                log.error(`[UpdatePipeline] Background embedding refresh failed: ${err}`);
-            });
+            this.refreshEmbeddingsInBackground();
             return { status: 'complete', failedFiles };
         } catch (error) {
             if (this.db.inTransaction) this.db.prepare('ROLLBACK').run();
@@ -826,10 +868,7 @@ export class UpdatePipeline {
             this.db.prepare('COMMIT').run();
             this.graphEngine?.invalidateCache();
 
-            // Trigger embedding update in background
-            this.embeddingManager.refreshAll().catch(err => {
-                log.error(`[UpdatePipeline] Background embedding refresh failed: ${err}`);
-            });
+            this.refreshEmbeddingsInBackground();
         } catch (e) {
             if (this.db.inTransaction) this.db.prepare('ROLLBACK').run();
             throw e;
@@ -902,7 +941,9 @@ export class UpdatePipeline {
         const currentHead = await this.gitService.getCurrentHead();
 
         // Already up to date — nothing to do
-        if (lastCommit === currentHead) return COMPLETE;
+        // The index is current, but the embeddings may not be: the provider or
+        // model may have changed, or embeddings may have been turned on.
+        if (lastCommit === currentHead) { this.refreshEmbeddingsInBackground(); return COMPLETE; }
 
         // H-3: if a prior watermark exists but its commit was rewritten away
         // (rebase/force-push/shallow fetch), an incremental diff against it
@@ -924,7 +965,7 @@ export class UpdatePipeline {
             log.error(`[UpdatePipeline] Incremental diff failed (${err.message}); falling back to full scan.`);
             return this.rebuild(projectPath);
         }
-        if (!result) return COMPLETE;
+        if (!result) { this.refreshEmbeddingsInBackground(); return COMPLETE; }
 
         return this.processBatch(result.events, Date.now(), result.head);
     }

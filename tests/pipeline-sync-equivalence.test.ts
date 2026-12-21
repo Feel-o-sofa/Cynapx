@@ -1,0 +1,288 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ *
+ * An index kept up to date by git syncs and consistency repair equals a fresh
+ * one (renames, case-only renames, moves of HEAD), and embeddings are
+ * refreshed also when the index is already current. Uses real temporary git
+ * repositories.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { DatabaseManager } from '../src/db/database';
+import { NodeRepository } from '../src/db/node-repository';
+import { EdgeRepository } from '../src/db/edge-repository';
+import { MetadataRepository } from '../src/db/metadata-repository';
+import { createDefaultParser } from '../src/indexer/default-parser';
+import { GitService } from '../src/indexer/git-service';
+import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
+import { ConsistencyChecker } from '../src/indexer/consistency-checker';
+
+vi.setConfig({ testTimeout: 120_000 });
+
+let root: string;   // repository
+let dir: string;    // project (root or a subfolder)
+const managers: DatabaseManager[] = [];
+
+function git(...args: string[]): string {
+    return execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.autocrlf=false', '-c', 'core.quotepath=true', ...args],
+        { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+}
+function write(files: Record<string, string>): void {
+    for (const [name, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        fs.writeFileSync(path.join(dir, name), text);
+    }
+}
+function commit(message: string): void { git('add', '-A'); git('commit', '-qm', message); }
+
+function open(opts: { realEmbeddings?: boolean } = {}) {
+    const manager = new DatabaseManager(':memory:');
+    managers.push(manager);
+    const db = manager.getDb();
+    const nodeRepo = new NodeRepository(db);
+    const metadata = new MetadataRepository(db);
+    const gitService = new GitService(dir);
+    const pipeline = new UpdatePipeline(db, nodeRepo, new EdgeRepository(db), createDefaultParser(), metadata, gitService, undefined, dir,
+        undefined, new NullEmbeddingProvider());
+    if (!opts.realEmbeddings) (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+    return { db, nodeRepo, metadata, gitService, pipeline };
+}
+
+function graph(db: any) {
+    const all = (sql: string) => db.prepare(sql).all().map((r: object) => JSON.stringify(r)).sort();
+    return {
+        nodes: all('SELECT qualified_name, symbol_type, file_path, fan_in, fan_out FROM nodes'),
+        edges: all(`SELECT f.qualified_name f, t.qualified_name t, e.edge_type, e.call_site_line FROM edges e
+                    JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id`),
+        unresolved: all('SELECT name, file_path FROM unresolved_refs'),
+        counters: all("SELECT key, value FROM index_metadata WHERE key LIKE 'total_%'"),
+    };
+}
+async function fresh() {
+    const f = open();
+    await f.pipeline.syncWithGit(dir);
+    return graph(f.db);
+}
+/** Stored fan counters against the edges actually present. */
+function fanDrift(db: any) {
+    return db.prepare(`SELECT n.qualified_name q, n.fan_in, n.fan_out,
+        (SELECT COUNT(*) FROM edges WHERE to_id = n.id AND edge_type = 'calls') ci,
+        (SELECT COUNT(*) FROM edges WHERE from_id = n.id AND edge_type = 'calls') co FROM nodes n
+        WHERE n.fan_in <> ci OR n.fan_out <> co`).all();
+}
+
+beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-pipe-sync-')));
+    dir = root;
+    git('init', '-q');
+});
+afterEach(() => {
+    while (managers.length) managers.pop()!.dispose();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const BASE = {
+    'util.py': 'def helper(x):\n    return x + 1\n',
+    'main.py': 'from util import helper\n\ndef run():\n    return helper(1)\n',
+};
+
+describe('git sync equals a fresh index', () => {
+    it('callee file renamed with git mv, caller unchanged', async () => {
+        write(BASE); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('mv', 'util.py', 'util2.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+        expect(fanDrift(db)).toEqual([]);
+    });
+
+    it('case-only rename of a file keeps one `defines` edge per symbol and the right fan counters', async () => {
+        write({ ...BASE, 'util.py': 'def inner():\n    return 1\n\ndef helper(x):\n    return inner() + x\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('mv', 'util.py', 'Util_tmp.py'); git('mv', 'Util_tmp.py', 'Util.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(db.prepare("SELECT COUNT(*) c FROM edges WHERE edge_type = 'defines'").get()).toEqual({ c: 3 });
+        expect(fanDrift(db)).toEqual([]);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('rename of a file whose name has a space and a non-ASCII letter', async () => {
+        write({ 'my util.py': 'def helper(x):\n    return x\n', 'main.py': 'def run():\n    return helper(1)\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('mv', 'my util.py', 'ütil 2.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('checkout of an older commit (HEAD moves back)', async () => {
+        write(BASE); commit('one');
+        write({ 'extra.py': 'from util import helper\n\ndef more():\n    return helper(3)\n' }); commit('two');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('checkout', '-q', 'HEAD~1');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+        expect(fanDrift(db)).toEqual([]);
+    });
+
+    it('project in a subfolder: rename inside it', async () => {
+        dir = path.join(root, 'proj');
+        write({ 'util.py': BASE['util.py'], 'main.py': BASE['main.py'], '../outside.py': 'def o():\n    return 1\n' });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('mv', 'proj/util.py', 'proj/util3.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a file moved out of the project subfolder is dropped', async () => {
+        dir = path.join(root, 'proj');
+        write({ 'util.py': BASE['util.py'], 'main.py': BASE['main.py'] }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('mv', 'proj/util.py', 'util.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('file replaced by a directory of the same name', async () => {
+        write({ ...BASE, 'pkg.py': 'def p():\n    return 1\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'pkg.py'); write({ 'pkg.py/inner.py': 'def q():\n    return 2\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a failed parse is retried on the next sync after the file is fixed', async () => {
+        write(BASE); commit('one');
+        const { db, pipeline, metadata } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'main.py': 'from util import helper\n\ndef run():\n    return helper(2)\n' }); commit('two');
+        const real = (pipeline as any).parser.parse.bind((pipeline as any).parser);
+        (pipeline as any).parser.parse = (f: string, c: string, v: number) =>
+            path.basename(f) === 'main.py' ? Promise.reject(new Error('boom')) : real(f, c, v);
+        const out = await pipeline.syncWithGit(dir);
+        expect(out).toEqual({ status: 'complete', failedFiles: [path.join(dir, 'main.py')] });
+        (pipeline as any).parser.parse = real;
+        await pipeline.syncWithGit(dir);
+        expect(metadata.getLastIndexedCommit()).toBe(git('rev-parse', 'HEAD'));
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
+describe('ConsistencyChecker.repair equals a fresh index', () => {
+    it('file deleted from disk, new file added, one edited', async () => {
+        write({ ...BASE, 'gone.py': 'from util import helper\n\ndef old():\n    return helper(2)\n' }); commit('one');
+        const { db, pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'gone.py'));
+        write({ 'new.py': 'from util import helper\n\ndef nw():\n    return helper(5)\n',
+                'util.py': 'def helper(x):\n    return x + 2\n\ndef other():\n    return 1\n' });
+        const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
+        commit('two');
+        const r = await checker.validate(true);
+        expect(r.orphanedNodes.length).toBe(1);
+        const f = await fresh();
+        const g = graph(db);
+        expect(g.edges).toEqual(f.edges);
+        expect(g.nodes).toEqual(f.nodes);
+        expect(fanDrift(db)).toEqual([]);
+        // a second run finds nothing to repair
+        const again = await checker.validate(false);
+        expect(again.missingFiles).toEqual([]);
+        expect(again.outdatedFiles).toEqual([]);
+        expect(again.orphanedNodes).toEqual([]);
+    });
+
+    it('a clean repository reports nothing outdated', async () => {
+        write({ ...BASE, 'README.md': '# t\n\nhello\n', 'cfg.json': '{"a": 1}\n' }); commit('one');
+        const { pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        const r = await new ConsistencyChecker(nodeRepo, gitService, pipeline, dir).validate(false);
+        expect(r.missingFiles).toEqual([]);
+        expect(r.outdatedFiles).toEqual([]);
+    });
+
+    it('untracked and uncommitted-modified files are not reported on every check after repair', async () => {
+        write(BASE); commit('one');
+        const { pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'untracked.py': 'def u():\n    return 1\n', 'util.py': 'def helper(x):\n    return x + 9\n' });
+        const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
+        await checker.validate(true);
+        const again = await checker.validate(false);
+        expect(again.missingFiles).toEqual([]);
+        expect(again.outdatedFiles).toEqual([]);
+    });
+});
+
+describe('embedding refresh', () => {
+    const tick = () => new Promise(r => setTimeout(r, 10));
+
+    it('starts when the index is already current, without waiting for it', async () => {
+        write(BASE); commit('one');
+        const { pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        let release!: () => void;
+        const refreshAll = vi.fn(() => new Promise<void>(r => { release = r; }));
+        (pipeline as any).embeddingManager = { refreshAll, isAvailable: true };
+        expect(await pipeline.syncWithGit(dir)).toEqual({ status: 'complete', failedFiles: [] }); // returns while refreshAll hangs
+        expect(refreshAll).toHaveBeenCalledTimes(1);
+        release();
+    });
+
+    it('a failing refresh is logged, not thrown', async () => {
+        write(BASE); commit('one');
+        const { pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        (pipeline as any).embeddingManager = { refreshAll: async () => { throw new Error('sidecar down'); }, isAvailable: false };
+        await expect(pipeline.syncWithGit(dir)).resolves.toMatchObject({ status: 'complete' });
+        await tick();
+    });
+
+    it('the default (null) provider starts no sidecar and embeds nothing', async () => {
+        write(BASE); commit('one');
+        const { pipeline, db } = open({ realEmbeddings: true });
+        const provider = (pipeline as any).embeddingManager.provider as NullEmbeddingProvider;
+        const generate = vi.spyOn(provider, 'generate');
+        const batch = vi.spyOn(provider, 'generateBatch');
+        await pipeline.syncWithGit(dir);
+        await pipeline.syncWithGit(dir); // up to date
+        await tick();
+        expect(generate).not.toHaveBeenCalled();
+        expect(batch).not.toHaveBeenCalled();
+        expect(db.prepare('SELECT COUNT(*) c FROM embedding_metadata').get()).toEqual({ c: 0 });
+    });
+
+    it('a request during a running refresh waits for it and runs once more, never in parallel', async () => {
+        write(BASE); commit('one');
+        const { pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        let running = 0, maxRunning = 0;
+        const finish: Array<() => void> = [];
+        const refreshAll = vi.fn(() => new Promise<void>(r => {
+            maxRunning = Math.max(maxRunning, ++running);
+            finish.push(() => { running--; r(); });
+        }));
+        (pipeline as any).embeddingManager = { refreshAll, isAvailable: true };
+        pipeline.refreshEmbeddingsInBackground();
+        pipeline.refreshEmbeddingsInBackground();
+        pipeline.refreshEmbeddingsInBackground();
+        expect(refreshAll).toHaveBeenCalledTimes(1);
+        finish[0](); await tick();
+        expect(refreshAll).toHaveBeenCalledTimes(2); // the three requests share one more pass
+        finish[1](); await tick();
+        expect(refreshAll).toHaveBeenCalledTimes(2);
+        expect(maxRunning).toBe(1);
+    });
+});
