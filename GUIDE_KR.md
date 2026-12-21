@@ -98,7 +98,7 @@
 
 **구조적 태그**
 
-각 노드는 5-pass 태깅 단계에서 `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal` 같은 태그로 레이블됩니다. 이 태그들이 `check_architecture_violations`와 `discover_latent_policies`를 구동합니다.
+각 노드는 5-pass 태깅 단계에서 `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal` 같은 태그가 붙습니다. 이 태그가 `check_architecture_violations`와 `discover_latent_policies`의 기반이 됩니다.
 
 **신뢰도 계층**
 
@@ -218,7 +218,7 @@ Cynapx 자체를 개발하거나 워크트리에서 패치를 테스트할 때�
 | `--bind <address>` | `127.0.0.1` | 바인드 주소. LAN 접근을 위해 `0.0.0.0` 사용 |
 | `--https` | 꺼짐 | API 서버에 임시 자체 서명 HTTPS 인증서 활성화 |
 | `--no-index` | 인덱싱 켜짐 | 시작 시 초기 인덱스 동기화 건너뛰기. 이전 버전이 만든 인덱스는 경고를 남기고 그대로 둡니다. 나중에 `initialize_project`로 추가한 프로젝트는 인덱싱합니다 |
-| `--no-watch` | 감시 켜짐 | 파일 워처 비활성화 (저장 시 증분 재인덱싱 안 함) |
+| `--no-watch` | 감시 켜짐 | 파일 감시기 비활성화 (저장 시 증분 재인덱싱 안 함) |
 | `--force` | 꺼짐 | 최신으로 보이는 인덱스도 모든 파일에서 다시 만들기 (아래 설명) |
 | `--interactive` | 꺼짐 | MCP stdio 대신 대화형 REPL 모드로 시작 |
 
@@ -458,7 +458,7 @@ Duration: 8.3s
 |------|------|--------|------|
 | `confirm` | boolean | 필수 | 반드시 `true`여야 함 — 우발적 삭제를 방지하는 안전 게이트 |
 | `unregister` | boolean | `false` | `registry.json`에서 프로젝트도 제거 |
-| `keep_annotations` | boolean | `true` (`unregister` 시 `false`) | 어노테이션을 퍼지 이후에도 유지 |
+| `keep_annotations` | boolean | `true` (`unregister` 시 `false`) | 인덱스 삭제(purge) 이후에도 어노테이션 유지 |
 
 **호출 예시:**
 
@@ -811,7 +811,7 @@ d4e5f6a  2026-06-15  "feat: add rate-limit headers"
 
 #### `get_symbol_history`
 
-단일 심볼의 전체 커밋 이력을 의도 요약과 함께 반환합니다 — 해당 심볼을 건드린 모든 커밋을 순서대로. *"왜 이것이 존재하나 / 왜 이런 형태인가?"* 에 답합니다.
+단일 심볼을 수정한 모든 커밋 이력을 최신순으로 의도 요약과 함께 반환합니다. *"왜 이 코드가 존재하는가 / 왜 이런 형태인가?"* 에 답합니다.
 
 > **`backfill_history`를 먼저 실행**해야 합니다.
 
@@ -837,7 +837,7 @@ b7c8d9e  2026-03-01  Sam Lead   "feat: add MFA support to authenticate"
 
 #### `add_annotation`
 
-에이전트가 작성한 노트를 심볼에 영속화합니다. 어노테이션은 세션과 모델을 넘어 유지됩니다 — 지식 베이스가 이를 사용하는 에이전트로부터 *학습*하는 방식입니다.
+에이전트가 작성한 노트를 심볼에 영속화합니다. 어노테이션은 세션과 모델을 넘어 유지됩니다 — 지식 베이스가 사용하는 에이전트의 맥락을 축적하는 방식입니다.
 
 **파라미터:**
 
@@ -928,7 +928,7 @@ Drift detected (1):
 |------|------|------|
 | `type` | string | `"layer_violation"`, `"circular_dependency"`, 또는 `"domain_violation"` |
 | `source` | string | 위반하는 심볼의 완전한정명 |
-| `target` | string | 위반당하는 심볼의 완전한정명 |
+| `target` | string | 위반 대상 심볼의 완전한정명 |
 | `message` | string | 사람이 읽을 수 있는 설명 |
 
 **호출 예시:**
@@ -956,7 +956,7 @@ Architecture violations found: 3
 [3] domain_violation
     Source: PaymentGateway.charge           (domain:billing)
     Target: UserService.getProfile          (domain:identity)
-    Message: 반부패 레이어 없이 도메인 간 직접 호출
+    Message: 안티-커럽션 레이어(ACL) 없이 도메인 간 직접 호출
 ```
 
 ---
@@ -1071,7 +1071,7 @@ Latent policies discovered (2):
 호출 fan-in으로는 미사용을 판단할 수 없어 **판정하지 않는** 것:
 
 - **데이터 자산과 호출 불가 심볼** — JSON / YAML 키, Markdown 섹션, 필드, 임포트, 타입. 제외된 수를 출력에 표시합니다.
-- **암묵적으로 호출되는 코드** — 생성자, `__dunder__` 메서드, `init` / `main`, 데코레이터·애노테이션이 붙은 정의(`@app.route`, `@property`, `@Override`), 상속·구현하는 타입의 오버라이드, 지역 함수, 테스트 파일의 코드.
+- **암묵적으로 호출되는 코드** — 생성자, `__dunder__` 메서드, `init` / `main`, 데코레이터·어노테이션이 붙은 정의(`@app.route`, `@property`, `@Override`), 상속·구현하는 타입의 오버라이드, 지역 함수, 테스트 파일의 코드.
 - **이름으로 참조되는 함수** — 정의 외에 프로젝트 어딘가에 이름이 나오는 후보(콜백, 괄호 없는 데코레이터, 별칭, 설정 항목)는 목록에서 빼고 수만 표시합니다.
 
 > **참고:** 런타임에 조립되는 이름(예: `getattr(obj, 'handle_' + kind)`)은 정적으로 보이지 않으므로 삭제 전 확인하세요.
@@ -1260,10 +1260,10 @@ Suggested split points:
 
 Estimated risk: Medium
   — 8개의 호출자가 영향받음; 새 서브메서드로 위임하는
-    파사드 메서드로 무변경 리팩토링 보장
+    파사드 메서드로 호출부 변경 없는 리팩토링 보장
 
 Ordered steps:
-  1. processCheckout 현재 동작을 커버하는 특성화 테스트 작성 (2개 누락)
+  1. processCheckout 현재 동작을 커버하는 동작 보존(characterization) 테스트 작성 (2개 누락)
   2. validateCart 추출 → 테스트 통과 확인
   3. applyDiscounts 추출 → 테스트 통과 확인
   4. reserveInventory 추출 → 테스트 통과 확인
@@ -1596,7 +1596,7 @@ max_depth: 2
 
 Mermaid 출력을 렌더러(예: GitHub, mermaid.live)에 붙여넣어 시각적 다이어그램을 얻습니다.
 
-**결과:** 10분 이내에 심볼의 메트릭, 최근 변경 이력, 완전한 2홉 이웃, 시각적 다이어그램을 — 파일 하나도 처음부터 끝까지 읽지 않고 — 확보합니다.
+**결과:** 10분 이내에 심볼의 메트릭, 최근 변경 이력, 완전한 2홉 이웃, 시각적 다이어그램을 — 파일을 하나도 처음부터 끝까지 읽지 않고도 — 확보할 수 있습니다.
 
 ---
 
@@ -1631,7 +1631,7 @@ qualified_name: "UserRepository.findByEmail"
 qualified_name: "UserRepository.findByEmail"
 ```
 
-목록을 검토합니다. 커버리지가 얇으면(호출자보다 테스트가 적으면) 변경 전에 특성화 테스트를 작성합니다.
+목록을 검토합니다. 커버리지가 얇으면(호출자보다 테스트가 적으면) 변경 전에 동작 보존(characterization) 테스트를 작성합니다.
 
 **4단계 — 심볼이 복잡하면 리팩토링 제안을 먼저 확인**
 
@@ -1685,7 +1685,7 @@ HIGH 계층 결과에 먼저 집중합니다 — `fan_in = 0`인 private 심볼�
 violation: { <3단계의 위반 객체 붙여넣기> }
 ```
 
-응답에는 `effort`와 `risk` 추정치가 포함되어 있습니다 — 이것을 이용하여 이번 스프린트에서 처리할 위반과 백로그로 넘길 위반을 우선순위화합니다.
+응답에는 `effort`와 `risk` 추정치가 포함되어 있습니다 — 이를 바탕으로 이번 스프린트에서 처리할 위반과 백로그로 넘길 위반의 우선순위를 정합니다.
 
 **5단계 — 형식화해야 할 숨겨진 관례 발견**
 
@@ -1697,7 +1697,7 @@ min_count: 5
 
 높은 신뢰도(> 0.9)의 정책은 Architecture Decision Records(ADR)나 린터 규칙으로 만들기 좋은 후보입니다 — 동일한 위반이 반복되는 것을 방지합니다.
 
-**결과:** 각 항목에 구체적인 단계와 노력 추정치가 있는 우선순위화된 증거 기반 부채 백로그.
+**결과:** 각 항목에 구체적인 단계와 작업량 추정치가 담긴, 증거 기반의 우선순위화된 기술 부채 백로그를 얻습니다.
 
 ---
 
@@ -1711,7 +1711,7 @@ min_count: 5
 ├── audit.log                             # 모든 도구 호출의 NDJSON 감사 추적
 ├── locks/                                # 프로젝트별 프로세스 잠금 파일
 │   └── a3f9e1d2.lock
-├── profiles/                             # 프로젝트별 설정 프로필
+├── profiles/                             # 프로젝트별 설정 프로파일
 │   └── a3f9e1d2.profile.json
 ├── backups/                              # 타임스탬프 백업 디렉토리
 │   └── my-project-2026-04-18T06-43-39/
@@ -1802,8 +1802,8 @@ rm -rf /Cynapx/경로
 
 | 언어 | 확장자 | 비고 |
 |------|--------|------|
-| TypeScript | `.ts`, `.tsx` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. |
-| JavaScript | `.js`, `.jsx` | Tree-sitter 기반 AST. 타입 추론 없음; 일부 동적 호출은 해석 불가. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. |
+| JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript와 같은 파서를 쓰며 추론 가능한 타입을 활용함; 일부 동적 호출은 해석 불가. |
 | Python | `.py` | 상속, 임포트, 데코레이터 엣지 포함. |
 | Go | `.go` | 구조체 메서드, 인터페이스, 고루틴 호출. |
 | Java | `.java` | 클래스, 인터페이스, 생성자, 어노테이션. |

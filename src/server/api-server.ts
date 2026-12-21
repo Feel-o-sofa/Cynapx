@@ -23,7 +23,7 @@ import swaggerUi from 'swagger-ui-express';
 // hono/express@5 server without re-running the audit gate.
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { Server as SdkMcpServer } from '@modelcontextprotocol/sdk/server/index.js';
-import { TraversalResult } from '../graph/graph-engine';
+import { TraversalResult, serializeGraphML, serializeDot } from '../graph/graph-engine';
 import { CodeNode, CodeEdge } from '../types';
 import { McpServer } from './mcp-server';
 import { EngineContext } from './workspace-manager';
@@ -76,6 +76,10 @@ const GetSymbolSchema = z.object({
     qualified_name: z.string().min(1),
 });
 
+const MAX_DEPTH_CAP = 20;
+const MAX_LIMIT_CAP = 200;
+const CALL_EDGE_TYPES = ['calls', 'dynamic_calls'] as const;
+
 const GetCallersSchema = z.object({
     symbol: SymbolRefSchema,
     max_depth: z.number().int().positive().optional(),
@@ -95,6 +99,7 @@ const HotspotsSchema = z.object({
     metric: z.enum(['loc', 'cyclomatic', 'fan_in', 'fan_out', 'fan_in_dynamic', 'fan_out_dynamic']),
     threshold: z.number().optional(),
     symbol_type: z.string().optional(),
+    limit: z.number().int().positive().optional(),
 });
 
 const TestsSchema = z.object({
@@ -109,6 +114,7 @@ const SymbolSearchSchema = z.object({
 const ExportGraphSchema = z.object({
     root_qname: z.string().optional(),
     max_depth: z.number().int().positive().optional(),
+    format: z.enum(['mermaid', 'graphml', 'dot']).optional(),
 });
 
 // --- Validation helper (M-4) ---
@@ -288,10 +294,16 @@ export class ApiServer {
         this.mcpServer = mcpServer;
     }
 
-    private getActiveContext(): EngineContext {
-        if (!this.mcpServer) throw new Error("MCP Server not attached");
+    private getActiveContext(res: Response, { needDb = false } = {}): EngineContext | null {
+        if (!this.mcpServer) {
+            res.status(503).json({ error_code: 'NOT_INITIALIZED', message: 'MCP Server not attached' });
+            return null;
+        }
         const ctx = this.mcpServer.workspaceManager.getActiveContext();
-        if (!ctx) throw new Error("No active project context");
+        if (!ctx || !ctx.graphEngine || (needDb && !ctx.dbManager)) {
+            res.status(503).json({ error_code: 'NOT_INITIALIZED', message: 'No initialized project context' });
+            return null;
+        }
         return ctx;
     }
 
@@ -429,11 +441,18 @@ export class ApiServer {
     private async handleExportGraph(req: Request, res: Response) {
         const body = validate(ExportGraphSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
-            const { root_qname, max_depth } = body;
-            const result = await ctx.graphEngine!.exportToMermaid({ rootQName: root_qname, maxDepth: max_depth });
-            res.json({ format: 'mermaid', content: result });
+            const { root_qname, max_depth, format = 'mermaid' } = body;
+            const opts = { rootQName: root_qname, maxDepth: max_depth ? Math.min(max_depth, MAX_DEPTH_CAP) : undefined };
+            if (format === 'mermaid') {
+                const result = await ctx.graphEngine!.exportToMermaid(opts);
+                return res.json({ format: 'mermaid', content: result });
+            }
+            const data = await ctx.graphEngine!.getGraphData(opts);
+            const content = format === 'graphml' ? serializeGraphML(data) : serializeDot(data);
+            res.json({ format, content });
         } catch (e: any) {
             res.status(500).json({ error_code: 'EXPORT_FAILED', message: e.message });
         }
@@ -442,11 +461,14 @@ export class ApiServer {
     private handleGetSymbol(req: Request, res: Response) {
         const body = validate(GetSymbolSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { qualified_name } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(qualified_name);
-            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', related_symbol: qualified_name });
+            if (!node || node.id === undefined) {
+                return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found', related_symbol: qualified_name });
+            }
 
             const outgoing = ctx.graphEngine!.getOutgoingEdges(node.id);
             const incoming = ctx.graphEngine!.getIncomingEdges(node.id);
@@ -479,12 +501,17 @@ export class ApiServer {
     private handleGetCallers(req: Request, res: Response) {
         const body = validate(GetCallersSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
-            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'incoming', maxDepth: max_depth || 1 });
+            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'incoming',
+                maxDepth: Math.min(max_depth || 1, MAX_DEPTH_CAP),
+                edgeTypes: CALL_EDGE_TYPES,
+            });
             res.json({
                 root: this.mapToGraphNode(node),
                 callers: results.filter(r => r.node.id !== node.id).map(r => ({ 
@@ -501,12 +528,17 @@ export class ApiServer {
     private handleGetCallees(req: Request, res: Response) {
         const body = validate(GetCalleesSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
-            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'outgoing', maxDepth: max_depth || 1 });
+            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'outgoing',
+                maxDepth: Math.min(max_depth || 1, MAX_DEPTH_CAP),
+                edgeTypes: CALL_EDGE_TYPES,
+            });
             res.json({
                 root: this.mapToGraphNode(node),
                 callees: results.filter(r => r.node.id !== node.id).map(r => ({ 
@@ -523,18 +555,27 @@ export class ApiServer {
     private handleImpactAnalysis(req: Request, res: Response) {
         const body = validate(ImpactAnalysisSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { symbol, max_depth } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
-            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND' });
-            const results = ctx.graphEngine!.traverse(node.id, 'BFS', { direction: 'incoming', maxDepth: max_depth || 3 });
+            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
+            const results = ctx.graphEngine!.traverse(node.id, 'BFS', {
+                direction: 'incoming',
+                maxDepth: Math.min(max_depth || 3, MAX_DEPTH_CAP),
+                dispatch: true,
+            });
             res.json({ 
-                affected_nodes: results.map(r => ({ 
-                    node: this.mapToGraphNode(r.node), 
-                    distance: r.distance, 
-                    impact_path: this.formatPath(ctx, r.path, 'incoming') 
-                })) 
+                affected_nodes: results.filter(r => r.node.id !== node.id).map(r => {
+                    const viaDispatch = r.path.some(step => step.edge?.edge_type === 'overrides' && step.edge.dynamic);
+                    return {
+                        node: this.mapToGraphNode(r.node),
+                        distance: r.distance,
+                        impact_path: this.formatPath(ctx, r.path, 'incoming'),
+                        ...(viaDispatch ? { via_dispatch: true } : {}),
+                    };
+                })
             });
         } catch (e: any) {
             res.status(500).json({ error_code: 'INTERNAL_ERROR', message: e.message });
@@ -544,9 +585,11 @@ export class ApiServer {
     private handleHotspots(req: Request, res: Response) {
         const body = validate(HotspotsSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res, { needDb: true });
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { metric, threshold, symbol_type } = body;
+            const limit = Math.min(body.limit ?? 100, MAX_LIMIT_CAP);
             const db = ctx.dbManager!.getDb();
 
             const params: any[] = [threshold || 0];
@@ -555,13 +598,14 @@ export class ApiServer {
                 typeFilter = 'AND symbol_type = ?';
                 params.push(symbol_type);
             }
+            params.push(limit);
 
             // L-1: explicit column list — no SELECT *; include the requested metric column if not already in base set
             const baseColumns = 'qualified_name, symbol_type, file_path, start_line, end_line, loc, cyclomatic, fan_in, fan_out';
             const baseSet = new Set(['loc', 'cyclomatic', 'fan_in', 'fan_out']);
             const selectColumns = baseSet.has(metric) ? baseColumns : `${baseColumns}, ${metric}`;
             const hotspots = db.prepare(
-                `SELECT ${selectColumns} FROM nodes WHERE ${metric} >= ? ${typeFilter} ORDER BY ${metric} DESC LIMIT 100`
+                `SELECT ${selectColumns} FROM nodes WHERE ${metric} >= ? ${typeFilter} ORDER BY ${metric} DESC LIMIT ?`
             ).all(...params);
             res.json({ hotspots: hotspots.map((h: any) => ({ node: this.mapToGraphNode(ctx.graphEngine!.nodeRepo.mapRowToNode(h)), metric_value: h[metric] })) });
         } catch (e: any) {
@@ -572,11 +616,12 @@ export class ApiServer {
     private handleTests(req: Request, res: Response) {
         const body = validate(TestsSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { symbol } = body;
             const node = ctx.graphEngine!.getNodeByQualifiedName(symbol.qualified_name);
-            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND' });
+            if (!node || node.id === undefined) return res.status(404).json({ error_code: 'SYMBOL_NOT_FOUND', message: 'Symbol not found' });
             const edges = ctx.graphEngine!.getIncomingEdges(node.id);
             const tests = edges
                 .map(e => ctx.graphEngine!.getNodeById(e.from_id))
@@ -591,11 +636,12 @@ export class ApiServer {
     private handleSymbolSearch(req: Request, res: Response) {
         const body = validate(SymbolSearchSchema, req, res);
         if (body === null) return;
+        const ctx = this.getActiveContext(res);
+        if (!ctx) return;
         try {
-            const ctx = this.getActiveContext();
             const { query, limit } = body;
             
-            const nodes = ctx.graphEngine!.nodeRepo.searchSymbols(query, limit || 20);
+            const nodes = ctx.graphEngine!.nodeRepo.searchSymbols(query, Math.min(limit || 20, MAX_LIMIT_CAP));
             res.json({ 
                 matches: nodes.map(n => ({ 
                     symbol: { qualified_name: n.qualified_name, symbol_type: n.symbol_type }, 

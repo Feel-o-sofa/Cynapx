@@ -14,7 +14,7 @@ import * as path from 'path';
 import * as readline from 'readline';
 import * as ts from 'typescript';
 import Database from 'better-sqlite3';
-import { ciState, removeOldVersions } from '../src/cli/updater';
+import { ciState, removeOldVersions, formatUpdateError, appendUpdateLog } from '../src/cli/updater';
 import { replaceFile } from '../src/utils/replace-file';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -262,8 +262,9 @@ describe('updater', () => {
         fs.writeFileSync(path.join(root, 'updater', 'utils', 'replace-file.js'), compiled['replace-file']);
         fs.writeFileSync(path.join(script, 'launcher.js'), compiled.launcher);
         fs.writeFileSync(path.join(script, 'updater.js'), compiled.updater);
+        const nodeModules = path.dirname(path.dirname(require.resolve('better-sqlite3/package.json')));
         const result = spawnSync(process.execPath, [path.join(script, 'updater.js')], {
-            encoding: 'utf8', env: { ...process.env, NODE_PATH: path.join(REPO_ROOT, 'node_modules'), CYNAPX_APP_DIR: app, SOME_TOKEN: 'x', SSH_AUTH_SOCK: 'x' },
+            encoding: 'utf8', env: { ...process.env, NODE_PATH: nodeModules, CYNAPX_APP_DIR: app, SOME_TOKEN: 'x', SSH_AUTH_SOCK: 'x' },
         });
         return result.stderr;
     }
@@ -365,5 +366,30 @@ describe('updater', () => {
         expect(ciState([ci('in_progress', null)])).toBe('running');
         expect(ciState([ci('completed', 'failure')])).toBe('failed');
         expect(ciState([ci('completed', 'success')])).toBe('passed');
+    });
+
+    it('formats updater errors without duplicating stderr already in err.message', () => {
+        const stderr = "fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com\n";
+        const execErr = Object.assign(new Error(`Command failed: git ls-remote\n${stderr}`), { stderr });
+        const formatted = formatUpdateError(execErr);
+        expect(formatted.match(/Could not resolve host/g)).toHaveLength(1);
+
+        const separate = Object.assign(new Error('Command failed: npm ci'), { stderr: 'EACCES: permission denied\n' });
+        expect(formatUpdateError(separate)).toBe('Command failed: npm ci\nEACCES: permission denied');
+    });
+
+    it('deduplicates consecutive update.log entries and trims the log past its size cap', () => {
+        const logFile = path.join(app, 'update.log');
+        expect(appendUpdateLog(logFile, 'network down', 512)).toBe(true);
+        expect(appendUpdateLog(logFile, 'network down', 512)).toBe(false);
+        expect(fs.readFileSync(logFile, 'utf8').trim().split('\n')).toHaveLength(1);
+
+        for (let i = 0; i < 30; i++) {
+            appendUpdateLog(logFile, `entry-${i}-${'x'.repeat(30)}`, 512);
+        }
+        const content = fs.readFileSync(logFile, 'utf8');
+        expect(Buffer.byteLength(content, 'utf8')).toBeLessThanOrEqual(512 + 128);
+        expect(content).toContain('entry-29-');
+        expect(content).not.toContain('entry-0-');
     });
 });

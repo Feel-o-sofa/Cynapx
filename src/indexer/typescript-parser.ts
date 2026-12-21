@@ -8,12 +8,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
 
-/** Augments ts.Symbol with the optional `parent` property used internally by the TS compiler */
-interface SymbolWithParent extends ts.Symbol {
-    parent?: ts.Symbol;
-}
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
+import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { toCanonical } from '../utils/paths';
 
@@ -23,6 +20,7 @@ const PARSER_COMPILER_OPTIONS: ts.CompilerOptions = {
     module: ts.ModuleKind.CommonJS,
     esModuleInterop: true,
     allowJs: true,
+    jsx: ts.JsxEmit.Preserve,
     skipLibCheck: true,
     noEmit: true,
     types: [],
@@ -48,6 +46,21 @@ const LIB_DIR = `${normalizeKey(path.dirname(ts.getDefaultLibFilePath(PARSER_COM
 function diskStamp(fileName: string): string | undefined {
     const stat = fs.statSync(fileName, { throwIfNoEntry: false });
     return stat?.isFile() ? `${stat.mtimeMs}:${stat.size}` : undefined;
+}
+
+/**
+ * A document registry that keeps parsed files. The service has one root, the
+ * file being parsed, so each parse drops the files the previous root alone
+ * imported (the type declarations of `typescript`, `@types/node`, sibling
+ * modules) and the next one reads and parses them again, the dominant cost of
+ * a batch. A kept file is returned only while its version, the hash of its
+ * content, is the one asked for; otherwise the registry parses it again, so
+ * what a parse sees is what it saw without the keeping. The price is memory:
+ * one SourceFile per file ever imported.
+ */
+function retainingRegistry(): ts.DocumentRegistry {
+    const registry = ts.createDocumentRegistry();
+    return { ...registry, releaseDocument: () => {}, releaseDocumentWithKey: () => {} };
 }
 
 export class TypeScriptParser implements CodeParser {
@@ -76,16 +89,30 @@ export class TypeScriptParser implements CodeParser {
     private checkedScripts: Set<string> = new Set();
     private checkedVersion: number | null = null;
     private recheckImports = false;
+    // Import lookups of the current batch: files do not appear or vanish within
+    // one, and each batch starts with new caches (see refreshProgram).
+    private moduleCache!: ts.ModuleResolutionCache;
+    private typeCache!: ts.TypeReferenceDirectiveResolutionCache;
+    // Directory listings of the current batch (see listDirectory).
+    private directoryCache: Map<string, fs.Dirent[] | null> = new Map();
 
     public supports(filePath: string): boolean {
-        return filePath.endsWith('.ts') || filePath.endsWith('.js');
+        return TS_EXTENSIONS.some(ext => filePath.endsWith(ext));
+    }
+
+    private newResolutionCaches(): void {
+        const canonical = (name: string) => normalizeKey(name);
+        this.moduleCache = ts.createModuleResolutionCache(process.cwd(), canonical, PARSER_COMPILER_OPTIONS);
+        this.typeCache = ts.createTypeReferenceDirectiveResolutionCache(
+            process.cwd(), canonical, PARSER_COMPILER_OPTIONS, this.moduleCache.getPackageJsonInfoCache());
     }
 
     private ensureLanguageService(): ts.LanguageService {
         if (this.languageService) return this.languageService;
+        this.newResolutionCaches();
 
-        // The service reads hasInvalidatedResolutions, but its host type omits it.
-        const host: ts.LanguageServiceHost & Pick<ts.CompilerHost, 'hasInvalidatedResolutions'> = {
+        // The service reads these two, but its host type omits them.
+        const host: ts.LanguageServiceHost & Pick<ts.CompilerHost, 'hasInvalidatedResolutions' | 'getModuleResolutionCache'> = {
             getScriptFileNames: () => (this.currentFile ? [this.currentFile] : []),
             getScriptVersion: (fileName) => {
                 this.refreshImportedScript(fileName);
@@ -99,6 +126,18 @@ export class TypeScriptParser implements CodeParser {
             // Without this the service reuses the failed lookup for as long as
             // the importing file stays the same.
             hasInvalidatedResolutions: () => this.recheckImports,
+            // The service builds a new program for every root file, and the
+            // program a new resolution cache: the same imports, @types/node's
+            // type references included, were looked up again file by file.
+            // These share the lookups of a batch; see newResolutionCaches.
+            getModuleResolutionCache: () => this.moduleCache,
+            resolveModuleNameLiterals: (literals, containingFile, redirected, options, containingSourceFile) =>
+                literals.map(literal => ts.resolveModuleName(literal.text, containingFile, options, host, this.moduleCache,
+                    redirected, ts.getModeForUsageLocation(containingSourceFile, literal, options))),
+            resolveTypeReferenceDirectiveReferences: (references, containingFile, redirected, options, containingSourceFile) =>
+                references.map(reference => ts.resolveTypeReferenceDirective(
+                    typeof reference === 'string' ? reference : reference.fileName, containingFile, options, host,
+                    redirected, this.typeCache, ts.getModeForFileReference(reference, containingSourceFile?.impliedNodeFormat))),
             getCurrentDirectory: () => process.cwd(),
             getCompilationSettings: () => PARSER_COMPILER_OPTIONS,
             getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
@@ -109,7 +148,7 @@ export class TypeScriptParser implements CodeParser {
             getDirectories: ts.sys.getDirectories,
         };
 
-        this.languageService = ts.createLanguageService(host, ts.createDocumentRegistry());
+        this.languageService = ts.createLanguageService(host, retainingRegistry());
         return this.languageService;
     }
 
@@ -166,6 +205,8 @@ export class TypeScriptParser implements CodeParser {
         if (version !== this.checkedVersion) {
             this.checkedVersion = version;
             this.checkedScripts.clear();
+            this.directoryCache.clear();
+            this.newResolutionCaches();
         }
         // The parsed file itself is always read. Its stamp is taken first: an
         // edit between the two is then seen as a change next time.
@@ -223,90 +264,84 @@ export class TypeScriptParser implements CodeParser {
             // 2. Define Symbols (Node Extraction)
             // An interface's method signatures are nodes too: a call through an
             // interface-typed receiver resolves to them (its static target).
-            if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node)) && (node as ts.NamedDeclaration).name) {
-                const symbol = this.typeChecker?.getSymbolAtLocation((node as ts.NamedDeclaration).name!);
-                if (symbol) {
-                    const qname = toCanonical(this.getName(symbol));
-                    const type = this.getSymbolType(node);
-                    nodes.push(this.createNode(node, sourceFile, qname, type, filePath, commit, version));
+            // A function held by a variable or property is one as well.
+            if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node) || definedFunction(node)) {
+                const qname = toCanonical(this.nameOf(node));
+                const type = this.getSymbolType(node);
+                nodes.push(this.createNode(node, sourceFile, qname, type, filePath, commit, version));
 
-                    // Edge: file -> symbol (defines)
-                    edges.push({
-                        from_qname: canonicalFilePath,
-                        to_qname: qname,
-                        edge_type: 'defines',
-                        dynamic: false
-                    });
+                // Edge: file -> symbol (defines)
+                edges.push({
+                    from_qname: canonicalFilePath,
+                    to_qname: qname,
+                    edge_type: 'defines',
+                    dynamic: false
+                });
 
-                    // Edge: class -> method/property (contains)
-                    if (ts.isMethodDeclaration(node) &&
-                        (ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) {
-                        const parentClass = node.parent;
-                        if (parentClass.name) {
-                            const classSymbol = this.typeChecker?.getSymbolAtLocation(parentClass.name);
-                            if (classSymbol) {
-                                const classQName = toCanonical(this.getName(classSymbol));
-                                edges.push({
-                                    from_qname: classQName,
-                                    to_qname: qname,
-                                    edge_type: 'contains',
-                                    dynamic: false
-                                });
-                            }
-                        }
+                // Edge: class -> method/property (contains)
+                if ((ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node)) &&
+                    (ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) {
+                    const parentClass = node.parent;
+                    if (ts.isClassDeclaration(parentClass)) {
+                        edges.push({
+                            from_qname: toCanonical(this.nameOf(parentClass)),
+                            to_qname: qname,
+                            edge_type: 'contains',
+                            dynamic: false
+                        });
+                    }
 
-                        // Edge: method -> parent method (overrides)
-                        const heritageClause = parentClass.heritageClauses?.find(
-                            c => c.token === ts.SyntaxKind.ExtendsKeyword
-                        );
-                        if (heritageClause && heritageClause.types.length > 0) {
-                            const methodName = (node.name as ts.Identifier).text;
-                            const parentType = this.typeChecker?.getTypeAtLocation(heritageClause.types[0]);
-                            const parentPropSymbol = parentType?.getProperty(methodName);
-                            if (parentPropSymbol) {
-                                const parentDecl = parentPropSymbol.valueDeclaration ?? parentPropSymbol.declarations?.[0];
-                                if (parentDecl) {
-                                    const parentFile = parentDecl.getSourceFile().fileName;
-                                    const parentClassSymbol = parentType?.symbol;
-                                    if (parentClassSymbol) {
-                                        const parentClassQName = toCanonical(this.getName(parentClassSymbol));
-                                        const parentMethodQName = `${parentClassQName}.${methodName}`;
-                                        edges.push({
-                                            from_qname: qname,
-                                            to_qname: parentMethodQName,
-                                            edge_type: 'overrides',
-                                            dynamic: false,
-                                            target_file_hint: parentFile
-                                        });
-                                    }
+                    // Edge: method -> parent method (overrides)
+                    const heritageClause = parentClass.heritageClauses?.find(
+                        c => c.token === ts.SyntaxKind.ExtendsKeyword
+                    );
+                    if (heritageClause && heritageClause.types.length > 0) {
+                        const methodName = ts.isComputedPropertyName(node.name) ? node.name.getText() : node.name.text;
+                        const parentType = this.typeChecker?.getTypeAtLocation(heritageClause.types[0]);
+                        const parentPropSymbol = parentType?.getProperty(methodName);
+                        if (parentPropSymbol) {
+                            const parentDecl = parentPropSymbol.valueDeclaration ?? parentPropSymbol.declarations?.[0];
+                            if (parentDecl) {
+                                const parentFile = parentDecl.getSourceFile().fileName;
+                                const parentClassSymbol = parentType?.symbol;
+                                if (parentClassSymbol) {
+                                    const parentClassQName = toCanonical(this.getName(parentClassSymbol));
+                                    const parentMethodQName = `${parentClassQName}.${methodName}`;
+                                    edges.push({
+                                        from_qname: qname,
+                                        to_qname: parentMethodQName,
+                                        edge_type: 'overrides',
+                                        dynamic: false,
+                                        target_file_hint: parentFile
+                                    });
                                 }
                             }
                         }
                     }
+                }
 
-                    // OOP Relationships (inherits / implements)
-                    if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) {
-                        if (node.heritageClauses) {
-                            for (const clause of node.heritageClauses) {
-                                const edgeType = clause.token === ts.SyntaxKind.ExtendsKeyword ? 'inherits' : 'implements';
-                                for (const typeNode of clause.types) {
-                                    const typeSymbol = this.typeChecker?.getSymbolAtLocation(typeNode.expression);
-                                    if (typeSymbol) {
-                                        edges.push({
-                                            from_qname: qname,
-                                            to_qname: toCanonical(this.getName(typeSymbol)),
-                                            edge_type: edgeType,
-                                            dynamic: false
-                                        });
-                                    } else {
-                                        // Fallback to text if symbol cannot be resolved (e.g. external)
-                                        edges.push({
-                                            from_qname: qname,
-                                            to_qname: typeNode.expression.getText(),
-                                            edge_type: edgeType,
-                                            dynamic: false
-                                        });
-                                    }
+                // OOP Relationships (inherits / implements)
+                if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) {
+                    if (node.heritageClauses) {
+                        for (const clause of node.heritageClauses) {
+                            const edgeType = clause.token === ts.SyntaxKind.ExtendsKeyword ? 'inherits' : 'implements';
+                            for (const typeNode of clause.types) {
+                                const typeSymbol = this.typeChecker?.getSymbolAtLocation(typeNode.expression);
+                                if (typeSymbol) {
+                                    edges.push({
+                                        from_qname: qname,
+                                        to_qname: toCanonical(this.getName(typeSymbol)),
+                                        edge_type: edgeType,
+                                        dynamic: false
+                                    });
+                                } else {
+                                    // Fallback to text if symbol cannot be resolved (e.g. external)
+                                    edges.push({
+                                        from_qname: qname,
+                                        to_qname: typeNode.expression.getText(),
+                                        edge_type: edgeType,
+                                        dynamic: false
+                                    });
                                 }
                             }
                         }
@@ -334,8 +369,7 @@ export class TypeScriptParser implements CodeParser {
 
             // 4. Resolve Calls (Edge Extraction)
             if (ts.isCallExpression(node)) {
-                const centerNode = this.findParentSymbol(node);
-                const fromQName = centerNode ? toCanonical(this.getName(centerNode)) : canonicalFilePath;
+                const fromQName = this.enclosingSymbol(node) ?? canonicalFilePath;
 
                 // Detect `something.method.bind(this)` pattern.
                 // The outer call is to Function.prototype.bind; the actual callee is
@@ -362,13 +396,48 @@ export class TypeScriptParser implements CodeParser {
                         }
                     }
                 } else {
-                    this.resolveCall(node, sourceFile, fromQName, edges);
+                    this.resolveCall(node, node.expression, sourceFile, fromQName, edges);
                 }
+            }
+
+            // `new Client()` and `<Card />` run what they name; `<div>` names nothing.
+            const run = ts.isNewExpression(node) ? node.expression
+                : ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? node.tagName
+                : undefined;
+            if (run && !(ts.isIdentifier(run) && ts.isJsxOpeningLikeElement(node) && /^[a-z]/.test(run.text))) {
+                this.resolveCall(node, run, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
+            }
+
+            // `onClick={this.handle}`: a function property handed over is run by
+            // the receiver, as with `this.handle.bind(this)`.
+            if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword
+                && !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+                && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)
+                && !(ts.isBinaryExpression(node.parent) && node.parent.left === node)) {
+                const declaration = this.typeChecker?.getSymbolAtLocation(node)?.valueDeclaration;
+                if (declaration && ts.isPropertyDeclaration(declaration) && definedFunction(declaration)) {
+                    this.resolveCall(node, node, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
+                }
+            }
+
+            // 5. A module specifier that names a file of the project is a dependency on that file.
+            const specifier = this.moduleSpecifierOf(node);
+            if (specifier && /^\.{1,2}(\/|$)/.test(specifier.text)) {
+                // `./sub/late.js`, `..` and `./late` (or its index file) by the name of the file or folder.
+                const target = path.basename(path.resolve(path.dirname(filePath), specifier.text));
+                importWords.add(target.toLowerCase()).add(target.replace(/\.[^.]+$/, '').toLowerCase());
+            }
+            const imported = specifier && this.projectFileOf(specifier, sourceFile);
+            if (imported && !importedFiles.has(imported)) {
+                importedFiles.add(imported);
+                edges.push({ from_qname: canonicalFilePath, to_qname: toCanonical(imported), edge_type: 'depends_on', dynamic: false });
             }
 
             ts.forEachChild(node, visit);
         };
 
+        const importedFiles = new Set<string>();
+        const importWords = new Set<string>();
         visit(sourceFile);
 
         const testSpecs: TestSpec[] = [];
@@ -376,12 +445,50 @@ export class TypeScriptParser implements CodeParser {
             this.emitTestEdges(sourceFile, filePath, canonicalFilePath, edges, testSpecs);
         }
 
-        return { nodes, edges, testSpecs };
+        return { nodes, edges, testSpecs, importWords: [...importWords] };
+    }
+
+    /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
+    private moduleSpecifierOf(node: ts.Node): ts.StringLiteralLike | undefined {
+        let specifier: ts.Node | undefined;
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
+        else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) specifier = node.moduleReference.expression;
+        else if (ts.isCallExpression(node) && node.arguments.length > 0
+            && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) specifier = node.arguments[0];
+        else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) specifier = node.argument.literal;
+        return specifier && ts.isStringLiteralLike(specifier) ? specifier : undefined;
+    }
+
+    /**
+     * The file the compiler resolved a module specifier to, unless it is the file
+     * itself, a library, or inside node_modules (packages are `package:` edges).
+     */
+    private projectFileOf(specifier: ts.StringLiteralLike, from: ts.SourceFile): string | undefined {
+        const declaration = this.typeChecker?.getSymbolAtLocation(specifier)?.declarations?.[0];
+        if (!declaration || !ts.isSourceFile(declaration) || declaration === from) return undefined;
+        if (this.program!.isSourceFileDefaultLibrary(declaration) || this.program!.isSourceFileFromExternalLibrary(declaration)) return undefined;
+        return /(^|\/)node_modules\//.test(declaration.fileName) ? undefined : declaration.fileName;
+    }
+
+    /**
+     * The entries of a directory, read once per batch: every test file of a
+     * batch walks the same src/ tree to find its production file. Null when the
+     * directory does not exist or cannot be read.
+     */
+    private listDirectory(dir: string): fs.Dirent[] | null {
+        const cached = this.directoryCache.get(dir);
+        if (cached !== undefined) return cached;
+        let entries: fs.Dirent[] | null = null;
+        try {
+            if (fs.existsSync(dir)) entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch { /* unreadable: treated as absent, as before */ }
+        this.directoryCache.set(dir, entries);
+        return entries;
     }
 
     private isTestFile(filePath: string): boolean {
         // Match *.test.ts, *.test.js, *.spec.ts, *.spec.js and tsx/jsx variants
-        if (/\.(test|spec)\.(ts|js|tsx|jsx)$/.test(filePath)) {
+        if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(filePath)) {
             return true;
         }
         // Match paths containing /__tests__/ or \__tests__\
@@ -393,7 +500,7 @@ export class TypeScriptParser implements CodeParser {
 
     private inferProductionFilePath(testFilePath: string): string | null {
         // foo.test.ts → foo.ts, foo.spec.tsx → foo.tsx, etc.
-        const testSpecMatch = testFilePath.match(/^(.*)\.(test|spec)\.(ts|js|tsx|jsx)$/);
+        const testSpecMatch = testFilePath.match(/^(.*)\.(test|spec)\.([cm]?[jt]sx?)$/);
         if (testSpecMatch) {
             return `${testSpecMatch[1]}.${testSpecMatch[3]}`;
         }
@@ -417,7 +524,6 @@ export class TypeScriptParser implements CodeParser {
         // Fast path: file already exists at the candidate location
         if (fs.existsSync(candidatePath)) return candidatePath;
 
-        const path = require('path') as typeof import('path');
         const basename = path.basename(candidatePath); // e.g. "checksum.ts"
         const ext = path.extname(basename);             // e.g. ".ts"
         const stem = path.basename(basename, ext);      // e.g. "checksum"
@@ -450,10 +556,9 @@ export class TypeScriptParser implements CodeParser {
      * Returns the first match found (depth-first), or null.
      */
     private walkForFileFuzzy(dir: string, stem: string, ext: string): string | null {
-        if (!fs.existsSync(dir)) return null;
         try {
-            const path = require('path') as typeof import('path');
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = this.listDirectory(dir);
+            if (!entries) return null;
             // Files before subdirectories so shallower matches win
             const files = entries.filter(e => !e.isDirectory());
             const dirs  = entries.filter(e => e.isDirectory());
@@ -472,7 +577,6 @@ export class TypeScriptParser implements CodeParser {
 
     /** Walk upward from filePath to find the nearest directory containing package.json */
     private findProjectRoot(filePath: string): string | null {
-        const path = require('path') as typeof import('path');
         let dir = path.dirname(filePath);
         for (let i = 0; i < 8; i++) {
             if (fs.existsSync(path.join(dir, 'package.json'))) return dir;
@@ -484,11 +588,11 @@ export class TypeScriptParser implements CodeParser {
     }
 
     private walkForFile(dir: string, basename: string): string | null {
-        if (!fs.existsSync(dir)) return null;
         try {
-            const entries = fs.readdirSync(dir, { withFileTypes: true });
+            const entries = this.listDirectory(dir);
+            if (!entries) return null;
             for (const entry of entries) {
-                const fullPath = require('path').join(dir, entry.name);
+                const fullPath = path.join(dir, entry.name);
                 if (entry.isDirectory()) {
                     const result = this.walkForFile(fullPath, basename);
                     if (result) return result;
@@ -701,25 +805,21 @@ export class TypeScriptParser implements CodeParser {
     }
 
     private getName(symbol: ts.Symbol): string {
-        const parts: string[] = [];
-        let current: ts.Symbol | undefined = symbol;
-        while (current && current.getName() !== '__export' && current.getName() !== 'default' && !(current.flags & ts.SymbolFlags.Module)) {
-            parts.unshift(current.getName());
-            current = (current as SymbolWithParent).parent;
-        }
-
-        const decl = symbol.valueDeclaration || symbol.declarations?.[0];
-        const fileName = decl?.getSourceFile().fileName || '';
-        return `${fileName}#${parts.join('.')}`;
+        const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
+        return declaration ? this.nameOf(declaration, symbol.getName()) : `#${symbol.getName()}`;
     }
 
-    private findParentSymbol(node: ts.Node): ts.Symbol | undefined {
-        let parent = node.parent;
-        while (parent && !ts.isClassDeclaration(parent) && !ts.isMethodDeclaration(parent) && !ts.isFunctionDeclaration(parent)) {
-            parent = parent.parent;
-        }
-        if (parent && 'name' in parent && (parent as ts.NamedDeclaration).name) {
-            return this.typeChecker?.getSymbolAtLocation((parent as ts.NamedDeclaration).name!);
+    private nameOf(declaration: ts.Node, symbolName = ''): string {
+        return `${declaration.getSourceFile().fileName}#${declarationName(declaration, symbolName)}`;
+    }
+
+    /** The qualified name of the innermost symbol a node is written in. */
+    private enclosingSymbol(node: ts.Node): string | undefined {
+        for (let parent = node.parent; parent; parent = parent.parent) {
+            const owner = ts.isClassDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isFunctionDeclaration(parent) ? parent
+                : ts.isArrowFunction(parent) || ts.isFunctionExpression(parent) ? functionOwner(parent)
+                : undefined;
+            if (owner) return toCanonical(this.nameOf(owner));
         }
         return undefined;
     }
@@ -728,8 +828,8 @@ export class TypeScriptParser implements CodeParser {
         if (ts.isClassDeclaration(node)) return 'class';
         if (ts.isInterfaceDeclaration(node)) return 'interface';
         if (ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) return 'method';
-        if (ts.isFunctionDeclaration(node)) return 'function';
-        return 'field';
+        if (ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)) return 'method';
+        return 'function';
     }
 
     /**
@@ -744,12 +844,12 @@ export class TypeScriptParser implements CodeParser {
         return target.declarations?.length ? target : symbol;
     }
 
-    private resolveCall(node: ts.CallExpression, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
-        const found = this.typeChecker?.getSymbolAtLocation(node.expression);
+    private resolveCall(node: ts.Node, callee: ts.Node, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
+        const found = this.typeChecker?.getSymbolAtLocation(callee);
         const symbol = found && this.resolveAlias(found);
         if (symbol) {
             const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
-            if (declaration) {
+            if (declaration && !isLocalValue(declaration)) {
                 const targetFile = declaration.getSourceFile().fileName;
                 const targetQName = toCanonical(this.getName(symbol));
 
@@ -783,18 +883,16 @@ export class TypeScriptParser implements CodeParser {
         const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node)?.map(m => m.getText()) : undefined;
 
         if (this.typeChecker) {
-            if (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isMethodSignature(node)) {
+            const fn = definedFunction(node);
+            if (fn || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isMethodSignature(node)) {
                 const nameNode = (node as ts.NamedDeclaration).name;
-                if (nameNode) {
-                    const tsSymbol = this.typeChecker.getSymbolAtLocation(nameNode);
-                    if (tsSymbol) {
-                        const tsType = this.typeChecker.getTypeOfSymbolAtLocation(tsSymbol, nameNode);
-                        const signatures = tsType.getCallSignatures();
-                        if (signatures.length > 0) {
-                            signature = this.typeChecker.signatureToString(signatures[0]);
-                            returnType = this.typeChecker.typeToString(signatures[0].getReturnType());
-                        }
-                    }
+                const tsSymbol = nameNode && this.typeChecker.getSymbolAtLocation(nameNode);
+                const tsType = tsSymbol ? this.typeChecker.getTypeOfSymbolAtLocation(tsSymbol, nameNode)
+                    : this.typeChecker.getTypeAtLocation(fn ?? node);
+                const signatures = tsType.getCallSignatures();
+                if (signatures.length > 0) {
+                    signature = this.typeChecker.signatureToString(signatures[0]);
+                    returnType = this.typeChecker.typeToString(signatures[0].getReturnType());
                 }
             } else if (ts.isPropertyDeclaration(node) || ts.isPropertySignature(node) || ts.isVariableDeclaration(node)) {
                 const tsType = this.typeChecker.getTypeAtLocation(node);

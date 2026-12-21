@@ -95,14 +95,15 @@ function getDbStats(dbPath: string): { nodeCount: number; edgeCount: number; ver
     try {
         const nodes = (db.prepare('SELECT COUNT(*) as c FROM nodes').get() as { c: number }).c;
         const edges = (db.prepare('SELECT COUNT(*) as c FROM edges').get() as { c: number }).c;
-        const verRow = db.prepare("SELECT value FROM index_metadata WHERE key = 'cynapx_version'").get() as { value: string } | undefined;
-        const atRow  = db.prepare("SELECT value FROM index_metadata WHERE key = 'indexed_at'").get() as { value: string } | undefined;
-        return {
-            nodeCount: nodes,
-            edgeCount: edges,
-            version: verRow?.value || '—',
-            indexedAt: atRow?.value || '—'
-        };
+        let version = '—';
+        let indexedAt = '—';
+        try {
+            const verRow = db.prepare("SELECT value FROM index_metadata WHERE key = 'cynapx_version'").get() as { value: string } | undefined;
+            const atRow  = db.prepare("SELECT value FROM index_metadata WHERE key = 'indexed_at'").get() as { value: string } | undefined;
+            version = verRow?.value || '—';
+            indexedAt = atRow?.value || '—';
+        } catch { /* legacy DB without index_metadata table */ }
+        return { nodeCount: nodes, edgeCount: edges, version, indexedAt };
     } catch {
         return { nodeCount: 0, edgeCount: 0, version: '—', indexedAt: '—' };
     } finally {

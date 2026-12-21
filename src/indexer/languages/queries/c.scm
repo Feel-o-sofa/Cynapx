@@ -8,4 +8,4 @@
 (struct_specifier name: (type_identifier) @class.name body: (_)) @class.def
 (enum_specifier name: (type_identifier) @class.name body: (_)) @class.def
 (call_expression function: (identifier) @call.name) @call.expr
-(preproc_include path: [(string_literal) (system_lib_string)] @import.name) @import.def
+(preproc_include path: [(string_literal) (system_lib_string)] @import.name)

@@ -1,0 +1,175 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ * See LICENSE in the project root for license information.
+ *
+ * What a TypeScript or JavaScript declaration is called in the graph.
+ *
+ * A name is the path of named declarations around it (`Outer.inner`,
+ * `Class.method`, `Namespace.fn`), read from the syntax tree. Two nodes with
+ * one name are stored as one, with the edges of both, so a function nested in
+ * `a` must not be called the same as one nested in `b`.
+ */
+import * as ts from 'typescript';
+
+export const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const JS_FILE = /\.[cm]?jsx?$/;
+
+/** React's wrappers: `const Card = memo(() => ...)` defines the function Card. */
+const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef']);
+
+type FunctionValue = ts.ArrowFunction | ts.FunctionExpression;
+
+function isFunctionValue(node: ts.Node): node is FunctionValue {
+    return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+}
+
+/** The parts of an expression that do not change which function it is. */
+function isTransparent(node: ts.Node): boolean {
+    return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+        || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node);
+}
+
+function isComponentWrapper(node: ts.Node): node is ts.CallExpression {
+    if (!ts.isCallExpression(node)) return false;
+    const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
+    return ts.isIdentifier(callee) && COMPONENT_WRAPPERS.has(callee.text);
+}
+
+/** The function an initializer or assigned value is, if it is one. */
+export function functionValueOf(value: ts.Expression | undefined): FunctionValue | undefined {
+    let node: ts.Node | undefined = value;
+    while (node) {
+        if (isFunctionValue(node)) return node;
+        if (isTransparent(node)) node = (node as ts.ParenthesizedExpression).expression;
+        else if (isComponentWrapper(node)) node = node.arguments[0];
+        else return undefined;
+    }
+    return undefined;
+}
+
+/**
+ * Where a plain JavaScript file assigns a member: `exports.run = ...`,
+ * `module.exports = ...`, `Client.prototype.run = ...`, `this.run = ...`.
+ * The path of the member; empty for `module.exports` itself.
+ */
+function assignedMember(node: ts.Node): string[] | undefined {
+    if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return undefined;
+    if (!JS_FILE.test(node.getSourceFile().fileName)) return undefined;
+    const path: string[] = [];
+    let left: ts.Expression = node.left;
+    while (ts.isPropertyAccessExpression(left)) {
+        path.unshift(left.name.text);
+        left = left.expression;
+    }
+    if (left.kind === ts.SyntaxKind.ThisKeyword) return path.length === 1 ? path : undefined;
+    if (!ts.isIdentifier(left)) return undefined;
+    if (left.text === 'exports') return path.length === 1 ? path : undefined;
+    if (left.text === 'module' && path[0] === 'exports') return path.length <= 2 ? path.slice(1) : undefined;
+    if (path.length === 2 && path[0] === 'prototype') return [left.text, path[1]];
+    return undefined;
+}
+
+function nameText(name: ts.Node | undefined): string | undefined {
+    if (!name) return undefined;
+    if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) return name.text;
+    if (ts.isComputedPropertyName(name)) return name.getText();
+    return undefined; // a destructuring pattern
+}
+
+/** The name segments `node` adds to what is declared in it. */
+function segmentsOf(node: ts.Node): string[] {
+    const assigned = assignedMember(node);
+    if (assigned) return assigned;
+    if (ts.isModuleDeclaration(node)) return ts.isIdentifier(node.name) && node.name.text !== 'global' ? [node.name.text] : [];
+    if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) return [nameText(node.name) ?? 'default'];
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)
+        || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isPropertySignature(node)
+        || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)
+        || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
+        const name = nameText(node.name);
+        return name === undefined ? [] : [name];
+    }
+    return [];
+}
+
+/** `Outer.inner`: a declaration's name within its file. */
+export function declarationName(declaration: ts.Node, symbolName: string): string {
+    let own = segmentsOf(declaration);
+    // JavaScript binds `exports.run = ...` to its left side.
+    let node: ts.Node = declaration;
+    if (ts.isPropertyAccessExpression(node) && ts.isBinaryExpression(node.parent) && node.parent.left === node) {
+        node = node.parent;
+        own = assignedMember(node) ?? [];
+    }
+    if (own.length === 0) own = [symbolName === 'export=' || symbolName === '' ? 'default' : symbolName];
+    const path = [...own];
+    for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+        path.unshift(...segmentsOf(parent));
+    }
+    return path.join('.');
+}
+
+/** Whether a function without a name lies between the node and its file. */
+function inAnonymousFunction(node: ts.Node): boolean {
+    for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+        if (isFunctionValue(parent) && !functionOwner(parent)) return true;
+    }
+    return false;
+}
+
+/** Whether an object literal is the value of a module-level variable or of `module.exports`. */
+function isModuleObject(literal: ts.Node): boolean {
+    let node = literal.parent;
+    while (isTransparent(node)) node = node.parent;
+    if (ts.isPropertyAssignment(node)) return isModuleObject(node.parent);
+    if (assignedMember(node)) return ts.isExpressionStatement(node.parent) && ts.isSourceFile(node.parent.parent);
+    return ts.isVariableDeclaration(node) && ts.isVariableStatement(node.parent.parent)
+        && (ts.isSourceFile(node.parent.parent.parent) || ts.isModuleBlock(node.parent.parent.parent));
+}
+
+/**
+ * The declaration that gives a function value its name: `const run = () => ...`,
+ * a class property, a member of a module-level object, `export default () => ...`,
+ * or a JavaScript member assignment. Such a function is a symbol like any other.
+ * A callback has no name and belongs to the symbol around it. So does what is
+ * declared inside a callback: two `it()` blocks may both have a `const run`.
+ */
+export function functionOwner(fn: FunctionValue): ts.Node | undefined {
+    let owner: ts.Node = fn.parent;
+    while (isTransparent(owner) || isComponentWrapper(owner)) owner = owner.parent;
+    const named = (ts.isVariableDeclaration(owner) && ts.isIdentifier(owner.name))
+        || ts.isPropertyDeclaration(owner)
+        || (ts.isPropertyAssignment(owner) && isModuleObject(owner.parent))
+        || (ts.isExportAssignment(owner) && !owner.isExportEquals)
+        || assignedMember(owner) !== undefined;
+    if (!named || inAnonymousFunction(owner)) return undefined;
+    return owner;
+}
+
+/** The function a declaration defines by its value, when that makes it a symbol. */
+export function definedFunction(node: ts.Node): FunctionValue | undefined {
+    let value: ts.Expression | undefined;
+    if (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)) value = node.initializer;
+    else if (ts.isExportAssignment(node)) value = node.expression;
+    else if (ts.isBinaryExpression(node)) value = node.right;
+    const fn = functionValueOf(value);
+    return fn && functionOwner(fn) === node ? fn : undefined;
+}
+
+/**
+ * Whether a declaration is a parameter or variable inside a function that is
+ * not itself a symbol. What a call through it runs is not known, and its name
+ * says nothing: a parameter `run` is not the file's function `run`.
+ */
+export function isLocalValue(declaration: ts.Node): boolean {
+    // `const { run } = opts`: up from the pattern to what declares it.
+    let node = declaration;
+    while (ts.isBindingElement(node) || ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) node = node.parent;
+    if (ts.isParameter(node)) return true;
+    if (!ts.isVariableDeclaration(node) || definedFunction(node)) return false;
+    for (let parent: ts.Node = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
+        if (ts.isFunctionLike(parent)) return true;
+    }
+    return false;
+}

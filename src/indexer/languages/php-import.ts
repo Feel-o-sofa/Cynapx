@@ -1,0 +1,111 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ * See LICENSE in the project root for license information.
+ */
+import Parser from 'tree-sitter';
+import * as fs from 'fs';
+import * as path from 'path';
+
+/** composer.json's PSR-4 prefixes with their directories, by composer.json path and modification time. */
+const composerCache = new Map<string, { mtimeMs: number; dir: string; prefixes: Array<[string, string[]]> }>();
+
+/** The PSR-4 map of the nearest composer.json above a file, longest prefix first. */
+function psr4Map(absFilePath: string): { dir: string; prefixes: Array<[string, string[]]> } | undefined {
+    let dir = path.dirname(absFilePath);
+    for (let i = 0; i < 8; i++) {
+        const file = path.join(dir, 'composer.json');
+        try {
+            const mtimeMs = fs.statSync(file).mtimeMs;
+            const cached = composerCache.get(file);
+            if (cached && cached.mtimeMs === mtimeMs) return cached;
+            const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const prefixes: Array<[string, string[]]> = [];
+            for (const section of [json.autoload, json['autoload-dev']]) {
+                for (const [prefix, dirs] of Object.entries<unknown>(section?.['psr-4'] ?? {})) {
+                    prefixes.push([prefix, (Array.isArray(dirs) ? dirs : [dirs]).filter((d): d is string => typeof d === 'string')]);
+                }
+            }
+            prefixes.sort((a, b) => b[0].length - a[0].length);
+            const entry = { mtimeMs, dir, prefixes };
+            composerCache.set(file, entry);
+            return entry;
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined; // a composer.json that cannot be read
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+    }
+    return undefined;
+}
+
+/** The class names a `use` declaration imports, fully qualified; `use function` and `use const` import no class. */
+function usedClasses(declaration: Parser.SyntaxNode): string[] {
+    const names: string[] = [];
+    const prefix = declaration.namedChildren.find(c => c.type === 'namespace_name')?.text;
+    const clauses = declaration.descendantsOfType('namespace_use_clause');
+    for (const clause of clauses) {
+        if (clause.children.some(c => c.type === 'function' || c.type === 'const')) continue;
+        if (declaration.children.some(c => c.type === 'function' || c.type === 'const')) continue;
+        const name = clause.namedChildren.find(c => c.type === 'qualified_name' || c.type === 'name')?.text;
+        if (name) names.push((prefix ? `${prefix}\\${name}` : name).replace(/^\\/, ''));
+    }
+    return names;
+}
+
+/** The file PSR-4 maps a class to, when it exists. */
+function classFile(className: string, absFilePath: string): string | undefined {
+    const map = psr4Map(absFilePath);
+    if (!map) return undefined;
+    for (const [prefix, dirs] of map.prefixes) {
+        if (!className.startsWith(prefix)) continue;
+        const relative = `${className.slice(prefix.length).replace(/\\/g, '/')}.php`;
+        for (const d of dirs) {
+            const file = path.resolve(map.dir, d, relative);
+            if (fs.existsSync(file)) return file;
+        }
+    }
+    return undefined;
+}
+
+/** `__DIR__ . '/x.php'`, `dirname(__FILE__) . '/x.php'`: the path an include expression spells out, or undefined when it depends on anything else. */
+function includedPath(expr: Parser.SyntaxNode, absFilePath: string): string | undefined {
+    switch (expr.type) {
+        case 'parenthesized_expression':
+            return expr.namedChildren[0] && includedPath(expr.namedChildren[0], absFilePath);
+        case 'string':
+            return expr.namedChildren.length === 1 && expr.namedChildren[0].type === 'string_content' ? expr.namedChildren[0].text
+                : expr.namedChildren.length === 0 ? '' : undefined;
+        case 'name':
+            return expr.text === '__DIR__' ? path.dirname(absFilePath) : expr.text === '__FILE__' ? absFilePath : undefined;
+        case 'function_call_expression': {
+            const args = expr.childForFieldName('arguments')?.namedChildren ?? [];
+            const inner = args.length === 1 ? args[0].namedChildren[0] : undefined;
+            const base = inner && includedPath(inner, absFilePath);
+            return expr.childForFieldName('function')?.text === 'dirname' && base ? path.dirname(base) : undefined;
+        }
+        case 'binary_expression': {
+            if (expr.children.find(c => !c.isNamed)?.type !== '.') return undefined;
+            const left = includedPath(expr.namedChildren[0], absFilePath);
+            const right = includedPath(expr.namedChildren[1], absFilePath);
+            return left !== undefined && right !== undefined ? left + right : undefined;
+        }
+    }
+    return undefined;
+}
+
+/** The project files an `use` declaration or a `require`/`include` expression names, when they can be told. */
+export function resolvePhpImport(node: Parser.SyntaxNode, absFilePath: string): string[] {
+    if (node.type === 'namespace_use_declaration') {
+        return usedClasses(node).map(c => classFile(c, absFilePath)).filter((f): f is string => !!f);
+    }
+    const target = node.namedChildren[0] && includedPath(node.namedChildren[0], absFilePath);
+    if (!target) return [];
+    const file = path.resolve(target);
+    try {
+        return fs.statSync(file).isFile() && file !== path.resolve(absFilePath) ? [file] : [];
+    } catch {
+        return [];
+    }
+}

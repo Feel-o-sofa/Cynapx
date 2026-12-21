@@ -91,10 +91,4 @@ export function toStructuredResult(node: any, opts?: { score?: number }): Struct
     return result;
 }
 
-export function escapeXml(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-export function escapeDot(s: string): string {
-    return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
+export { escapeXml, escapeDot } from '../../graph/graph-engine.js';

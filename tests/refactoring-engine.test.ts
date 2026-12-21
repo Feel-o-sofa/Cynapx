@@ -189,7 +189,7 @@ describe('RefactoringEngine.proposeRefactor() — Phase 25-1 traverse/risk/reaso
         expect(result).toBeNull();
     });
 
-    it('counts impacted nodes via incoming BFS traversal (target + callers)', async () => {
+    it('counts impacted nodes via incoming BFS traversal (callers, not the target)', async () => {
         const qn = 'a.ts#Foo.target';
         const targetId = makeNode(nodeRepo, { qualified_name: qn });
         seedIncomingCallers(targetId, 3);
@@ -197,8 +197,8 @@ describe('RefactoringEngine.proposeRefactor() — Phase 25-1 traverse/risk/reaso
         const result = await refactorEngine.proposeRefactor(qn);
         expect(result).not.toBeNull();
         expect(result!.symbol).toBe(qn);
-        // BFS includes the start node itself plus its 3 incoming callers.
-        expect(result!.impactedNodeCount).toBe(4);
+        // The BFS starts at the symbol, which is not its own impact.
+        expect(result!.impactedNodeCount).toBe(3);
     });
 
     it('calculateRisk: fan_in 50 => CRITICAL', async () => {

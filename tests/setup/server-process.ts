@@ -12,7 +12,7 @@ export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 /** Arguments for node that start the server. */
 export const ENTRY = process.env.CYNAPX_TEST_SERVER
     ? [path.resolve(REPO_ROOT, process.env.CYNAPX_TEST_SERVER)]
-    : [path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), 'src/bootstrap.ts'];
+    : [require.resolve('tsx/cli'), 'src/bootstrap.ts'];
 
 const running = new Set<ServerProcess>();
 

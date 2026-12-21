@@ -50,6 +50,12 @@ export interface DeltaGraph {
     nodes: CodeNode[];
     edges: RawCodeEdge[];
     testSpecs?: TestSpec[];  // P7
+    /**
+     * Lowercase words of the file's import statements that may name a file of
+     * the project, found or not. When a file of that name appears, the imports
+     * of this one are resolved again.
+     */
+    importWords?: string[];
 }
 
 /**

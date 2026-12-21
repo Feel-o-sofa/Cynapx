@@ -830,7 +830,7 @@ d4e5f6a  2026-06-15  "feat: add rate-limit headers"
 
 #### `get_symbol_history`
 
-Return the full commit history of a single symbol with an intent summary — every commit that touched it, in order. Answers *"why does this exist / why is it shaped this way?"*
+Return the full commit history of a single symbol with an intent summary — every commit that touched it, newest first. Answers *"why does this exist / why is it shaped this way?"*
 
 > **Requires `backfill_history`** to have been run first.
 
@@ -1848,8 +1848,8 @@ rm -rf /path/to/Cynapx
 
 | Language | Extension(s) | Notes |
 |----------|-------------|-------|
-| TypeScript | `.ts`, `.tsx` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. |
-| JavaScript | `.js`, `.jsx` | AST-based via Tree-sitter. No type inference; some dynamic calls unresolvable. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. |
+| JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | Same parser as TypeScript, with the types it can infer; some dynamic calls stay unresolved. |
 | Python | `.py` | Includes inheritance, import, and decorator edges. |
 | Go | `.go` | Struct methods, interfaces, goroutine calls. |
 | Java | `.java` | Classes, interfaces, constructors, annotations. |

@@ -104,8 +104,11 @@ export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefine
 export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const types = new Map<string, string>();
     const bounds = typeParameterBounds(defNode);
+    // Go writes a generic type's arguments in brackets: `s *Stack[int]` is a Stack.
+    // Elsewhere brackets mean a collection (Python `List[X]`), which is not typed here.
+    const isGo = defNode.childForFieldName('parameters')?.namedChildren.some(c => c.type === 'parameter_declaration') ?? false;
     for (const [name, raw] of parameterRawTypes(defNode)) {
-        const typeName = namedType(raw);
+        const typeName = namedType(isGo ? raw.replace(/^(\*?\w+(?:\.\w+)?)\[.*\]$/s, '$1') : raw);
         // `r: &R` with `R: Repo`: a type parameter is typed by its bound.
         if (typeName) types.set(name, bounds.get(typeName) ?? typeName);
     }
@@ -501,8 +504,10 @@ function constructedType(expr: Parser.SyntaxNode | null | undefined): string | u
             return namedType(expr.childForFieldName('type')?.text ?? '');
         case 'object_creation_expression': // Java, C#
             return namedType((expr.childForFieldName('type') ?? expr.namedChildren[0])?.text ?? '');
-        case 'composite_literal': // Go
-            return namedType(expr.childForFieldName('type')?.text ?? '');
+        case 'composite_literal': { // Go `T{}`, `Stack[int]{}`
+            const type = expr.childForFieldName('type');
+            return namedType((type?.type === 'generic_type' ? type.childForFieldName('type') : type)?.text ?? '');
+        }
         case 'unary_expression': // Go `&T{}`
             return expr.childForFieldName('operator')?.text === '&' ? constructedType(expr.childForFieldName('operand')) : undefined;
         case 'struct_expression': // Rust
@@ -608,6 +613,11 @@ function normalizeQualifier(qualifier: string): string {
     return (constructed ? constructed[1] : qualifier.trim()).replace(/::|\??->/g, '.');
 }
 
+function hasAncestorOfType(node: Parser.SyntaxNode, types: ReadonlySet<string>): boolean {
+    for (let p = node.parent; p; p = p.parent) if (types.has(p.type)) return true;
+    return false;
+}
+
 function hasErrorAncestor(node: Parser.SyntaxNode): boolean {
     for (let p = node.parent; p; p = p.parent) if (p.type === 'ERROR') return true;
     return false;
@@ -622,6 +632,14 @@ const MACRO_CALL_LANGUAGES = new Set(['c', 'cpp']);
  * called unqualified from inside it.
  */
 const TRANSPARENT_SCOPES = new Set(['namespace_definition']);
+
+/**
+ * Class bodies of anonymous classes (Java `new Runnable() { .. }`, Kotlin
+ * `object : Runnable { .. }`). Their methods have no name of their own to
+ * qualify them, and as members of the enclosing type they would take the
+ * name of its same-named methods.
+ */
+const ANONYMOUS_CLASS_TYPES = new Set(['object_creation_expression', 'object_literal']);
 
 /** Symbol types whose members are qualified by their name (`file#Type.member`). */
 const OWNER_SYMBOL_TYPES = new Set<SymbolType>(['class', 'interface', 'module']);
@@ -744,6 +762,7 @@ export class TreeSitterParser implements CodeParser {
 
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
+        const importWords = new Set<string>();
 
         // 1. File Node
         nodes.push({
@@ -786,6 +805,8 @@ export class TreeSitterParser implements CodeParser {
                         name = idNode ? idNode.text : `unknown_${node.type}_${node.startPosition.row}`;
                     }
 
+                    if (hasAncestorOfType(node, ANONYMOUS_CLASS_TYPES)) continue;
+
                     // C++ `Client::configure`: the owner comes from provider.ownerTypeName.
                     if (node.type === 'function_definition' && name.includes('::')) name = name.slice(name.lastIndexOf('::') + 2);
                     const def: Definition = { node, match, prefix, type, name };
@@ -798,12 +819,23 @@ export class TreeSitterParser implements CodeParser {
         // A member is qualified by its enclosing types, `file#Outer.Inner.member`,
         // as the TypeScript parser does; otherwise a method and a same-named free
         // function in one file would collapse into a single node. Only types
-        // qualify: a function nested in a function keeps its own name.
+        // qualify, except in Python, where a function nested in a function is
+        // qualified too: decorators make `wrapper` a name every module repeats.
+        const qualifiesNestedFunctions = provider.languageName === 'python';
+        const isFunction = (type: SymbolType) => type === 'function' || type === 'method';
         const ownerPath = (def: Definition): string[] => {
             const owners: string[] = [];
+            // A class inside a function keeps its plain name, so its members do too.
+            let inType = false;
             for (let current = def.node.parent; current; current = current.parent) {
                 const owner = definitionById.get(current.id);
-                if (owner && OWNER_SYMBOL_TYPES.has(owner.type) && !TRANSPARENT_SCOPES.has(current.type)) owners.unshift(owner.name);
+                if (!owner || TRANSPARENT_SCOPES.has(current.type)) continue;
+                if (OWNER_SYMBOL_TYPES.has(owner.type)) {
+                    inType = true;
+                    owners.unshift(owner.name);
+                } else if (qualifiesNestedFunctions && !inType && isFunction(def.type) && isFunction(owner.type)) {
+                    owners.unshift(owner.name);
+                }
             }
             const receiverType = provider.ownerTypeName?.(def.node);
             if (receiverType) owners.push(receiverType);
@@ -882,6 +914,15 @@ export class TreeSitterParser implements CodeParser {
                 for (let i = callerPath.length; i > 0; i--) {
                     const scope = callerPath.slice(0, i).join('.');
                     if (!typeScopes.has(scope)) continue;
+                    const hit = localSymbolMap.get(`${scope}.${name}`);
+                    if (hit) return hit;
+                }
+            }
+            if (qualifiesNestedFunctions) {
+                // A nested function is visible to its enclosing functions and its siblings.
+                for (let i = callerPath.length; i > 0; i--) {
+                    const scope = callerPath.slice(0, i).join('.');
+                    if (typeScopes.has(scope)) continue;
                     const hit = localSymbolMap.get(`${scope}.${name}`);
                     if (hit) return hit;
                 }
@@ -1024,6 +1065,8 @@ export class TreeSitterParser implements CodeParser {
                     // `: Builder<Builder> {` header read as a call with a lambda).
                     if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
+                    // `super().m()`: the call to `super` itself is not a call to anything indexed.
+                    if (provider.languageName === 'python' && callee.qualifier === undefined && callee.name === 'super') continue;
                     // C/C++ `INIT(x)`, `REQUIRE_OPEN(db)`: a macro, which is not
                     // indexed. Names are matched without case, so it would
                     // otherwise resolve to a function `Init`.
@@ -1104,6 +1147,11 @@ export class TreeSitterParser implements CodeParser {
                     });
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation
+                    if (cName.startsWith('import')) {
+                        // `mod x { … }` in Rust carries its whole body: only its name counts.
+                        const text = (node.type === 'mod_item' ? node.childForFieldName('name') ?? node : node).text;
+                        for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) importWords.add(word);
+                    }
                     if (provider.resolveImport) {
                         provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath);
                     }
@@ -1121,7 +1169,11 @@ export class TreeSitterParser implements CodeParser {
                 testSpecs = undefined;
             }
         }
-        return testSpecs && testSpecs.length > 0 ? { nodes, edges, testSpecs } : { nodes, edges };
+        return {
+            nodes, edges,
+            ...(testSpecs && testSpecs.length > 0 ? { testSpecs } : {}),
+            ...(importWords.size > 0 ? { importWords: [...importWords] } : {}),
+        };
     }
 
 }

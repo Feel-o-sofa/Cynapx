@@ -99,6 +99,16 @@ describe('search_symbols keyword search', () => {
         }
     });
 
+    it('lists longer names with the word in them beside the symbol named so', () => {
+        add('src/pool.ts#manager', 'function', { fan_in: 9 });
+        add('src/pool.ts#lockmanager', 'class');
+        add('src/pool.ts#pool.managerof', 'method');
+        const found = top('manager', 10);
+        expect(found[0]).toBe('src/pool.ts#manager');
+        expect(found).toEqual(expect.arrayContaining(['src/pool.ts#lockmanager', 'src/pool.ts#pool.managerof']));
+        expect(repo.searchSymbols('manager', 10, { symbol_type: 'class' }).map(r => r.symbol_type)).toEqual(['class']);
+    });
+
     it('still honours the symbol_type filter', () => {
         const r = repo.searchSymbols('checksum', 10, { symbol_type: 'file' });
         expect(r.map(x => x.symbol_type)).toEqual(['file']);

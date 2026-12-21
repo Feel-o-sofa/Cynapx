@@ -12,4 +12,4 @@
 (call_expression 
     [(navigation_expression (navigation_suffix (simple_identifier) @call.name)) (simple_identifier) @call.name]
 ) @call.expr
-(import_header (identifier) @import.name) @import.def
+(import_header (identifier) @import.name)

@@ -1,5 +1,6 @@
 (class_declaration name: (name) @class.name) @class.def
 (interface_declaration name: (name) @interface.name) @interface.def
+(enum_declaration name: (name) @class.name) @class.def
 (trait_declaration name: (name) @interface.name) @interface.def
 
 (method_declaration name: (name) @method.name) @method.def
@@ -8,6 +9,8 @@
 (base_clause (name) @relation.inherits)
 (class_interface_clause (name) @relation.implements)
 (use_declaration (name) @relation.inherits)
+(namespace_use_declaration) @import.use
+[(require_expression) (require_once_expression) (include_expression) (include_once_expression)] @import.include
 
 (function_call_expression (name) @call.name) @call.expr
 (member_call_expression name: (name) @call.name) @call.expr
