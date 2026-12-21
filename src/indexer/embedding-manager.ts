@@ -606,6 +606,7 @@ export class EmbeddingManager {
             return;
         }
 
+        if (this.isClosed()) return;
         // Ensure model is ready and check dimensions
         await this.provider.generate("ping", { background: true, task: 'document' });
         if (this.isClosed()) return;

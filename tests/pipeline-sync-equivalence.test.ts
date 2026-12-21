@@ -113,6 +113,25 @@ describe('git sync equals a fresh index', () => {
         expect(graph(db)).toEqual(await fresh());
     });
 
+    // CI runs this on Linux: Windows cannot hold two names that differ only in case.
+    it('case: two real files, reached through a link, keep their own rows', ctx => {
+        write({ 'util.py': 'a = 1\n', 'Util.py': 'b = 1\n' });
+        if (fs.readdirSync(dir).filter(f => f.toLowerCase() === 'util.py').length < 2) ctx.skip();
+        const link = `${root}-link`;
+        fs.symlinkSync(dir, link, 'dir');
+        try {
+            const { nodeRepo, pipeline } = open();
+            const stored = path.join(link, 'util.py');
+            vi.spyOn(nodeRepo, 'getNodeByQualifiedName').mockReturnValue({ file_path: stored } as any);
+            const changed = path.join(link, 'Util.py');
+            expect((pipeline as any).pathsOf(changed)).toEqual([changed]);
+            fs.rmSync(stored);
+            expect((pipeline as any).pathsOf(changed)).toEqual([changed, stored]);
+        } finally {
+            fs.unlinkSync(link);
+        }
+    });
+
     it('rename of a file whose name has a space and a non-ASCII letter', async () => {
         write({ 'my util.py': 'def helper(x):\n    return x\n', 'main.py': 'def run():\n    return helper(1)\n' }); commit('one');
         const { db, pipeline } = open();

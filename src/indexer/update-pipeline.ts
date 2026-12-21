@@ -584,19 +584,20 @@ export class UpdatePipeline {
 
     /**
      * The spellings under which the index may hold a file's rows: the event's
-     * own, and the stored one when it differs only in case and is no longer a
-     * real name on disk (`util.py` renamed to `Util.py`; qualified names are
+     * own, and the stored one when it differs only in case and names the same
+     * file or none (`util.py` renamed to `Util.py`; qualified names are
      * lowercase, so the new spelling would otherwise add its edges to the old
-     * rows). Where both spellings are different files, the stored one is a
-     * real name and is left alone. Costs one indexed lookup by qualified name.
+     * rows). Where the two are different files, the stored one is left alone.
+     * Costs one indexed lookup by qualified name.
      */
     private pathsOf(filePath: string): string[] {
         const stored = this.nodeRepo.getNodeByQualifiedName(toCanonical(filePath))?.file_path;
         if (!stored || stored === filePath || toCanonical(stored) !== toCanonical(filePath)) return [filePath];
-        try {
-            if (fs.realpathSync.native(stored) === stored) return [filePath]; // still a name on disk
-        } catch { /* gone: stale */ }
-        return [filePath, stored];
+        const target = (file: string) => {
+            try { return fs.realpathSync.native(file); } catch { return undefined; }
+        };
+        const storedTarget = target(stored);
+        return storedTarget !== undefined && storedTarget !== target(filePath) ? [filePath] : [filePath, stored];
     }
 
     /** Files with an unresolved reference to one of these names. */
