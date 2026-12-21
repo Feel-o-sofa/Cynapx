@@ -1,5 +1,6 @@
 (class_declaration name: (name) @class.name) @class.def
 (interface_declaration name: (name) @interface.name) @interface.def
+(enum_declaration name: (name) @class.name) @class.def
 (trait_declaration name: (name) @interface.name) @interface.def
 
 (method_declaration name: (name) @method.name) @method.def

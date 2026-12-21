@@ -36,6 +36,18 @@ function collectRustAsserts(fn: Parser.SyntaxNode): string[] {
     return out;
 }
 
+/**
+ * The type an `impl` block is for, without generics, references or its path:
+ * `impl<T> Repo<T>` and `impl Trait for &a::Repo` both name `Repo`.
+ */
+function implTypeName(impl: Parser.SyntaxNode): string | undefined {
+    let type = impl.childForFieldName('type');
+    while (type?.type === 'reference_type') type = type.childForFieldName('type');
+    if (type?.type === 'generic_type') type = type.childForFieldName('type');
+    if (type?.type === 'scoped_type_identifier') type = type.childForFieldName('name');
+    return type?.text;
+}
+
 export const rustDescriptor: LanguageDescriptor = {
     name: 'rust',
     extensions: ['rs'],
@@ -54,8 +66,17 @@ export const rustDescriptor: LanguageDescriptor = {
     },
     resolveImport(node, fromQName, edges, captureName, absFilePath) {
         if (captureName === 'relation.implements') {
-            // `impl Repo for FileRepo`: the impl block (named after FileRepo) implements Repo.
+            // `impl Repo for FileRepo`: FileRepo implements Repo. An impl block is not a
+            // symbol, so the edge starts at the type, qualified like its definition.
             const trait = node.text.replace(/<.*$/s, '').split('::').pop();
+            const type = node.parent && implTypeName(node.parent);
+            if (trait && type && absFilePath) {
+                const modules: string[] = [];
+                for (let p = node.parent!.parent; p; p = p.parent) {
+                    if (p.type === 'mod_item' && p.childForFieldName('body')) modules.unshift(p.childForFieldName('name')?.text ?? '');
+                }
+                fromQName = toCanonical(`${absFilePath}#${[...modules, type].join('.')}`);
+            }
             if (trait) edges.push({ from_qname: fromQName, to_qname: trait, edge_type: 'implements', dynamic: false });
             return;
         }
@@ -89,6 +110,10 @@ export const rustDescriptor: LanguageDescriptor = {
                 dynamic: false
             });
         }
+    },
+    ownerTypeName(defNode) {
+        const impl = defNode.parent?.parent;
+        return impl?.type === 'impl_item' && defNode.parent?.type === 'declaration_list' ? implTypeName(impl) : undefined;
     },
     visibilityOf(defNode, _name, modifiers) {
         if (modifiers.some(m => m.startsWith('pub'))) return 'public';

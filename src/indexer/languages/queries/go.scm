@@ -13,4 +13,4 @@
 (type_spec name: (type_identifier) @class.name type: (_) @_kind (#not-match? @_kind "^interface")) @class.def
 (method_elem name: (field_identifier) @method.name parameters: (parameter_list) @method.params) @method.def
 (call_expression function: [(identifier) (selector_expression field: (field_identifier))] @call.name) @call.expr
-(import_spec path: (interpreted_string_literal) @import.name) @import.def
+(import_spec path: (interpreted_string_literal) @import.name)
