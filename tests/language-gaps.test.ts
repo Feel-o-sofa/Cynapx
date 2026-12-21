@@ -297,3 +297,50 @@ describe('through the update pipeline', () => {
         } finally { manager.dispose(); }
     });
 });
+
+describe('Rust: `use` of a module of the crate depends on its file', () => {
+    let crate: string;
+    // `mod x;` lists both files it may be in, and the pipeline drops the one that does not exist.
+    const rel = (g: DeltaGraph) => [...new Set(g.edges.filter(e => e.edge_type === 'depends_on' && !e.to_qname.startsWith('crate:'))
+        .filter(e => fs.existsSync(path.join(crate, e.to_qname.replace(toCanonical(crate) + '/', ''))))
+        .map(e => e.to_qname.replace(toCanonical(crate) + '/', '')))].sort();
+    const write = (name: string, src: string) => {
+        fs.mkdirSync(path.dirname(path.join(crate, name)), { recursive: true });
+        fs.writeFileSync(path.join(crate, name), src);
+    };
+    const parseRs = (name: string) => parser.parse(path.join(crate, name), 'c', 1);
+
+    beforeAll(() => {
+        crate = fs.mkdtempSync(path.join(dir, 'crate-'));
+        write('Cargo.toml', '[package]\nname = "x"\n');
+        write('src/lib.rs', 'mod a;\nmod b;\nuse a::inner::X;\nuse std::collections::HashMap;\nuse serde::Serialize;\npub fn root() {}\n');
+        write('src/a.rs', 'use crate::b::Item;\nuse super::root;\nuse self::inner::X;\nuse crate::b::{helper as h, Other, self};\nuse crate::missing::Thing;\nmod inner;\n');
+        write('src/a/inner.rs', 'use super::super::b::Item;\npub struct X;\n');
+        write('src/b/mod.rs', 'pub struct Item;\npub fn helper() {}\npub struct Other;\nuse crate::a::*;\n');
+    });
+
+    it('resolves `crate::`, `self::`, `super::`, groups, aliases and wildcards by walking mod files', async () => {
+        expect(rel(await parseRs('src/a.rs'))).toEqual(['src/a/inner.rs', 'src/b/mod.rs', 'src/lib.rs'].sort());
+        expect(rel(await parseRs('src/a/inner.rs'))).toEqual(['src/b/mod.rs']);
+        expect(rel(await parseRs('src/b/mod.rs'))).toEqual(['src/a.rs']);
+    });
+
+    it('resolves a 2018 path through a child module, and nothing for std or other crates', async () => {
+        // `mod a; mod b;` give src/a.rs and src/b/mod.rs; only `use a::inner::X` reaches src/a/inner.rs.
+        expect(rel(await parseRs('src/lib.rs'))).toEqual(['src/a.rs', 'src/a/inner.rs', 'src/b/mod.rs']);
+    });
+
+    it('an unknown module resolves to the deepest file that exists, not to a guess', async () => {
+        const g = await parseRs('src/a.rs');
+        expect(rel(g)).not.toContain('src/missing.rs');
+    });
+
+    it('makes no file edge for a file outside src, and none when lib.rs and main.rs both exist for a root item', async () => {
+        write('src/bin/tool.rs', 'use crate::b::Item;\nfn main() {}\n');
+        expect(rel(await parseRs('src/bin/tool.rs'))).toEqual([]);
+        write('src/main.rs', 'fn main() {}\n');
+        write('src/c.rs', 'use crate::root_item;\n');
+        expect(rel(await parseRs('src/c.rs'))).toEqual([]);
+        fs.rmSync(path.join(crate, 'src/main.rs'));
+    });
+});

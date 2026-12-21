@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import Parser from 'tree-sitter';
+import * as fs from 'fs';
 import * as path from 'path';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
@@ -46,6 +47,96 @@ function implTypeName(impl: Parser.SyntaxNode): string | undefined {
     if (type?.type === 'generic_type') type = type.childForFieldName('type');
     if (type?.type === 'scoped_type_identifier') type = type.childForFieldName('name');
     return type?.text;
+}
+
+/** The module paths a `use` names, each as segments: `use a::{b, c::D as E}` gives [a,b] and [a,c,D]. */
+function usePaths(node: Parser.SyntaxNode, prefix: string[] = []): string[][] {
+    switch (node.type) {
+        case 'use_declaration': {
+            const argument = node.childForFieldName('argument') ?? node.namedChildren.find(c => c.type !== 'visibility_modifier');
+            return argument ? usePaths(argument, prefix) : [];
+        }
+        case 'scoped_use_list': {
+            const base = [...prefix, ...(node.childForFieldName('path')?.text.split('::') ?? [])];
+            const list = node.childForFieldName('list');
+            return list ? usePaths(list, base) : [base];
+        }
+        case 'use_list':
+            return node.namedChildren.flatMap(c => usePaths(c, prefix));
+        case 'use_as_clause': {
+            const original = node.childForFieldName('path');
+            return original ? usePaths(original, prefix) : [];
+        }
+        case 'use_wildcard':
+            return [[...prefix, ...(node.namedChildren[0]?.text.split('::') ?? [])]];
+        case 'self': // `use a::{self, b}` names `a` itself
+            return [prefix];
+        default:
+            return [[...prefix, ...node.text.split('::')]];
+    }
+}
+
+/**
+ * Where a file sits in its crate: the crate's `src` directory and the modules
+ * leading to the file (`src/a/b.rs` and `src/a/b/mod.rs` are [a, b]). Only
+ * files directly under `src` count; `src/bin`, tests and examples are crates
+ * of their own.
+ */
+function crateLocation(absFilePath: string): { srcDir: string; modules: string[] } | undefined {
+    let dir = path.dirname(absFilePath);
+    for (let i = 0; i < 8; i++) {
+        if (fs.existsSync(path.join(dir, 'Cargo.toml'))) break;
+        const parent = path.dirname(dir);
+        if (parent === dir) return undefined;
+        dir = parent;
+    }
+    const srcDir = path.join(dir, 'src');
+    const parts = path.relative(srcDir, absFilePath).split(path.sep);
+    if (!fs.existsSync(srcDir) || parts[0] === '..' || parts[0] === 'bin' || path.isAbsolute(parts[0])) return undefined;
+    const last = parts.pop()!.replace(/\.rs$/, '');
+    if (parts.length > 0 || (last !== 'lib' && last !== 'main')) parts.push(...(last === 'mod' ? [] : [last]));
+    return { srcDir, modules: parts };
+}
+
+/**
+ * The file of the deepest module of `modules` that has a file of its own
+ * (`a.rs` or `a/mod.rs` under the parent's directory). Whatever follows is an
+ * item, or a module written inline in that file. Without modules the crate
+ * root, if lib.rs and main.rs do not both exist.
+ */
+function moduleFile(srcDir: string, modules: string[]): string | undefined {
+    const roots = ['lib.rs', 'main.rs'].map(r => path.join(srcDir, r)).filter(r => fs.existsSync(r));
+    let found = roots.length === 1 ? roots[0] : undefined;
+    const dirs: string[] = [];
+    for (const m of modules) {
+        const base = path.join(srcDir, ...dirs, m);
+        const file = [`${base}.rs`, path.join(base, 'mod.rs')].find(c => fs.existsSync(c));
+        if (!file) break;
+        found = file;
+        dirs.push(m);
+    }
+    return found;
+}
+
+/** The project file a `use` path depends on, or undefined for std, other crates and what cannot be told. */
+function resolveUse(segments: string[], absFilePath: string): string | undefined {
+    const here = crateLocation(absFilePath);
+    if (!here || segments.length === 0) return undefined;
+    let base: string[];
+    let rest = segments;
+    if (segments[0] === 'crate') { base = []; rest = segments.slice(1); }
+    else if (segments[0] === 'self') { base = here.modules; rest = segments.slice(1); }
+    else if (segments[0] === 'super') {
+        base = here.modules;
+        while (rest[0] === 'super') { base = base.slice(0, -1); rest = rest.slice(1); }
+    } else {
+        // 2018 paths: the first name is a child module of this one, or an external crate.
+        const child = moduleFile(here.srcDir, [...here.modules, segments[0]]);
+        if (!child || child === moduleFile(here.srcDir, here.modules)) return undefined;
+        base = here.modules;
+    }
+    const file = moduleFile(here.srcDir, [...base, ...rest]);
+    return file && path.resolve(file) !== path.resolve(absFilePath) ? file : undefined;
 }
 
 export const rustDescriptor: LanguageDescriptor = {
@@ -99,6 +190,16 @@ export const rustDescriptor: LanguageDescriptor = {
                 });
             }
             return;
+        }
+
+        if (absFilePath && node.type === 'use_declaration') {
+            // A `use` of the project's own modules depends on the file that holds them.
+            const files = new Set<string>();
+            for (const segments of usePaths(node)) {
+                const file = resolveUse(segments, absFilePath);
+                if (file) files.add(toCanonical(file));
+            }
+            for (const file of files) edges.push({ from_qname: fromQName, to_qname: file, edge_type: 'depends_on', dynamic: false });
         }
 
         const pathNode = node.descendantsOfType('identifier').pop();
