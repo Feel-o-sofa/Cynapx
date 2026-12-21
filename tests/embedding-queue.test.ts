@@ -528,6 +528,48 @@ describe("PythonEmbeddingProvider — spawn 'error' handling (C-2)", () => {
         provider.dispose();
     });
 
+    it('does not restart a sidecar that lacks a package, and answers waiting requests', async () => {
+        const { spawn } = await import('child_process');
+        const mockChild = makeMockChild();
+        (spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockChild);
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        vi.useFakeTimers();
+        const provider = new PythonEmbeddingProvider();
+        const waiting = provider.generateBatch(['hello']);
+        (provider as any).handleSidecarMessage({ status: 'failed', error: "ModuleNotFoundError: No module named 'torch'" });
+        mockChild.emit('exit', 1);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(provider.fallbackMode).toBe(true);
+        await expect(waiting).resolves.toEqual([]);
+        expect(logged.mock.calls.flat().join('\n')).toContain("No module named 'torch'");
+        logged.mockRestore();
+        provider.dispose();
+    });
+
+    it('logs another start failure and still retries it', async () => {
+        const { spawn } = await import('child_process');
+        const children = [makeMockChild(), makeMockChild()];
+        let idx = 0;
+        (spawn as unknown as ReturnType<typeof vi.fn>).mockImplementation(() => children[idx++]);
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        vi.useFakeTimers();
+        const provider = new PythonEmbeddingProvider();
+        await (provider as any).start();
+        (provider as any).handleSidecarMessage({ status: 'failed', error: 'OSError: cannot reach the hub' });
+        children[0].emit('exit', 1);
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(spawn).toHaveBeenCalledTimes(2);
+        expect(provider.fallbackMode).toBe(false);
+        expect(logged.mock.calls.flat().join('\n')).toContain('cannot reach the hub');
+        logged.mockRestore();
+        provider.dispose();
+    });
+
     it("a spawn 'error' after dispose() does not restart the sidecar", async () => {
         const { spawn } = await import('child_process');
         const mockChild = makeMockChild();

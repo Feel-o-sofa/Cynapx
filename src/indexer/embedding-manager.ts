@@ -206,6 +206,17 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
                 ? data.model
                 : PythonEmbeddingProvider.LEGACY_MODEL_NAME;
             log.error(`[Embedding] Python Sidecar Ready (${data.device}, Dim: ${this.dimensions})`);
+        } else if (data.status === 'failed') {
+            // The sidecar could not load and exits by itself. A missing
+            // package stays missing, so retrying would only repeat the slow
+            // start; anything else (a download, memory) may pass, and the
+            // 'exit' handler retries it.
+            const reason = `Python Sidecar failed to start: ${data.error ?? 'no reason given'}`;
+            if (/^(ModuleNotFoundError|ImportError):/.test(String(data.error))) {
+                this.enterFallbackMode(`${reason} (pip install -r scripts/requirements-ml.txt)`);
+            } else {
+                log.error(`[Embedding] ${reason}`);
+            }
         } else if (data.vectors || data.vector || data.error) {
             // A-7: a data-bearing response. Only deliver it to the pending
             // request if its id matches (or the sidecar omitted an id, for
@@ -293,6 +304,8 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             if (this.disposed) return;
             // Nobody will answer the request in flight any more.
             this.takePending()?.reject(new Error('Python sidecar exited before answering'));
+            // It named a cause that a restart cannot fix.
+            if (this.fallbackMode) return;
             // 자동 재시작 (최대 3회, 지수 백오프: 1s/2s/4s)
             if (this.restartAttempts < PythonEmbeddingProvider.MAX_RESTART_ATTEMPTS) {
                 const delay = Math.pow(2, this.restartAttempts) * 1000; // 1s, 2s, 4s
