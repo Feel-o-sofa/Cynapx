@@ -72,6 +72,8 @@ class _Model:
             raise RuntimeError(f'model runs as {self.dtype} on {self.device}')
         if any('__raise__' in t for t in texts):
             raise RuntimeError('stub model failure')
+        if len(texts) > (8 if self.device == 'cpu' else 32):
+            raise RuntimeError(f'{len(texts)} texts in one run on {self.device}')
         hidden = []
         for row in attention_mask.data:
             states, position = [], 0

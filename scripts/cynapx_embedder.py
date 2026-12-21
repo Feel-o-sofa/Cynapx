@@ -35,6 +35,9 @@ MODEL_NAME = 'jinaai/jina-code-embeddings-0.5b'
 MODEL_REVISION = '4db235132dafbe56a8b9c5f59b59795ecf58a4a7'
 DIMENSIONS = 896
 MAX_TOKENS = 512
+# Texts per model run. A run is as wide as its longest text, so a request is
+# run in small groups of similar length instead of padding all to one width.
+RUN_SIZE = {'cpu': 8, 'cuda': 32}
 # Stored with every vector. Change it whenever the vectors change.
 EMBEDDING_ID = f'{MODEL_NAME}@{MODEL_REVISION[:7]} last-token nl2code'
 # The model card's instructions for the nl2code task.
@@ -47,6 +50,12 @@ PREFIXES = {
 def reply(message):
     sys.stdout.write(json.dumps(message) + '\n')
     sys.stdout.flush()
+
+
+def grouped(texts, size):
+    """Indexes of the texts in groups of at most `size`, similar lengths together."""
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    return [order[i:i + size] for i in range(0, len(order), size)]
 
 
 def main():
@@ -107,16 +116,19 @@ def main():
                 reply({'id': request_id, 'vectors': []})
                 continue
 
+            vectors = [None] * len(texts)
             with torch.no_grad():
-                inputs = tokenizer([PREFIXES[task] + t for t in texts], padding=True, truncation=True,
-                                   return_tensors='pt', max_length=MAX_TOKENS).to(device)
-                hidden = model(**inputs).last_hidden_state
-                # Last-token pooling, as the model was trained: the hidden
-                # state of each text's last real token, then L2-normalised.
-                lengths = inputs['attention_mask'].sum(dim=1).tolist()
-                pooled = torch.stack([hidden[i, max(int(n), 1) - 1] for i, n in enumerate(lengths)])
-                embeddings = torch.nn.functional.normalize(pooled, p=2, dim=1)
-                vectors = embeddings.cpu().tolist()
+                for group in grouped(texts, RUN_SIZE[device]):
+                    inputs = tokenizer([PREFIXES[task] + texts[i] for i in group], padding=True, truncation=True,
+                                       return_tensors='pt', max_length=MAX_TOKENS).to(device)
+                    hidden = model(**inputs).last_hidden_state
+                    # Last-token pooling, as the model was trained: the hidden
+                    # state of each text's last real token, then L2-normalised.
+                    lengths = inputs['attention_mask'].sum(dim=1).tolist()
+                    pooled = torch.stack([hidden[row, max(int(n), 1) - 1] for row, n in enumerate(lengths)])
+                    embeddings = torch.nn.functional.normalize(pooled, p=2, dim=1)
+                    for i, vector in zip(group, embeddings.cpu().tolist()):
+                        vectors[i] = vector
 
             reply({'id': request_id, 'vectors': vectors})
         except Exception as e:

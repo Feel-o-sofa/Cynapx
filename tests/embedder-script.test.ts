@@ -113,6 +113,18 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await exitCode(child)).toBe(0);
     }, 30_000);
 
+    it.each(['0', '1'])('runs a large request in small groups and keeps its order (cuda=%s)', async cuda => {
+        const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_CUDA: cuda }));
+        started.push(child);
+        expect((await next()).status).toBe('ready');
+
+        const texts = Array.from({ length: 50 }, (_, i) => 'x'.repeat((i * 37) % 53));
+        child.stdin!.write(JSON.stringify({ id: 1, texts }) + '\n');
+        expect(await next()).toEqual({ id: 1, vectors: texts.map(doc) });
+        child.stdin!.end();
+        expect(await exitCode(child)).toBe(0);
+    }, 30_000);
+
     it('prefixes each task with its instruction and refuses an unknown task', async () => {
         const { child, next } = startScript(stubEnv());
         started.push(child);
