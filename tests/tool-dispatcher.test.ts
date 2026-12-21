@@ -638,7 +638,7 @@ describe('executeTool: search_symbols', () => {
             workspaceManager: { getAllContexts: vi.fn().mockReturnValue([ctx]) } as any,
         });
         await executeTool('search_symbols', { query: 'bar', semantic: true }, deps);
-        expect(deps.embeddingProvider.generate).toHaveBeenCalledWith('bar');
+        expect(deps.embeddingProvider.generate).toHaveBeenCalledWith('bar', { task: 'query' });
         expect(vectorSearch).toHaveBeenCalledOnce();
     });
 

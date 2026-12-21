@@ -84,7 +84,7 @@ export const TOOL_DEFINITIONS = [
                 query_embedding: {
                     type: "array",
                     items: { type: "number" },
-                    description: "Pre-computed embedding vector for the query. When provided, skips server-side embedding generation and uses this vector directly for semantic search. Useful when the calling agent has already computed an embedding."
+                    description: "Pre-computed embedding vector for the query. When provided, skips server-side embedding generation and uses this vector directly for semantic search. Useful when the calling agent has already computed an embedding. It must come from the model and method the index was embedded with; the server adds nothing to it."
                 }
             },
             required: ["query"]

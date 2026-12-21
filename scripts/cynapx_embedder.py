@@ -5,10 +5,18 @@
 Started by PythonEmbeddingProvider (src/indexer/embedding-manager.ts) with no
 arguments. Protocol, one JSON object per line:
 
-  stdout, once:  {"status": "ready", "dim": 896, "device": "cpu"|"cuda"}
+  stdout, once:  {"status": "ready", "dim": 896, "device": "cpu"|"cuda", "model": "..."}
                  or {"status": "failed", "error": "..."} and exit code 1
-  stdin:         {"id": <number>, "texts": ["...", ...]}  ("text": "..." also accepted)
+  stdin:         {"id": <number>, "texts": ["...", ...], "task": "query"|"document"}
+                 ("text": "..." also accepted; no "task" means "document")
   stdout:        {"id": <same>, "vectors": [[...], ...]} or {"id": <same>, "error": "..."}
+
+"model" names the model and how its vectors are made. The server stores it
+with each vector and embeds again when it changes, because vectors made
+another way are not comparable.
+
+Texts get the model's nl2code instruction: a search text is a query, the
+code it should find is a document.
 
 Every reply carries the id of its request, so the server can drop a late reply
 to a request it has already given up on. A line that is not valid JSON gets an
@@ -27,6 +35,13 @@ MODEL_NAME = 'jinaai/jina-code-embeddings-0.5b'
 MODEL_REVISION = '4db235132dafbe56a8b9c5f59b59795ecf58a4a7'
 DIMENSIONS = 896
 MAX_TOKENS = 512
+# Stored with every vector. Change it whenever the vectors change.
+EMBEDDING_ID = f'{MODEL_NAME}@{MODEL_REVISION[:7]} last-token nl2code'
+# The model card's instructions for the nl2code task.
+PREFIXES = {
+    'query': 'Find the most relevant code snippet given the following query:\n',
+    'document': 'Candidate code snippet:\n',
+}
 
 
 def reply(message):
@@ -45,6 +60,11 @@ def main():
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
         print(f'[*] Initializing ML Sidecar on {device}...', file=sys.stderr)
         tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME, revision=MODEL_REVISION)
+        # Pooling takes each text's last token. With padding on the right a
+        # text keeps the positions it has alone, so its vector does not
+        # depend on the other texts in its batch; left padding would shift
+        # them, because the model numbers positions from the first column.
+        tokenizer.padding_side = 'right'
         model = AutoModel.from_pretrained(MODEL_NAME, revision=MODEL_REVISION).to(device)
         if device == 'cpu':
             # The weights are published as bfloat16 and transformers 5 keeps
@@ -56,7 +76,7 @@ def main():
         reply({'status': 'failed', 'error': f'{type(e).__name__}: {e}'})
         sys.exit(1)
 
-    reply({'status': 'ready', 'dim': DIMENSIONS, 'device': device})
+    reply({'status': 'ready', 'dim': DIMENSIONS, 'device': device, 'model': EMBEDDING_ID})
 
     while True:
         line = sys.stdin.readline()
@@ -80,21 +100,22 @@ def main():
                 texts = [request['text']]
             if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                 raise ValueError('"texts" must be a list of strings')
+            task = request.get('task', 'document')
+            if not isinstance(task, str) or task not in PREFIXES:
+                raise ValueError(f'"task" must be one of {sorted(PREFIXES)}')
             if not texts:
                 reply({'id': request_id, 'vectors': []})
                 continue
 
             with torch.no_grad():
-                inputs = tokenizer(texts, padding=True, truncation=True,
+                inputs = tokenizer([PREFIXES[task] + t for t in texts], padding=True, truncation=True,
                                    return_tensors='pt', max_length=MAX_TOKENS).to(device)
                 hidden = model(**inputs).last_hidden_state
-                # Mean over the text's own tokens, then L2-normalised. Padding
-                # is left out, so a vector does not depend on the other texts
-                # in its batch.
-                mask = inputs['attention_mask'].unsqueeze(-1).to(hidden.dtype)
-                summed = (hidden * mask).sum(dim=1)
-                counts = mask.sum(dim=1).clamp(min=1e-9)
-                embeddings = torch.nn.functional.normalize(summed / counts, p=2, dim=1)
+                # Last-token pooling, as the model was trained: the hidden
+                # state of each text's last real token, then L2-normalised.
+                lengths = inputs['attention_mask'].sum(dim=1).tolist()
+                pooled = torch.stack([hidden[i, max(int(n), 1) - 1] for i, n in enumerate(lengths)])
+                embeddings = torch.nn.functional.normalize(pooled, p=2, dim=1)
                 vectors = embeddings.cpu().tolist()
 
             reply({'id': request_id, 'vectors': vectors})

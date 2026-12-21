@@ -80,7 +80,15 @@ export function resolvePythonCommand(
 export interface EmbeddingRequestOptions {
     /** Indexing work: a provider that queues requests runs it after the others. */
     background?: boolean;
+    /**
+     * What the texts are: a search text (`query`) or code to be found
+     * (`document`, the default). The jina sidecar gives each its own
+     * instruction; other providers embed both alike.
+     */
+    task?: EmbeddingTask;
 }
+
+export type EmbeddingTask = 'query' | 'document';
 
 export interface EmbeddingProvider {
     generate(text: string, options?: EmbeddingRequestOptions): Promise<number[]>;
@@ -113,6 +121,7 @@ export interface EmbeddingProvider {
  */
 type QueuedRequest = {
     texts: string[];
+    task: EmbeddingTask;
     resolve: (v: number[][]) => void;
     reject: (e: Error) => void;
 };
@@ -137,6 +146,11 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
     // mis-delivered to a subsequent batch's pending slot.
     private nextRequestId: number = 1;
     private dimensions: number = 896;
+    // Named by the sidecar in its ready message. Stored with each vector, so
+    // a change (other pooling, other instructions) makes the index embed again.
+    // The fallback is the name a sidecar without that field was stored under.
+    private static readonly LEGACY_MODEL_NAME = 'jinaai/jina-code-embeddings-0.5b (GPU Hybrid)';
+    private modelName: string = PythonEmbeddingProvider.LEGACY_MODEL_NAME;
     // H-2(3): FTS5 폴백 모드 플래그 및 경고 출력 여부
     public fallbackMode: boolean = false;
     private fallbackWarned: boolean = false;
@@ -188,6 +202,9 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             this.ready = true;
             this.restartAttempts = 0; // 정상 기동 시 재시도 카운터 초기화
             this.dimensions = data.dim;
+            this.modelName = typeof data.model === 'string' && data.model
+                ? data.model
+                : PythonEmbeddingProvider.LEGACY_MODEL_NAME;
             log.error(`[Embedding] Python Sidecar Ready (${data.device}, Dim: ${this.dimensions})`);
         } else if (data.vectors || data.vector || data.error) {
             // A-7: a data-bearing response. Only deliver it to the pending
@@ -317,13 +334,13 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
         return batch[0];
     }
 
-    public async generateBatch(texts: string[], { background = false }: EmbeddingRequestOptions = {}): Promise<number[][]> {
+    public async generateBatch(texts: string[], { background = false, task = 'document' }: EmbeddingRequestOptions = {}): Promise<number[][]> {
         if (this.disposed) throw new Error('PythonEmbeddingProvider disposed');
         // H-2(3)/L1: 폴백 모드면 빈 배열을 graceful하게 반환 (타입 위반 null 대신)
         if (this.fallbackMode) return [];
 
         return new Promise((resolve, reject) => {
-            (background ? this.backgroundQueue : this.searchQueue).push({ texts, resolve, reject });
+            (background ? this.backgroundQueue : this.searchQueue).push({ texts, task, resolve, reject });
             this.sendNext();
         });
     }
@@ -351,7 +368,7 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
             this.child?.kill('SIGKILL');
         }, PythonEmbeddingProvider.REQUEST_TIMEOUT_MS);
         this.pendingRequest = { ...request, id, timer };
-        this.child?.stdin?.write(JSON.stringify({ id, texts: request.texts }) + '\n');
+        this.child?.stdin?.write(JSON.stringify({ id, texts: request.texts, task: request.task }) + '\n');
     }
 
     /** Starts the sidecar if needed. Returns early when it cannot run any more. */
@@ -372,7 +389,7 @@ export class PythonEmbeddingProvider implements EmbeddingProvider {
     }
 
     public getDimensions(): number { return this.dimensions; }
-    public getModelName(): string { return 'jinaai/jina-code-embeddings-0.5b (GPU Hybrid)'; }
+    public getModelName(): string { return this.modelName; }
 
     public dispose() {
         // H-5: stop the auto-restart loop before tearing down the child process.
@@ -537,7 +554,7 @@ export class EmbeddingManager {
         const slot = new Promise<number[][]>((res) => { resolve = res; });
 
         this.queueTail = this.queueTail.then(() => {
-            const batchPromise = this.provider.generateBatch(texts, { background: true });
+            const batchPromise = this.provider.generateBatch(texts, { background: true, task: 'document' });
             if (this.provider.limitsRequestTime) {
                 resolve(batchPromise);
                 return batchPromise.then(() => {}, () => {});
@@ -590,7 +607,7 @@ export class EmbeddingManager {
         }
 
         // Ensure model is ready and check dimensions
-        await this.provider.generate("ping", { background: true });
+        await this.provider.generate("ping", { background: true, task: 'document' });
         if (this.isClosed()) return;
         this._available = true;
         const dim = this.provider.getDimensions();
@@ -608,11 +625,14 @@ export class EmbeddingManager {
             this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS node_embeddings USING vec0(rowid INTEGER PRIMARY KEY, embedding float[${dim}])`);
         }
 
+        // A vector is stale when its code changed or when another model, or
+        // the same model pooled or prompted another way, made it: vectors of
+        // two kinds cannot be compared with one query vector.
         const nodesToProcess = this.db.prepare(`
             SELECT n.* FROM nodes n
             LEFT JOIN embedding_metadata m ON n.id = m.node_id
-            WHERE m.node_id IS NULL OR n.checksum != m.checksum
-        `).all() as (CodeNode & { id: number })[];
+            WHERE m.node_id IS NULL OR n.checksum != m.checksum OR m.model_name IS NOT ?
+        `).all(modelName) as (CodeNode & { id: number })[];
 
         if (nodesToProcess.length === 0) return;
 

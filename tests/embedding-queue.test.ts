@@ -543,3 +543,72 @@ describe("PythonEmbeddingProvider — spawn 'error' handling (C-2)", () => {
         expect(spawn).toHaveBeenCalledTimes(1);
     });
 });
+
+// ---------------------------------------------------------------------------
+// Phase 41 — vectors are stale when another model or method made them
+// ---------------------------------------------------------------------------
+
+describe('EmbeddingManager.refreshAll() — model name decides staleness', () => {
+    // A real database. node_embeddings is a plain table standing in for vec0;
+    // its default names the dimension so the schema check keeps it.
+    async function makeDb() {
+        const { default: Database } = await import('better-sqlite3');
+        const db = new Database(':memory:');
+        db.exec(`
+            CREATE TABLE nodes (id INTEGER PRIMARY KEY, qualified_name TEXT, symbol_type TEXT, checksum TEXT,
+                                signature TEXT, docstring TEXT, tags TEXT);
+            CREATE TABLE embedding_metadata (node_id INTEGER PRIMARY KEY, checksum TEXT, model_name TEXT);
+            CREATE TABLE node_embeddings (rowid INTEGER PRIMARY KEY, embedding BLOB, dim TEXT DEFAULT 'float[2]');
+            INSERT INTO nodes (id, qualified_name, symbol_type, checksum) VALUES (1, 'alphaFn', 'function', 'c1'), (2, 'betaFn', 'function', 'c2');
+        `);
+        return db;
+    }
+
+    function providerNamed(name: string): EmbeddingProvider {
+        return {
+            generate: vi.fn().mockResolvedValue([0, 0]),
+            generateBatch: vi.fn().mockImplementation(async (texts: string[]) => texts.map(() => [1, 0])),
+            getDimensions: () => 2,
+            getModelName: () => name,
+        };
+    }
+
+    it('embeds again what another model made, and only that', async () => {
+        const db = await makeDb();
+        db.exec(`INSERT INTO embedding_metadata VALUES (1, 'c1', 'old-model'), (2, 'c2', 'new-model')`);
+        const provider = providerNamed('new-model');
+        await new EmbeddingManager(db, makeMockNodeRepo(), provider).refreshAll();
+
+        const batches = (provider.generateBatch as ReturnType<typeof vi.fn>).mock.calls;
+        expect(batches).toHaveLength(1);
+        expect(batches[0][0]).toHaveLength(1);
+        expect(batches[0][0][0]).toContain('alphaFn');
+        expect(db.prepare('SELECT node_id, model_name FROM embedding_metadata ORDER BY node_id').all())
+            .toEqual([{ node_id: 1, model_name: 'new-model' }, { node_id: 2, model_name: 'new-model' }]);
+        db.close();
+    });
+
+    it('embeds nothing when every vector is current, and again when the name is missing', async () => {
+        const db = await makeDb();
+        db.exec(`INSERT INTO embedding_metadata VALUES (1, 'c1', 'm'), (2, 'c2', 'm')`);
+        const current = providerNamed('m');
+        await new EmbeddingManager(db, makeMockNodeRepo(), current).refreshAll();
+        expect(current.generateBatch).not.toHaveBeenCalled();
+
+        db.exec(`UPDATE embedding_metadata SET model_name = NULL WHERE node_id = 2`);
+        await new EmbeddingManager(db, makeMockNodeRepo(), current).refreshAll();
+        expect((current.generateBatch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toHaveLength(1);
+        db.close();
+    });
+
+    it('asks for document embeddings when indexing', async () => {
+        const db = await makeDb();
+        const provider = providerNamed('m');
+        await new EmbeddingManager(db, makeMockNodeRepo(), provider).refreshAll();
+        for (const [, options] of (provider.generateBatch as ReturnType<typeof vi.fn>).mock.calls) {
+            expect(options).toMatchObject({ background: true, task: 'document' });
+        }
+        expect(provider.generate).toHaveBeenCalledWith('ping', { background: true, task: 'document' });
+        db.close();
+    });
+});

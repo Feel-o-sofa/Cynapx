@@ -1,13 +1,16 @@
 """Stand-in for transformers, used only by tests/embedder-script.test.ts.
 
 from_pretrained refuses to load remote code or an unpinned revision, so the
-test fails if the script stops pinning the model. A text equal to
+test fails if the script stops pinning the model. A text containing
 "__raise__" makes the model raise, to test the error reply.
 
 One token per character. Token j of a text has the hidden state
-[j + 1, 1, 0], padding has [100, 100, 100]. A correct masked mean of a text
-of n characters is therefore [(n + 1) / 2, 1, 0], whatever else is in the
-batch; a mean that counts padding comes out far larger.
+[j + 1, 1, 0], padding has [100, 100, 100]. The last token of a text of n
+characters (its prefix included) is therefore [n, 1, 0], whatever else is in
+the batch; pooling that picks a padding column gives [100, 100, 100].
+
+The tokenizer pads on the left until the script sets padding_side, as some
+tokenizers do by default.
 
 The model starts as bfloat16 and refuses to run unless the script has made it
 float32 on the CPU and left it alone on a GPU.
@@ -35,10 +38,15 @@ class _Batch(dict):
 
 
 class _Tokenizer:
+    padding_side = 'left'
+
     def __call__(self, texts, **kwargs):
         assert kwargs.get('padding') is True
         width = max(len(t) for t in texts)
-        mask = [[1] * len(t) + [0] * (width - len(t)) for t in texts]
+        if self.padding_side == 'right':
+            mask = [[1] * len(t) + [0] * (width - len(t)) for t in texts]
+        else:
+            mask = [[0] * (width - len(t)) + [1] * len(t) for t in texts]
         return _Batch(texts=list(texts), attention_mask=torch.Tensor(mask))
 
 
@@ -62,11 +70,18 @@ class _Model:
         expected = torch.float32 if self.device == 'cpu' else torch.bfloat16
         if self.dtype != expected:
             raise RuntimeError(f'model runs as {self.dtype} on {self.device}')
-        if '__raise__' in texts:
+        if any('__raise__' in t for t in texts):
             raise RuntimeError('stub model failure')
-        width = len(attention_mask.data[0])
-        hidden = [[[float(j + 1), 1.0, 0.0] if j < len(t) else PADDING for j in range(width)]
-                  for t in texts]
+        hidden = []
+        for row in attention_mask.data:
+            states, position = [], 0
+            for real in row:
+                if real:
+                    position += 1
+                    states.append([float(position), 1.0, 0.0])
+                else:
+                    states.append(PADDING)
+            hidden.append(states)
         out = type('Output', (), {})()
         out.last_hidden_state = torch.Tensor(hidden)
         return out

@@ -6,6 +6,14 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-21 — the sidecar pools by the last token, with instructions (phase 41)
+
+- Plan, measurements and limits: `agent_docs/phase41-sidecar-pooling-plan.md` (inbox #33).
+- **Decision**: the model name stored with a vector names the method (`...@4db2351 last-token nl2code`), and a
+  different name makes the vector stale. Changing pooling or instructions later must change that name.
+- Right padding is set explicitly, so a vector does not depend on its batch; the stub pads left by default to catch
+  its removal.
+
 ## 2026-12-18 — the Jina sidecar ships again (phase 38)
 
 - `scripts/cynapx_embedder.py` and `scripts/requirements-ml.txt` are tracked (`.gitignore` exceptions), so git, the npm

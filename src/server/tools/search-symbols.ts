@@ -59,7 +59,7 @@ export const searchSymbolsHandler: ToolHandler = {
                 // server-side generation when no embedding was passed.
                 const queryVector = args.query_embedding
                     ? args.query_embedding
-                    : await deps.embeddingProvider.generate(args.query);
+                    : await deps.embeddingProvider.generate(args.query, { task: 'query' });
                 const vectorResults = requireEngine(ctx, 'vectorRepo').search(queryVector, limit);
                 const vectorNodes = vectorResults.map(r => graphEngine.getNodeById(r.id)).filter(n => n !== null);
                 // P9-4: mergeResultsRRF now returns { node, score } pairs.

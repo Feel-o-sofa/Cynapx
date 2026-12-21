@@ -19,6 +19,18 @@ const SCRIPT = path.join(ROOT, 'scripts', 'cynapx_embedder.py');
 const STUB_DIR = path.join(ROOT, 'tests', 'fixtures', 'embedder-stub');
 const PYTHON = resolvePythonCommand();
 
+// The model card's nl2code instructions, and the name vectors are stored under.
+const QUERY_PREFIX = 'Find the most relevant code snippet given the following query:\n';
+const DOCUMENT_PREFIX = 'Candidate code snippet:\n';
+const MODEL_ID = 'jinaai/jina-code-embeddings-0.5b@4db2351 last-token nl2code';
+
+/**
+ * The stub's last-token vector of a text: [characters seen by the model, 1, 0].
+ * A wrong or missing prefix, or a pooled padding column, gives another value.
+ */
+const doc = (text: string) => [DOCUMENT_PREFIX.length + [...text].length, 1, 0];
+const query = (text: string) => [QUERY_PREFIX.length + [...text].length, 1, 0];
+
 function stubEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     const pythonPath = [STUB_DIR, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
     return { ...process.env, PYTHONPATH: pythonPath, PYTHONIOENCODING: '', PYTHONUTF8: '0', PYTHONDONTWRITEBYTECODE: '1', ...extra };
@@ -63,13 +75,13 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         const { child, next } = startScript(stubEnv());
         started.push(child);
 
-        expect(await next()).toEqual({ status: 'ready', dim: 896, device: 'cpu' });
+        expect(await next()).toEqual({ status: 'ready', dim: 896, device: 'cpu', model: MODEL_ID });
 
-        // The stub's pooled vector is [(characters + 1) / 2, 1, 0], so a
-        // UTF-8 text read in another code page would show a different count
-        // (only on a machine whose code page is not UTF-8).
+        // The stub's vector counts characters, so a UTF-8 text read in
+        // another code page would show a different count (only on a machine
+        // whose code page is not UTF-8).
         child.stdin!.write(JSON.stringify({ id: 7, texts: ['ab', '한글 코드'] }) + '\n');
-        expect(await next()).toEqual({ id: 7, vectors: [[1.5, 1, 0], [3, 1, 0]] });
+        expect(await next()).toEqual({ id: 7, vectors: [doc('ab'), doc('한글 코드')] });
 
         child.stdin!.write(JSON.stringify({ id: 8, texts: ['__raise__'] }) + '\n');
         const failed = await next();
@@ -81,7 +93,7 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         expect(await next()).toEqual({ id: 9, vectors: [] });
 
         child.stdin!.write(JSON.stringify({ id: 10, text: 'abc' }) + '\n');
-        expect(await next()).toEqual({ id: 10, vectors: [[2, 1, 0]] });
+        expect(await next()).toEqual({ id: 10, vectors: [doc('abc')] });
 
         child.stdin!.write(JSON.stringify({ id: 11, texts: 'not a list' }) + '\n');
         const invalid = await next();
@@ -95,7 +107,32 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
 
         // Still serving after the errors.
         child.stdin!.write(JSON.stringify({ id: 12, texts: ['x'] }) + '\n');
-        expect(await next()).toEqual({ id: 12, vectors: [[1, 1, 0]] });
+        expect(await next()).toEqual({ id: 12, vectors: [doc('x')] });
+
+        child.stdin!.end();
+        expect(await exitCode(child)).toBe(0);
+    }, 30_000);
+
+    it('prefixes each task with its instruction and refuses an unknown task', async () => {
+        const { child, next } = startScript(stubEnv());
+        started.push(child);
+        expect((await next()).status).toBe('ready');
+
+        child.stdin!.write(JSON.stringify({ id: 1, texts: ['find x'], task: 'query' }) + '\n');
+        expect(await next()).toEqual({ id: 1, vectors: [query('find x')] });
+        child.stdin!.write(JSON.stringify({ id: 2, texts: ['find x'], task: 'document' }) + '\n');
+        expect(await next()).toEqual({ id: 2, vectors: [doc('find x')] });
+        // An older server sends no task: its texts are code.
+        child.stdin!.write(JSON.stringify({ id: 3, texts: ['find x'] }) + '\n');
+        expect(await next()).toEqual({ id: 3, vectors: [doc('find x')] });
+
+        for (const [id, task] of [[4, 'passage'], [5, ['query']]] as const) {
+            child.stdin!.write(JSON.stringify({ id, texts: ['find x'], task }) + '\n');
+            const refused = await next();
+            expect(refused.id).toBe(id);
+            expect(refused.error).toContain('"task"');
+            expect(refused.vectors).toBeUndefined();
+        }
 
         child.stdin!.end();
         expect(await exitCode(child)).toBe(0);
@@ -111,7 +148,7 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         child.stdin!.write(JSON.stringify({ id: 2, texts: ['xy', 'a much longer text'] }) + '\n');
         const padded = (await next()).vectors[0];
 
-        expect(alone).toEqual([1.5, 1, 0]);
+        expect(alone).toEqual(doc('xy'));
         expect(padded).toEqual(alone);
         child.stdin!.end();
         expect(await exitCode(child)).toBe(0);
@@ -121,10 +158,10 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
     it.each([['cpu', '0'], ['cuda', '1']])('runs the model in the right type on %s', async (device, cuda) => {
         const { child, next } = startScript(stubEnv({ EMBEDDER_STUB_CUDA: cuda }));
         started.push(child);
-        expect(await next()).toEqual({ status: 'ready', dim: 896, device });
+        expect(await next()).toEqual({ status: 'ready', dim: 896, device, model: MODEL_ID });
 
         child.stdin!.write(JSON.stringify({ id: 1, texts: ['ab'] }) + '\n');
-        expect(await next()).toEqual({ id: 1, vectors: [[1.5, 1, 0]] });
+        expect(await next()).toEqual({ id: 1, vectors: [doc('ab')] });
         child.stdin!.end();
         expect(await exitCode(child)).toBe(0);
     }, 30_000);
@@ -145,11 +182,13 @@ describe.skipIf(!PYTHON)('scripts/cynapx_embedder.py protocol', () => {
         process.env.PYTHONDONTWRITEBYTECODE = '1';
         try {
             provider = new PythonEmbeddingProvider();
-            expect(await provider.generateBatch(['abcd', 'é'])).toEqual([[2.5, 1, 0], [1, 1, 0]]);
-            expect(await provider.generate('xy')).toEqual([1.5, 1, 0]);
+            expect(await provider.generateBatch(['abcd', 'é'])).toEqual([doc('abcd'), doc('é')]);
+            expect(await provider.generate('xy')).toEqual(doc('xy'));
+            expect(await provider.generate('xy', { task: 'query' })).toEqual(query('xy'));
+            expect(provider.getModelName()).toBe(MODEL_ID);
             await expect(provider.generateBatch(['__raise__'])).rejects.toThrow('stub model failure');
             // The provider keeps working after an error reply.
-            expect(await provider.generateBatch(['abc'], { background: true })).toEqual([[2, 1, 0]]);
+            expect(await provider.generateBatch(['abc'], { background: true })).toEqual([doc('abc')]);
             expect(provider.getDimensions()).toBe(896);
         } finally {
             for (const [name, value] of Object.entries(saved)) {

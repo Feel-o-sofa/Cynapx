@@ -18,17 +18,6 @@ float32 = 'float32'
 bfloat16 = 'bfloat16'
 
 
-def _map2(a, b, op):
-    """Element-wise op on equal-depth nested lists, broadcasting length-1 lists."""
-    if not isinstance(a, list):
-        return op(a, b)
-    if len(a) == 1 and len(b) != 1:
-        a = a * len(b)
-    if len(b) == 1 and len(a) != 1:
-        b = b * len(a)
-    return [_map2(x, y, op) for x, y in zip(a, b)]
-
-
 class Tensor:
     def __init__(self, data):
         self.data = data
@@ -37,29 +26,28 @@ class Tensor:
     def to(self, _device_or_dtype):
         return self
 
-    def unsqueeze(self, dim):
-        assert dim == -1
-        return Tensor([[[float(v)] for v in row] for row in self.data])
-
-    def __mul__(self, other):
-        return Tensor(_map2(self.data, other.data, lambda x, y: x * y))
-
-    def __truediv__(self, other):
-        return Tensor(_map2(self.data, other.data, lambda x, y: x / y))
-
     def sum(self, dim):
-        assert dim == 1
-        # [batch, tokens, hidden] -> [batch, hidden]
-        return Tensor([[sum(col) for col in zip(*rows)] for rows in self.data])
+        # [batch, tokens] -> [batch]
+        assert dim == 1 and not isinstance(self.data[0][0], list)
+        return Tensor([sum(row) for row in self.data])
 
-    def clamp(self, min):
-        return Tensor([[max(v, min) for v in row] for row in self.data])
+    def __getitem__(self, index):
+        # hidden[i, j] on [batch, tokens, hidden] -> [hidden]
+        i, j = index
+        assert isinstance(i, int) and isinstance(j, int)
+        if not 0 <= j < len(self.data[i]):
+            raise IndexError(f'token {j} out of range')
+        return Tensor(list(self.data[i][j]))
 
     def cpu(self):
         return self
 
     def tolist(self):
-        return [list(row) for row in self.data]
+        return [list(v) if isinstance(v, list) else v for v in self.data]
+
+
+def stack(tensors):
+    return Tensor([t.data for t in tensors])
 
 
 cuda = types.SimpleNamespace(is_available=lambda: os.environ.get('EMBEDDER_STUB_CUDA') == '1')
