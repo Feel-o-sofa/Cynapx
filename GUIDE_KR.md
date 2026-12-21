@@ -1802,8 +1802,8 @@ rm -rf /Cynapx/경로
 
 | 언어 | 확장자 | 비고 |
 |------|--------|------|
-| TypeScript | `.ts`, `.tsx` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. |
-| JavaScript | `.js`, `.jsx` | Tree-sitter 기반 AST. 타입 추론 없음; 일부 동적 호출은 해석 불가. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. |
+| JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript와 같은 파서를 쓰며 추론 가능한 타입을 활용함; 일부 동적 호출은 해석 불가. |
 | Python | `.py` | 상속, 임포트, 데코레이터 엣지 포함. |
 | Go | `.go` | 구조체 메서드, 인터페이스, 고루틴 호출. |
 | Java | `.java` | 클래스, 인터페이스, 생성자, 어노테이션. |
