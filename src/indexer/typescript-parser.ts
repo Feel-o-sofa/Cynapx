@@ -253,7 +253,7 @@ export class TypeScriptParser implements CodeParser {
                         c => c.token === ts.SyntaxKind.ExtendsKeyword
                     );
                     if (heritageClause && heritageClause.types.length > 0) {
-                        const methodName = (node.name as ts.Identifier).text;
+                        const methodName = ts.isComputedPropertyName(node.name) ? node.name.getText() : node.name.text;
                         const parentType = this.typeChecker?.getTypeAtLocation(heritageClause.types[0]);
                         const parentPropSymbol = parentType?.getProperty(methodName);
                         if (parentPropSymbol) {
