@@ -44,6 +44,10 @@ nothing.
   (the #12 sample was not kept): mean 0.911 (69 first), last token with instructions **0.944** (72 first).
   This sample is easier than #12's; both agree on the direction. One 50-text batch: 74.6 s (57.4 s before), under
   the 120 s limit. A text gives the same vector alone and next to a long one (cosine 1.0).
+- The pinned tokenizer appends no end-of-text token (checked: the last unmasked id of a short text and of a text cut
+  at 512 tokens is a word, not `<|endoftext|>`). The card's own transformers example (`last_token_pool`) does not
+  append one either and pools the last unmasked position, as here; its sentence-transformers config sets
+  `pooling_mode_lasttoken: true`, `include_prompt: true`.
 
 ## Known limits
 
