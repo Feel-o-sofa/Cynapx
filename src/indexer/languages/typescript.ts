@@ -7,7 +7,7 @@ import { LanguageDescriptor } from './descriptor';
 
 export const typescriptDescriptor: LanguageDescriptor = {
     name: 'typescript',
-    extensions: ['ts'],
+    extensions: ['ts', 'tsx', 'mts', 'cts'],
     grammarModule: 'tree-sitter-typescript',
     grammarExport: 'typescript',
     queryFile: 'typescript.scm',

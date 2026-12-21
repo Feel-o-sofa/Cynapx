@@ -1,0 +1,183 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ *
+ * Which TypeScript and JavaScript functions are symbols, what they are called,
+ * and which symbol a call belongs to.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { createDefaultParser } from '../src/indexer/default-parser';
+import { toCanonical } from '../src/utils/paths';
+
+let dir: string;
+const parser = createDefaultParser();
+beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-ts-')); });
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+/** Writes the files, parses the last one. Names are given without the folder. */
+async function parse(files: Record<string, string>) {
+    const root = fs.mkdtempSync(path.join(dir, 'case-'));
+    let last = '';
+    for (const [name, source] of Object.entries(files)) {
+        last = path.join(root, name);
+        fs.writeFileSync(last, source);
+    }
+    const graph = await parser.parse(last, 'c', 1);
+    const own = toCanonical(last);
+    const short = (q: string) => q.startsWith(own) ? q.slice(own.length) || 'file' : q.replace(toCanonical(root) + '/', '');
+    return {
+        symbols: graph.nodes.filter(n => n.symbol_type !== 'file').map(n => `${n.symbol_type} ${short(n.qualified_name)}`),
+        calls: graph.edges.filter(e => e.edge_type === 'calls').map(e => `${short(e.from_qname)} -> ${short(e.to_qname)}`),
+        node: (name: string) => graph.nodes.find(n => short(n.qualified_name) === name),
+    };
+}
+
+describe('files', () => {
+    it.each(['tsx', 'jsx', 'mts', 'cts', 'mjs', 'cjs'])('.%s is parsed', async ext => {
+        const g = await parse({ [`a.${ext}`]: 'function x() {}\nfunction y() { x(); }\n' });
+        expect(g.symbols).toEqual(['function #x', 'function #y']);
+        expect(g.calls).toEqual(['#y -> #x']);
+    });
+});
+
+describe('functions held by a variable or property', () => {
+    it('are symbols and own the calls in their body', async () => {
+        const g = await parse({ 'a.ts': `
+            function x(): number { return 1; }
+            /** Runs x. */
+            export const arrow = async (n: number): Promise<number> => x();
+            const expr = function () { x(); };
+            const cast = (() => x()) as () => number;
+            arrow(1);
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'function #arrow', 'function #expr', 'function #cast']);
+        expect(g.calls).toEqual(['#arrow -> #x', '#expr -> #x', '#cast -> #x', 'file -> #arrow']);
+        expect(g.node('#arrow')).toMatchObject({ signature: '(n: number): Promise<number>', docstring: 'Runs x.' });
+    });
+
+    it('include class properties and members of a module-level object', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() {}
+            class Panel { private onClick = () => { x(); }; open() { this.onClick(); } }
+            export const api = { get: () => x(), nested: { put() { x(); } } };
+            api.get();
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'class #panel', 'method #panel.onclick', 'method #panel.open', 'method #api.get', 'method #api.nested.put']);
+        expect(g.calls).toEqual(['#panel.onclick -> #x', '#panel.open -> #panel.onclick', '#api.get -> #x', '#api.nested.put -> #x', 'file -> #api.get']);
+        expect(g.node('#panel.onclick')?.visibility).toBe('private');
+    });
+
+    it('do not include callbacks, plain values or what a callback declares', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() {}
+            export const size = 3;
+            export const list = [1].map(n => { x(); return n; });
+            it('one', () => { const run = () => x(); run(); });
+            it('two', () => { const run = () => x(); run(); });
+        ` });
+        expect(g.symbols).toEqual(['function #x']);
+        expect(g.calls.filter(c => c.endsWith('#x'))).toEqual(['file -> #x', 'file -> #x', 'file -> #x']);
+        expect(g.calls.filter(c => c.includes('#run'))).toEqual([]);
+    });
+});
+
+describe('names', () => {
+    it('are the path of the declarations around a symbol', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() {}
+            function y() {}
+            function one() { function helper() { x(); } helper(); }
+            function two() { const helper = () => { y(); }; helper(); }
+            namespace A { export function init() { x(); } }
+            namespace B { export function init() { y(); } }
+            function init() {}
+            const p = { start() { x(); } };
+            const q = { start() { y(); } };
+            type Port = { open(): void };
+            type Door = { open(): void };
+            A.init(); init();
+        ` });
+        expect(new Set(g.symbols).size).toBe(g.symbols.length);
+        expect(g.calls).toEqual([
+            '#one.helper -> #x', '#one -> #one.helper', '#two.helper -> #y', '#two -> #two.helper',
+            '#a.init -> #x', '#b.init -> #y', '#p.start -> #x', '#q.start -> #y', 'file -> #a.init', 'file -> #init',
+        ]);
+    });
+
+    it('keep the name of a default export, across files', async () => {
+        const named = await parse({ 'lib.ts': 'export default class Client { run() {} }\nexport function run() {}\n' });
+        expect(named.symbols).toEqual(['class #client', 'method #client.run', 'function #run']);
+        const user = await parse({
+            'lib.ts': 'export default class Client { run() {} }\n',
+            'anon.ts': 'export default function () {}\n',
+            'arrow.ts': 'export default () => {};\n',
+            'user.ts': "import C from './lib'; import f from './anon'; import g from './arrow';\nfunction go() { new C().run(); f(); g(); }\n",
+        });
+        expect(user.calls.sort()).toEqual(['#go -> anon.ts#default', '#go -> arrow.ts#default', '#go -> lib.ts#client', '#go -> lib.ts#client.run']);
+        expect((await parse({ 'anon.ts': 'export default function () {}\n' })).symbols).toEqual(['function #default']);
+        expect((await parse({ 'arrow.ts': 'export default () => {};\n' })).symbols).toEqual(['function #default']);
+    });
+});
+
+describe('calls', () => {
+    it('through a parameter or local variable do not reach a function of that name', async () => {
+        const g = await parse({ 'a.ts': `
+            function run() {}
+            function each(run: () => void) { run(); }
+            function pick(o: { run: () => void }) { const { run } = o; run(); }
+            [run].forEach(run => run());
+        ` });
+        expect(g.calls.filter(c => c.endsWith('-> #run'))).toEqual([]);
+    });
+
+    it('include new, JSX elements and a function property handed over', async () => {
+        const g = await parse({ 'a.tsx': `
+            import * as React from 'react';
+            class Store {}
+            export const Card = React.memo(() => <div onClick={() => {}} />);
+            class Page {
+                private pick = () => {};
+                private label = 'x';
+                render() { new Store(); return <Card onPick={this.pick} title={this.label}><span /></Card>; }
+            }
+        ` });
+        expect(g.symbols).toContain('function #card');
+        expect(g.calls.filter(c => c.startsWith('#page'))).toEqual(['#page.render -> #store', '#page.render -> #card', '#page.render -> #page.pick']);
+        expect(g.calls.some(c => /#(div|span)$/.test(c))).toBe(false);
+    });
+});
+
+describe('plain JavaScript', () => {
+    it('members assigned to exports, a prototype or this are symbols', async () => {
+        const g = await parse({
+            'lib.js': `
+                function x() {}
+                exports.run = function () { x(); };
+                function Client() { this.close = function () { x(); }; }
+                Client.prototype.send = function () { x(); };
+            ` });
+        expect(g.symbols).toEqual(['function #x', 'function #run', 'function #client', 'function #client.close', 'function #client.send']);
+        expect(g.calls).toEqual(['#run -> #x', '#client.close -> #x', '#client.send -> #x']);
+        const user = await parse({
+            'lib.js': 'module.exports = { run() {}, stop: () => {} };\n',
+            'user.js': "const lib = require('./lib');\nfunction go() { lib.run(); lib.stop(); }\n",
+        });
+        expect(user.calls).toEqual(expect.arrayContaining(['#go -> lib.js#run', '#go -> lib.js#stop']));
+        expect((await parse({ 'lib.js': 'module.exports = { run() {}, stop: () => {} };\n' })).symbols).toEqual(['method #run', 'method #stop']);
+    });
+
+    it('an assignment in TypeScript defines nothing', async () => {
+        const g = await parse({ 'a.ts': 'const o: any = {};\no.handler = () => {};\n' });
+        expect(g.symbols).toEqual([]);
+    });
+});
+
+it('every parsed extension is also watched', async () => {
+    const { LanguageRegistry } = await import('../src/indexer/language-registry');
+    const { TS_EXTENSIONS } = await import('../src/indexer/typescript-names');
+    const watched = LanguageRegistry.getInstance().getAllExtensions();
+    expect(TS_EXTENSIONS.filter(ext => !watched.includes(ext.slice(1)))).toEqual([]);
+});

@@ -7,7 +7,7 @@ import { LanguageDescriptor } from './descriptor';
 
 export const javascriptDescriptor: LanguageDescriptor = {
     name: 'javascript',
-    extensions: ['js'],
+    extensions: ['js', 'jsx', 'mjs', 'cjs'],
     grammarModule: 'tree-sitter-javascript',
     queryFile: 'javascript.scm',
     captureMap: [
