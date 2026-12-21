@@ -152,6 +152,9 @@ function moduleNames(file: string): string[] {
     return [stem];
 }
 
+/** The key under which unresolved_refs keeps a word of an import statement: no symbol has a slash in its name. */
+const importKey = (word: string) => `import/${word}`;
+
 type BatchResult =
     | { event: FileChangeEvent; delta: DeltaGraph; status: 'success' }
     | { event: FileChangeEvent; status: 'skipped' }
@@ -554,6 +557,9 @@ export class UpdatePipeline {
             const paths = this.pathsOf(res.event.file_path);
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             const storedKeys = new Set(stored.map(symbolKey));
+            if (stored.length === 0 && res.event.event !== 'DELETE') {
+                for (const name of moduleNames(toCanonical(res.event.file_path))) appeared.add(importKey(name));
+            }
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
             }
@@ -603,7 +609,7 @@ export class UpdatePipeline {
         return storedTarget !== undefined && storedTarget !== target(filePath) ? [filePath] : [filePath, stored];
     }
 
-    /** Files with an unresolved reference to one of these names. */
+    /** Files with an unresolved reference to one of these names, or an import (importKey) of a file named so. */
     private filesWaitingFor(names: ReadonlySet<string>): Set<string> {
         const files = new Set<string>();
         if (names.size === 0 || !this.db.prepare('SELECT 1 FROM unresolved_refs LIMIT 1').get()) return files;
@@ -744,6 +750,7 @@ export class UpdatePipeline {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
                 if (res.event.event !== 'DELETE') {
+                    for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
                     const imports = importedFiles(res.delta);
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);

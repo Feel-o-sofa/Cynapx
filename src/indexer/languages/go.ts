@@ -11,61 +11,55 @@ import { TestSpec } from '../types';
 import { directChildrenOfType, inferProdFilePath, truncate } from './test-spec-helpers';
 import { toCanonical } from '../../utils/paths';
 
-/**
- * go.mod lookup cache: directory → { modulePath, moduleDir } of the nearest
- * enclosing module, or null when no go.mod exists up the tree. Module paths
- * change essentially never during a process lifetime, so a plain Map is fine
- * (same lifetime model as the lazily cached grammar modules).
- */
-const goModuleCache = new Map<string, { modulePath: string; moduleDir: string } | null>();
+/** What was read from a go.mod, or a package directory's non-test .go files, while its modification time stays the same. */
+const goModCache = new Map<string, { mtimeMs: number; modulePath: string | undefined }>();
+const goPackageFilesCache = new Map<string, { mtimeMs: number; files: string[] }>();
 
-/** Package directory listing cache: dir → non-test .go files (or null when unreadable). */
-const goPackageFilesCache = new Map<string, string[] | null>();
+function mtimeOf(target: string): number | undefined {
+    try { return fs.statSync(target).mtimeMs; } catch { return undefined; }
+}
 
 /** Walk up from `dir` to find the nearest go.mod and read its module path. */
 function findGoModule(dir: string): { modulePath: string; moduleDir: string } | null {
-    const cached = goModuleCache.get(dir);
-    if (cached !== undefined) return cached;
-
-    let result: { modulePath: string; moduleDir: string } | null = null;
-    const goModPath = path.join(dir, 'go.mod');
-    try {
-        if (fs.existsSync(goModPath)) {
-            const content = fs.readFileSync(goModPath, 'utf8');
-            const match = content.match(/^\s*module\s+(\S+)/m);
-            if (match) result = { modulePath: match[1], moduleDir: dir };
+    for (;;) {
+        const file = path.join(dir, 'go.mod');
+        const mtimeMs = mtimeOf(file);
+        if (mtimeMs !== undefined) {
+            let entry = goModCache.get(file);
+            if (entry?.mtimeMs !== mtimeMs) {
+                let modulePath: string | undefined;
+                try {
+                    modulePath = fs.readFileSync(file, 'utf8').match(/^\s*module\s+(\S+)/m)?.[1];
+                } catch { /* unreadable: no module */ }
+                goModCache.set(file, entry = { mtimeMs, modulePath });
+            }
+            return entry!.modulePath ? { modulePath: entry!.modulePath, moduleDir: dir } : null;
         }
-    } catch {
-        // Unreadable go.mod: treat as absent.
-    }
-    if (!result) {
         const parent = path.dirname(dir);
-        result = parent === dir ? null : findGoModule(parent);
+        if (parent === dir) return null;
+        dir = parent;
     }
-    goModuleCache.set(dir, result);
-    return result;
 }
 
-/** List the non-test .go files of a package directory (empty when none/unreadable). */
+/** Non-test .go files directly inside a package directory. */
 function listGoPackageFiles(pkgDir: string): string[] {
+    const mtimeMs = mtimeOf(pkgDir);
+    if (mtimeMs === undefined) return [];
     const cached = goPackageFilesCache.get(pkgDir);
-    if (cached !== undefined) return cached ?? [];
-
-    let files: string[] | null = null;
+    if (cached?.mtimeMs === mtimeMs) return cached.files;
+    let files: string[] = [];
     try {
         files = fs.readdirSync(pkgDir)
             .filter(f => f.endsWith('.go') && !f.endsWith('_test.go'))
             .map(f => path.join(pkgDir, f));
-    } catch {
-        files = null;
-    }
-    goPackageFilesCache.set(pkgDir, files);
-    return files ?? [];
+    } catch { /* not a directory, or unreadable */ }
+    goPackageFilesCache.set(pkgDir, { mtimeMs, files });
+    return files;
 }
 
 /** Test hook: clear the go.mod / package-listing caches (fixtures reuse temp dirs). */
 export function clearGoModuleCaches(): void {
-    goModuleCache.clear();
+    goModCache.clear();
     goPackageFilesCache.clear();
 }
 

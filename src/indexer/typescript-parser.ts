@@ -379,6 +379,11 @@ export class TypeScriptParser implements CodeParser {
 
             // 5. A module specifier that names a file of the project is a dependency on that file.
             const specifier = this.moduleSpecifierOf(node);
+            if (specifier && /^\.{1,2}(\/|$)/.test(specifier.text)) {
+                // `./sub/late.js`, `..` and `./late` (or its index file) by the name of the file or folder.
+                const target = path.basename(path.resolve(path.dirname(filePath), specifier.text));
+                importWords.add(target.toLowerCase()).add(target.replace(/\.[^.]+$/, '').toLowerCase());
+            }
             const imported = specifier && this.projectFileOf(specifier, sourceFile);
             if (imported && !importedFiles.has(imported)) {
                 importedFiles.add(imported);
@@ -389,6 +394,7 @@ export class TypeScriptParser implements CodeParser {
         };
 
         const importedFiles = new Set<string>();
+        const importWords = new Set<string>();
         visit(sourceFile);
 
         const testSpecs: TestSpec[] = [];
@@ -396,7 +402,7 @@ export class TypeScriptParser implements CodeParser {
             this.emitTestEdges(sourceFile, filePath, canonicalFilePath, edges, testSpecs);
         }
 
-        return { nodes, edges, testSpecs };
+        return { nodes, edges, testSpecs, importWords: [...importWords] };
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */

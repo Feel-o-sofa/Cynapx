@@ -762,6 +762,7 @@ export class TreeSitterParser implements CodeParser {
 
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
+        const importWords = new Set<string>();
 
         // 1. File Node
         nodes.push({
@@ -1146,6 +1147,11 @@ export class TreeSitterParser implements CodeParser {
                     });
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation
+                    if (cName.startsWith('import')) {
+                        // `mod x { … }` in Rust carries its whole body: only its name counts.
+                        const text = (node.type === 'mod_item' ? node.childForFieldName('name') ?? node : node).text;
+                        for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) importWords.add(word);
+                    }
                     if (provider.resolveImport) {
                         provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath);
                     }
@@ -1163,7 +1169,11 @@ export class TreeSitterParser implements CodeParser {
                 testSpecs = undefined;
             }
         }
-        return testSpecs && testSpecs.length > 0 ? { nodes, edges, testSpecs } : { nodes, edges };
+        return {
+            nodes, edges,
+            ...(testSpecs && testSpecs.length > 0 ? { testSpecs } : {}),
+            ...(importWords.size > 0 ? { importWords: [...importWords] } : {}),
+        };
     }
 
 }

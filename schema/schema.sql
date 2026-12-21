@@ -249,7 +249,8 @@ CREATE INDEX IF NOT EXISTS idx_test_specs_target_qname ON test_specs (target_qna
 
 -- Names a file refers to that match no symbol yet. When a symbol of that name
 -- is added, these files are parsed again: a caller is often saved before the
--- function it calls. Derived data, filled by the indexer; needs no migration.
+-- function it calls. `import/<word>` is a word of an import statement, for a
+-- file imported before it exists. Derived data, filled by the indexer; needs no migration.
 CREATE TABLE IF NOT EXISTS unresolved_refs (
     name TEXT NOT NULL,       -- last part of the name, lowercase
     file_path TEXT NOT NULL,

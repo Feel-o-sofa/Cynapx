@@ -132,6 +132,36 @@ describe('git sync equals a fresh index', () => {
         }
     });
 
+    // The importer is unchanged when the file it imports appears, goes and comes back.
+    it.each<[string, Record<string, string>, string, string]>([
+        ['Python', { 'main.py': 'import late\n' }, 'late.py', 'x = 1\n'],
+        ['TypeScript', { 'main.ts': "import './late';\n" }, 'late.ts', 'export const x = 1;\n'],
+        ['TypeScript with a .js suffix', { 'main.ts': "import type { X } from './sub/late.js';\nexport type Y = X;\n" }, 'sub/late.ts', 'export type X = 1;\n'],
+        ['TypeScript folder', { 'main.ts': "export * from './late';\n" }, 'late/index.ts', 'export const x = 1;\n'],
+        ['Rust', { 'Cargo.toml': '[package]\nname = "a"\n', 'src/lib.rs': 'mod late;\n', 'src/a.rs': 'use crate::late::X;\n' }, 'src/late.rs', 'pub struct X;\n'],
+        ['Java', { 'src/a/Main.java': 'package a;\nimport b.Late;\nclass Main {}\n' }, 'src/b/Late.java', 'package b;\npublic class Late {}\n'],
+        ['Kotlin', { 'src/a/Main.kt': 'package a\nimport b.Late\nclass Main\n' }, 'src/b/Late.kt', 'package b\nclass Late\n'],
+        ['PHP use', { 'composer.json': '{"autoload":{"psr-4":{"App\\\\":"src/"}}}', 'src/Main.php': '<?php\nnamespace App;\nuse App\\Sub\\Late;\nclass Main {}\n' }, 'src/Sub/Late.php', '<?php\nnamespace App\\Sub;\nclass Late {}\n'],
+        ['PHP require', { 'main.php': "<?php\nrequire __DIR__ . '/late.php';\n" }, 'late.php', '<?php\n$x = 1;\n'],
+        ['Go', { 'go.mod': 'module m\n', 'main.go': 'package main\nimport "m/late"\nfunc main() {}\n' }, 'late/late.go', 'package late\n'],
+        ['C', { 'main.c': '#include "late.h"\n' }, 'late.h', 'int x;\n'],
+    ])('a file imported before it exists: %s', async (_name, files, late, text) => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ [late]: text }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const complete = graph(db);
+        expect(complete.edges.filter(e => e.includes('"depends_on"')).length).toBeGreaterThan(0);
+        expect(complete).toEqual(await fresh());
+        fs.rmSync(path.join(dir, late)); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+        write({ [late]: text }); commit('four');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(complete);
+    });
+
     it('rename of a file whose name has a space and a non-ASCII letter', async () => {
         write({ 'my util.py': 'def helper(x):\n    return x\n', 'main.py': 'def run():\n    return helper(1)\n' }); commit('one');
         const { db, pipeline } = open();
