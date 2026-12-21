@@ -484,10 +484,17 @@ async function bootstrap() {
             const result = await mcpServer.executeTool(tool.name, tool.args);
             if (result.isError) {
                 console.error("❌ Failed:");
-                console.log(JSON.stringify(result.content, null, 2));
+                console.error(JSON.stringify(result.content, null, 2));
                 exitCode = 1;
             } else {
-                result.content.forEach((c: any) => console.log(c.text || JSON.stringify(c, null, 2)));
+                // Keep stdout machine-readable (e.g. JSON piped to jq): the
+                // primary result goes to stdout, and any trailing advisory
+                // blocks (semantic fallback, truncation notes) go to stderr.
+                const [primary, ...notices] = result.content ?? [];
+                if (primary) console.log(primary.text ?? JSON.stringify(primary, null, 2));
+                for (const notice of notices) {
+                    console.error(notice.text ?? JSON.stringify(notice, null, 2));
+                }
             }
         } catch (e) {
             console.error(`[Error] ${e}`);
