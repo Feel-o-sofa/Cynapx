@@ -332,3 +332,47 @@ describe('FileWatcher: a large batch of changes git does not know', () => {
         expect((watcher as any).syncFailedCount).toBe(1);
     });
 });
+
+describe('FileWatcher: dispose stops in-flight reschedule and late events', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('does not reschedule or flush queued events when disposed during an in-flight flush', async () => {
+        let resolveFirst: () => void = () => {};
+        const firstFlushGate = new Promise<void>((resolve) => { resolveFirst = resolve; });
+        const pipeline = makePipeline({
+            processBatch: vi.fn().mockImplementationOnce(async () => { await firstFlushGate; }),
+        });
+        const watcher = new FileWatcher(pipeline, '/mock/project');
+
+        (watcher as any).handleChange('ADD', '/mock/project/src/a.ts');
+        const flushPromise = (watcher as any).flush();
+
+        // A second event arrives while flush is running, then the watcher is disposed.
+        (watcher as any).handleChange('MODIFY', '/mock/project/src/b.ts');
+        watcher.dispose();
+
+        resolveFirst();
+        await flushPromise;
+
+        expect((watcher as any).timer).toBeNull();
+        expect((watcher as any).queue).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(pipeline.processBatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores handleChange events that arrive after dispose', () => {
+        const pipeline = makePipeline();
+        const watcher = new FileWatcher(pipeline, '/mock/project');
+        watcher.dispose();
+
+        (watcher as any).handleChange('MODIFY', '/mock/project/src/late.ts');
+        expect((watcher as any).queue).toHaveLength(0);
+        expect((watcher as any).timer).toBeNull();
+    });
+});

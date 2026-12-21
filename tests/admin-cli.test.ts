@@ -19,12 +19,13 @@
  * HOME is stubbed so the lock dir (~/.cynapx/locks) lives inside the sandbox.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { LockManager } from '../src/utils/lock-manager';
-import { getLocksDir, getProjectHash } from '../src/utils/paths';
+import { getDatabasePath, getLocksDir, getProjectHash } from '../src/utils/paths';
 
 let fakeHome: string;
 let projectDir: string;
@@ -133,5 +134,39 @@ describe('VACUUM INTO online backup (A-9 backup mechanism)', () => {
         } finally {
             backup.close();
         }
+    });
+});
+
+describe('cynapx-admin restore error handling', () => {
+    const adminScript = path.resolve(__dirname, '../src/cli/admin.ts');
+    const tsxCli = require.resolve('tsx/cli');
+
+    function runAdmin(args: string[]) {
+        return spawnSync(process.execPath, [tsxCli, adminScript, ...args], {
+            env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+            encoding: 'utf8',
+            timeout: 30_000,
+        });
+    }
+
+    it('exits cleanly with an error when restore backup-meta.json is malformed or missing path', () => {
+        const badJsonDir = fs.mkdtempSync(path.join(fakeHome, 'bad-json-'));
+        fs.writeFileSync(path.join(badJsonDir, 'backup-meta.json'), '{not json', 'utf8');
+        const res1 = runAdmin(['restore', badJsonDir, '--yes']);
+        expect(res1.status).toBe(1);
+        expect(res1.stderr).toMatch(/Invalid backup-meta\.json/);
+        expect(res1.stderr).not.toMatch(/SyntaxError/);
+
+        const noPathDir = fs.mkdtempSync(path.join(fakeHome, 'no-path-'));
+        const dbPath = getDatabasePath(projectDir);
+        fs.writeFileSync(
+            path.join(noPathDir, 'backup-meta.json'),
+            JSON.stringify({ project: 'x', db_path: dbPath, created_at: '2026-01-01' }),
+            'utf8',
+        );
+        const res2 = runAdmin(['restore', noPathDir, '--yes']);
+        expect(res2.status).toBe(1);
+        expect(res2.stderr).toMatch(/Invalid backup-meta\.json/);
+        expect(res2.stderr).not.toMatch(/TypeError/);
     });
 });
