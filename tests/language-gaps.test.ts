@@ -12,6 +12,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { TypeScriptParser } from '../src/indexer/typescript-parser';
 import { TreeSitterParser } from '../src/indexer/tree-sitter-parser';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { DatabaseManager } from '../src/db/database';
@@ -295,5 +296,54 @@ describe('through the update pipeline', () => {
             const rows = db.prepare('SELECT node_qname AS q FROM annotations').all() as { q: string }[];
             expect(rows.map(r => tail(r.q))).toEqual(['outer.inner']);
         } finally { manager.dispose(); }
+    });
+});
+
+describe('TypeScript and JavaScript: imports of files of the project', () => {
+    const ts = new TypeScriptParser();
+    let n = 0;
+    /** Writes `files` (name to source) into a fresh folder, parses `main` and returns its depends_on targets relative to that folder. */
+    async function deps(files: Record<string, string>, main = 'main.ts'): Promise<string[]> {
+        const root = fs.mkdtempSync(path.join(dir, `ts${n++}-`));
+        for (const [name, src] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+            fs.writeFileSync(path.join(root, name), src);
+        }
+        const g = await ts.parse(path.join(root, main), 'c', n);
+        const prefix = toCanonical(root) + '/';
+        return g.edges.filter(e => e.edge_type === 'depends_on').map(e => e.to_qname.startsWith(prefix) ? e.to_qname.slice(prefix.length) : e.to_qname).sort();
+    }
+
+    it('links a relative import, an index file and a type-only import', async () => {
+        expect(await deps({
+            'main.ts': "import { a } from './a';\nimport type { B } from './lib';\nimport './side';\nexport const x = a;\n",
+            'a.ts': 'export const a = 1;\n', 'lib/index.ts': 'export type B = number;\n', 'side.ts': 'export {};\n',
+        })).toEqual(['a.ts', 'lib/index.ts', 'side.ts']);
+    });
+
+    it('links `export … from`, `import x = require()`, `import()` and an import type', async () => {
+        expect(await deps({
+            'main.ts': "export * from './re';\nexport { c } from './c';\nimport d = require('./d');\nexport const lazy = () => import('./lazy');\nexport type T = typeof import('./ty');\n",
+            're.ts': 'export const r = 1;\n', 'c.ts': 'export const c = 1;\n', 'd.ts': 'export = 1;\n', 'lazy.ts': 'export const l = 1;\n', 'ty.ts': 'export const t = 1;\n',
+        })).toEqual(['c.ts', 'd.ts', 'lazy.ts', 're.ts', 'ty.ts']);
+    });
+
+    it('links a require() with a string literal in a JavaScript file', async () => {
+        expect(await deps({ 'main.js': "const u = require('./util');\nmodule.exports = u;\n", 'util.js': 'module.exports = 1;\n' }, 'main.js')).toEqual(['util.js']);
+    });
+
+    it('emits one edge however often a file is imported, and none for itself', async () => {
+        expect(await deps({
+            'main.ts': "import { a } from './a';\nexport { a } from './a';\nimport { m } from './main';\nexport const x = a + (m ?? 0);\n",
+            'a.ts': 'export const a = 1;\n',
+        })).toEqual(['a.ts']);
+    });
+
+    it('keeps a package as `package:` and links nothing in node_modules or for a missing file', async () => {
+        const d = await deps({
+            'main.ts': "import { x } from 'somepkg';\nimport { y } from './missing';\nexport const z = [x, y];\n",
+            'node_modules/somepkg/index.ts': 'export const x = 1;\n',
+        });
+        expect(d).toEqual(['package:somepkg']);
     });
 });

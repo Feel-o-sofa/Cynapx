@@ -377,9 +377,18 @@ export class TypeScriptParser implements CodeParser {
                 }
             }
 
+            // 5. A module specifier that names a file of the project is a dependency on that file.
+            const specifier = this.moduleSpecifierOf(node);
+            const imported = specifier && this.projectFileOf(specifier, sourceFile);
+            if (imported && !importedFiles.has(imported)) {
+                importedFiles.add(imported);
+                edges.push({ from_qname: canonicalFilePath, to_qname: toCanonical(imported), edge_type: 'depends_on', dynamic: false });
+            }
+
             ts.forEachChild(node, visit);
         };
 
+        const importedFiles = new Set<string>();
         visit(sourceFile);
 
         const testSpecs: TestSpec[] = [];
@@ -388,6 +397,28 @@ export class TypeScriptParser implements CodeParser {
         }
 
         return { nodes, edges, testSpecs };
+    }
+
+    /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
+    private moduleSpecifierOf(node: ts.Node): ts.StringLiteralLike | undefined {
+        let specifier: ts.Node | undefined;
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) specifier = node.moduleSpecifier;
+        else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) specifier = node.moduleReference.expression;
+        else if (ts.isCallExpression(node) && node.arguments.length > 0
+            && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) specifier = node.arguments[0];
+        else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) specifier = node.argument.literal;
+        return specifier && ts.isStringLiteralLike(specifier) ? specifier : undefined;
+    }
+
+    /**
+     * The file the compiler resolved a module specifier to, unless it is the file
+     * itself, a library, or inside node_modules (packages are `package:` edges).
+     */
+    private projectFileOf(specifier: ts.StringLiteralLike, from: ts.SourceFile): string | undefined {
+        const declaration = this.typeChecker?.getSymbolAtLocation(specifier)?.declarations?.[0];
+        if (!declaration || !ts.isSourceFile(declaration) || declaration === from) return undefined;
+        if (this.program!.isSourceFileDefaultLibrary(declaration) || this.program!.isSourceFileFromExternalLibrary(declaration)) return undefined;
+        return /(^|\/)node_modules\//.test(declaration.fileName) ? undefined : declaration.fileName;
     }
 
     private isTestFile(filePath: string): boolean {
