@@ -251,7 +251,7 @@ export class UpdatePipeline {
     private writeLock: Promise<void> = Promise.resolve();
     private crossProjectResolver?: CrossProjectResolver;
 
-    private embeddingRefresh?: Promise<void>;
+    private embeddingRefreshRunning = false;
     private embeddingRefreshAgain = false;
 
     /**
@@ -261,8 +261,9 @@ export class UpdatePipeline {
      * A no-op for NullEmbeddingProvider.
      */
     public refreshEmbeddingsInBackground(): void {
-        if (this.embeddingRefresh) { this.embeddingRefreshAgain = true; return; }
-        this.embeddingRefresh = (async () => {
+        if (this.embeddingRefreshRunning) { this.embeddingRefreshAgain = true; return; }
+        this.embeddingRefreshRunning = true;
+        void (async () => {
             do {
                 this.embeddingRefreshAgain = false;
                 try {
@@ -271,7 +272,9 @@ export class UpdatePipeline {
                     log.error(`[UpdatePipeline] Background embedding refresh failed: ${err}`);
                 }
             } while (this.embeddingRefreshAgain);
-        })().finally(() => { this.embeddingRefresh = undefined; });
+            // In the same step as the check above: a request in between would be lost.
+            this.embeddingRefreshRunning = false;
+        })();
     }
 
     public get embeddingsAvailable(): boolean {
