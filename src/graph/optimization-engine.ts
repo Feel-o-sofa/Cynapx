@@ -33,7 +33,7 @@ function countIdentifiers(files: Iterable<string>): Map<string, number> {
     return counts;
 }
 
-/** Source files the indexer has no parser for may still call indexed code (a `.tsx` page calling a `.ts` helper). */
+/** Source files the indexer has no parser for may still call indexed code (a `.vue` or `.svelte` page calling a `.ts` helper). */
 const SOURCE_EXTENSIONS = new Set([
     '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.astro', '.html', '.py', '.rb', '.php', '.go', '.rs',
     '.java', '.kt', '.cs', '.c', '.h', '.cc', '.cpp', '.hpp', '.swift', '.scala', '.lua', '.dart', '.gd', '.sh', '.ps1', '.vbs',

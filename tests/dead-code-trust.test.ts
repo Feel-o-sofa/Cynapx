@@ -33,9 +33,9 @@ const files: Record<string, string> = {
     // only the docs mention it: still unused
     'README.md': '# Notes\n\nThe function `only_docs_mention_this` was once the entry point.\n',
     'app/old.py': 'def only_docs_mention_this():\n    return 4\n',
-    // a .tsx page calls it; the index has no parser for .tsx
+    // a .vue page calls it; the index has no parser for .vue
     'gui/lib/api.ts': 'export async function fetchFromPage() { return 1; }\nexport async function neverCalledAnywhere() { return 2; }\n',
-    'gui/page.tsx': 'import { fetchFromPage } from "./lib/api";\nexport const Page = () => { fetchFromPage(); return null; };\n',
+    'gui/page.vue': '<script>\nimport { fetchFromPage } from "./lib/api";\nfetchFromPage();\n</script>\n',
     // known unused functions of other kinds
     'src/lib.ts': [
         'export function unusedExportedTs() { return 1; }',
@@ -45,6 +45,17 @@ const files: Record<string, string> = {
         '  public usedTs() { return 4; }',
         '}',
         'export function callsBox() { return new Box().usedTs(); }',
+        '',
+    ].join('\n'),
+    // typed object literals are used through their type
+    'src/descriptors.ts': [
+        'export interface Plugin { reachedThroughType(): void; viaSatisfies(): void; viaAs(): void; }',
+        'export const typed: Plugin = { reachedThroughType() {}, viaSatisfies() {}, viaAs() {} };',
+        'export const sat = { viaSatisfies() {} } satisfies Plugin;',
+        'export const asserted = { viaAs() {} } as Plugin;',
+        'export const untyped = { orphanOfUntypedLiteral() {} };',
+        'export const frozen = { orphanOfConstLiteral() {} } as const;',
+        'export function runPlugin(p: Plugin) { p.reachedThroughType(); }',
         '',
     ].join('\n'),
     'src/main.go': 'package main\n\nfunc unusedGoFunc() int { return 1 }\n\nfunc main() {}\n',
@@ -69,7 +80,7 @@ beforeAll(async () => {
     const pipeline = new UpdatePipeline(db, nodeRepo, edgeRepo, createDefaultParser());
     (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
     const all = Object.keys(files).concat('src/setup.ts')
-        .filter(rel => !rel.endsWith('.tsx')) // the index has no parser for .tsx: that is the point of the test
+        .filter(rel => !rel.endsWith('.vue')) // the index has no parser for .vue: that is the point of the test
         .map(rel => path.join(root, rel));
     await pipeline.processBatch(all.map(file_path => ({ event: 'ADD' as const, file_path, commit: 'c' })), 1);
     const report = await new OptimizationEngine(new GraphEngine(nodeRepo, edgeRepo), root).findDeadCode();
@@ -94,7 +105,7 @@ describe('find_dead_code: wrong reports that are fixed', () => {
         expect(reported).toContain('src/lib.ts#unusedexportedts');
     });
 
-    it('counts a call from a source file the index cannot parse; still reports what no file calls', () => {
+    it('counts a call from a source file the index cannot parse (.vue); still reports what no file calls', () => {
         expect(reported).not.toContain('gui/lib/api.ts#fetchfrompage');
         expect(reported).toContain('gui/lib/api.ts#nevercalledanywhere');
     });
@@ -124,6 +135,27 @@ describe('find_dead_code: real dead code is found', () => {
     it('does not report what is called', () => {
         expect(reported).not.toContain('src/lib.ts#box.usedts');
         expect(reported).not.toContain('src/extra.py#tool.used_py_method');
+    });
+});
+
+describe('find_dead_code: members of a typed object literal', () => {
+    it('does not report members of a literal typed by annotation, satisfies or as', () => {
+        expect(reported.filter(q => /^src\/descriptors\.ts#(typed|sat|asserted)\./.test(q))).toEqual([]);
+    });
+
+    it('still reports members of an untyped literal and of an `as const` literal', () => {
+        expect(reported).toContain('src/descriptors.ts#untyped.orphanofuntypedliteral');
+        expect(reported).toContain('src/descriptors.ts#frozen.orphanofconstliteral');
+    });
+
+    it('lets callers of the interface method reach the literal member', () => {
+        const db = manager.getDb();
+        const repo = new NodeRepository(db);
+        const engine = new GraphEngine(repo, new EdgeRepository(db));
+        const member = repo.getNodeByQualifiedName(toCanonical(path.join(root, 'src/descriptors.ts')) + '#typed.reachedthroughtype');
+        expect(member).toBeTruthy();
+        const callers = engine.traverse(member!.id!, 'BFS', { direction: 'incoming', dispatch: true, edgeType: 'calls' }).map(r => r.node.qualified_name.split('#')[1]);
+        expect(callers).toContain('runplugin');
     });
 });
 
