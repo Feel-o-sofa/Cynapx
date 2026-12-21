@@ -34,4 +34,4 @@
 
 (namespace_definition name: (_) @module.name) @module.def
 (call_expression function: (_) @call.name) @call.expr
-(preproc_include path: (_) @import.name) @import.def
+(preproc_include path: (_) @import.name)

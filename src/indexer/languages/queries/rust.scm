@@ -9,6 +9,6 @@
 (function_signature_item name: (identifier) @function.name parameters: (parameters) @function.params) @function.def
 (impl_item trait: (_) @relation.implements)
 (mod_item name: (identifier) @module.name) @module.def
-(mod_item name: (identifier) @import.modname) @import.moddecl
+(mod_item) @import.moddecl
 (call_expression function: (_) @call.name) @call.expr
-(use_declaration) @import.def
+(use_declaration) @import.use

@@ -160,6 +160,84 @@ describe('Python nested functions and super()', () => {
     });
 });
 
+describe('imports are dependencies, not symbols', () => {
+    /** depends_on edges as "from -> to", with `file` for an edge that starts at the file node. */
+    const deps = (g: DeltaGraph) => g.edges.filter(e => e.edge_type === 'depends_on')
+        .map(e => `${e.from_qname.includes('#') ? tail(e.from_qname) : 'file'} -> ${e.to_qname}`).sort();
+
+    it('Java', async () => {
+        const g = await parse('Imp.java', 'package p;\nimport java.util.List;\nimport static java.lang.Math.*;\npublic class A { void f() { g(); } void g() {} }\n');
+        expect(symbols(g).sort()).toEqual(['a', 'a.f', 'a.g']);
+        expect(deps(g)).toEqual(['file -> java.lang.Math', 'file -> java.util.List']);
+        expect(edges(g, 'calls')).toEqual(['a.f -> a.g']);
+    });
+
+    it('C#', async () => {
+        const g = await parse('imp.cs', 'using System;\nusing static System.Math;\nclass A { void F() { G(); } void G() { } }\n');
+        expect(symbols(g).sort()).toEqual(['a', 'a.f', 'a.g']);
+        expect(deps(g)).toEqual(['file -> System', 'file -> System.Math']);
+    });
+
+    it('Kotlin', async () => {
+        const g = await parse('imp.kt', 'package p\nimport java.util.List\nimport a.b.C as D\nclass A {\n    fun f() { g() }\n    fun g() {}\n}\n');
+        expect(symbols(g).sort()).toEqual(['a', 'a.f', 'a.g']);
+        expect(deps(g)).toEqual(['file -> package:a.b.C', 'file -> package:java.util.List']);
+    });
+
+    it('C and C++ includes', async () => {
+        for (const [name, lib] of [['imp.c', 'stdio.h'], ['imp.cpp', 'vector']]) {
+            const g = await parse(name, `#include <${lib}>\n#include "missing.h"\nint g() { return 1; }\nint f() { return g(); }\n`);
+            expect(symbols(g).sort()).toEqual(['f', 'g']);
+            expect(deps(g)).toEqual(['file -> header:missing.h', `file -> header:${lib}`]);
+        }
+    });
+
+    it('a quoted include of a file in the project is one edge to that file', async () => {
+        fs.writeFileSync(path.join(dir, 'util.h'), 'int g();\n');
+        const g = await parse('use.c', '#include "util.h"\nint f() { return g(); }\n');
+        expect(g.edges.filter(e => e.edge_type === 'depends_on').map(e => [e.from_qname, e.to_qname])).toEqual([[toCanonical(path.join(dir, 'use.c')), toCanonical(path.join(dir, 'util.h'))]]);
+    });
+
+    it('Rust `use` and `mod`', async () => {
+        const g = await parse('imp.rs', 'use std::collections::HashMap;\nuse crate::foo::{bar, baz};\nmod inner;\nmod body { pub fn h() {} }\nfn g() {}\nfn f() { g(); }\n');
+        expect(g.nodes.filter(n => n.symbol_type === 'field')).toEqual([]);
+        expect(symbols(g).sort()).toEqual(['body', 'body.h', 'f', 'g', 'inner']);
+        const d = deps(g);
+        // `mod inner;` names a file; an inline module is no dependency at all.
+        expect(d.filter(x => /inner/.test(x)).sort()).toEqual([`file -> ${toCanonical(path.join(dir, 'inner.rs'))}`, `file -> ${toCanonical(path.join(dir, 'inner', 'mod.rs'))}`].sort());
+        expect(d.filter(x => x.includes('body'))).toEqual([]);
+        expect(d.filter(x => x.startsWith('file -> crate:'))).toEqual(['file -> crate:HashMap', 'file -> crate:baz']);
+    });
+
+    it('GDScript `extends` keeps its inherits edge and is no symbol', async () => {
+        const g = await parse('imp.gd', 'extends Node\nclass_name Foo\nfunc g():\n\tpass\n');
+        expect(symbols(g).sort()).toEqual(['foo', 'g']);
+        expect(g.edges.filter(e => e.edge_type === 'inherits').map(e => e.to_qname)).toEqual(['class:Node']);
+    });
+
+    it('PHP and Python never made import symbols', async () => {
+        const php = await parse('imp.php', '<?php\nnamespace A;\nuse Foo\\Bar;\nfunction g() {}\n');
+        expect(symbols(php)).toEqual(['g']);
+        const py = await parse('imp.py', 'import os\nfrom . import s\ndef g(): pass\n');
+        expect(symbols(py)).toEqual(['g']);
+        expect(deps(py)).toContain('file -> pypi:os');
+    });
+});
+
+describe('Go generic parameter types', () => {
+    it('types a parameter declared `*Stack[int]`, a value `Stack[int]` and a two-argument generic', async () => {
+        const g = await parse('par.go', 'package main\ntype Stack[T any] struct{}\nfunc (s *Stack[T]) Push(x T) { s.other() }\nfunc (s *Stack[T]) other() {}\ntype Pair[K comparable, V any] struct{}\nfunc (p Pair[K, V]) A() {}\nfunc use(s *Stack[int]) { s.Push(1) }\nfunc use2(s Stack[int]) { s.Push(1) }\nfunc use3(p *Pair[string, int]) { p.A() }\n');
+        expect(edges(g, 'calls').sort()).toEqual(['stack.push -> stack.other', 'use -> Stack.Push', 'use2 -> Stack.Push', 'use3 -> Pair.A']);
+    });
+
+    it('does not type a Python parameter annotated with a subscript, nor a Go slice or map', async () => {
+        const py = await parse('sub.py', 'def f(c: Box[int], rs: List[Repo]):\n    c.m()\n    rs.append(1)\n');
+        expect(edges(py, 'calls').sort()).toEqual(['f -> c.m', 'f -> rs.append']);
+        const go = await parse('sl.go', 'package main\ntype Repo struct{}\nfunc (r *Repo) Load() {}\nfunc use(rs []Repo, m map[string]Repo) { rs.Load(); m.Load() }\n');
+        expect(edges(go, 'calls').sort()).toEqual(['use -> m.Load', 'use -> rs.Load']);
+    });
+});
+
 describe('through the update pipeline', () => {
     async function index(files: Record<string, string>) {
         const root = fs.mkdtempSync(path.join(dir, 'proj-'));
@@ -191,6 +269,19 @@ describe('through the update pipeline', () => {
             const nodes = (db.prepare('SELECT qualified_name AS q, symbol_type AS t FROM nodes').all() as { q: string; t: string }[]).map(r => `${r.t} ${tail(r.q)}`);
             expect(nodes).toContain('function sq.area');
             expect(nodes.filter(n => n.startsWith('class'))).toEqual(['class sq']);
+        } finally { manager.dispose(); }
+    });
+
+    it('resolves a call to a function of an included header', async () => {
+        const { root, manager, db, pipeline } = await index({
+            'b.h': 'int shared_helper(int x) { return x; }\n',
+            'a.c': '#include "b.h"\nint f() { return shared_helper(1); }\n',
+        });
+        try {
+            await pipeline.processBatch(['b.h', 'a.c'].map(f => ({ event: 'ADD' as const, file_path: path.join(root, f), commit: 'c' })), 1);
+            expect(callPairs(db)).toEqual(['f -> shared_helper']);
+            const symbolsOfA = (db.prepare("SELECT symbol_type AS t FROM nodes WHERE file_path LIKE '%a.c'").all() as { t: string }[]).map(r => r.t).sort();
+            expect(symbolsOfA).toEqual(['file', 'function']);
         } finally { manager.dispose(); }
     });
 
