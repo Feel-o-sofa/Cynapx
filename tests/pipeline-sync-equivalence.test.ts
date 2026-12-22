@@ -774,3 +774,54 @@ describe('Python packages: what the importers\' subclasses see', () => {
         expect(seen).toEqual(['ui/mixins/__init__.py']);
     });
 });
+
+describe('Python packages: deletions in the same batch as a change', () => {
+    const calls = (db: any) => db.prepare("SELECT COUNT(*) c FROM edges WHERE edge_type = 'calls'").get().c;
+
+    it('an __init__ deleted together with a changed importer exports nothing', async () => {
+        write({
+            'pkg/sub.py': 'def helper():\n    return 1\n',
+            'pkg/__init__.py': 'from .sub import helper\n',
+            'app.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(1);
+        fs.rmSync(path.join(dir, 'pkg/__init__.py'));
+        write({ 'app.py': '# touched\nfrom pkg import helper\n\ndef run():\n    return helper()\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a submodule deleted next to an unchanged __init__ leaves no export behind', async () => {
+        write({
+            'pkg/sub.py': 'def helper():\n    return 1\n',
+            'pkg/__init__.py': 'from .sub import helper\n',
+            'app.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'pkg/sub.py'));
+        write({ 'app.py': '# touched\nfrom pkg import helper\n\ndef run():\n    return helper()\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a file that uses a base only as a type follows a re-export change', async () => {
+        const base = {
+            'ui/mixins/m.py': 'class M:\n    def run(self):\n        return 1\n',
+            'ui/base.py': 'from ui.mixins import M\n\nclass Base(M):\n    pass\n',
+            'ui/app.py': 'from ui.base import Base\n\ndef go(b: Base):\n    return b.run()\n',
+        };
+        write({ ...base, 'ui/mixins/__init__.py': 'from .m import M\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(1);
+        write({ 'ui/mixins/__init__.py': '' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});

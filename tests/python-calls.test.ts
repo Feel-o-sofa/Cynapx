@@ -340,3 +340,77 @@ describe('review of phase 56: smaller things', () => {
         expect(out).toContain('pkg/main.py#run -> pkg/config.py#load');
     });
 });
+
+describe('review 2 of phase 56: aliases and the names around them', () => {
+    const a = { 'a.py': 'def run():\n    return 1\n' };
+
+    it('an alias that its own function rebinds is not followed', async () => {
+        const out = await calls({ ...a, 'main.py': 'def f():\n    import a as mod\n    mod = Fake()\n    mod.run()\n\nclass Fake:\n    pass\n' });
+        expect(out.filter(e => e.startsWith('main.py#f ') && e.includes('a.py'))).toEqual([]);
+    });
+
+    it('a parameter of a nested function hides the outer function\'s alias', async () => {
+        const out = await calls({ ...a, 'main.py': 'def outer():\n    import a as mod\n    def inner(mod):\n        mod.run()\n    return mod.run()\n' });
+        expect(out).toContain('main.py#outer -> a.py#run');
+        expect(out.filter(e => e.startsWith('main.py#outer.inner'))).toEqual([]);
+    });
+
+    it('an alias made in a class body is not the module\'s', async () => {
+        const out = await calls({ ...a, 'main.py': 'class Box:\n    import a as mod\n\ndef other():\n    mod.run()\n' });
+        expect(out.filter(e => e.startsWith('main.py#other'))).toEqual([]);
+    });
+
+    it('a closure sees the outer function\'s parameter, not the module function of that name', async () => {
+        const out = await calls({ 'main.py': 'def helper():\n    return 1\n\ndef outer(helper):\n    def inner():\n        return helper()\n    return inner\n' });
+        expect(out.filter(e => e.includes('#helper'))).toEqual([]);
+    });
+});
+
+describe('review 2 of phase 56: what the project declares', () => {
+    const lib = { 'backend/app/services/llm.py': 'def ask():\n    return 1\n' };
+    const caller = 'import sys\nsys.path.insert(0, "backend")\nfrom app.services import llm\n\ndef t():\n    return llm.ask()\n';
+
+    it('the project\'s own name and a tool setting declare nothing', async () => {
+        const out = await calls({ ...lib, 'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\npythonpath = ["backend"]\n', 'tests/test_x.py': caller });
+        expect(out).toContain('tests/test_x.py#t -> backend/app/services/llm.py#ask');
+    });
+
+    it('a distribution imported under another name is still declared', async () => {
+        const out = await calls({
+            'pyproject.toml': '[project]\nname = "x"\ndependencies = [\n  "PyYAML>=6",\n  "google-cloud-storage",\n]\n',
+            'src/yaml/loader.py': 'def load():\n    return 1\n', 'src/google/auth.py': 'def default():\n    return 1\n',
+            'main.py': 'import yaml.loader\nfrom google.auth import default\n\ndef go():\n    yaml.loader.load()\n    return default()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+
+    it('a requirements file in a subfolder declares too', async () => {
+        const out = await calls({
+            'backend/requirements.txt': 'pytest\n', 'tools/pytest/plugin.py': 'def hook():\n    return 1\n',
+            'main.py': 'import pytest.plugin\n\ndef go():\n    return pytest.plugin.hook()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+
+    it('two names taken through the same sub-package both reach their files', async () => {
+        const out = await calls({
+            'pkg/sub/a.py': 'def A():\n    return 1\n', 'pkg/sub/b.py': 'def B():\n    return 2\n',
+            'pkg/sub/__init__.py': 'from .a import A\nfrom .b import B\n', 'pkg/__init__.py': 'from .sub import A, B\n',
+            'app.py': 'from pkg import A, B\n\ndef run():\n    A()\n    return B()\n',
+        });
+        expect(out).toContain('app.py#run -> pkg/sub/a.py#a');
+        expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
+    });
+});
+
+describe('review 2 of phase 56: relative module aliases', () => {
+    it('`from . import utils as a` and `from .sub import utils as b` stay apart', async () => {
+        const out = await calls({
+            'pkg/__init__.py': '', 'pkg/sub/__init__.py': '',
+            'pkg/utils.py': 'def run():\n    return 1\n', 'pkg/sub/utils.py': 'def run():\n    return 2\n',
+            'pkg/app.py': 'from .sub import utils as b_utils\nfrom . import utils as a_utils\n\ndef go():\n    a_utils.run()\n    return b_utils.run()\n',
+        });
+        expect(out).toContain('pkg/app.py#go -> pkg/utils.py#run');
+        expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
+    });
+});
