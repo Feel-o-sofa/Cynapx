@@ -6,6 +6,29 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-23 — batch C: import aliases, faster updates, Python and JavaScript calls (phases 53 to 57)
+
+What changed is in `CHANGELOG.md`; four reviews (Gemini) shaped it, and each of the first four found blockers.
+
+- **Who a changed re-export concerns is found from the stored imports.** Callers used to record the barrels a name went
+  through (`through/`), and every review found a path that was not recorded. Now a script file stores what it passes on
+  (`DeltaGraph.reexports`, `tsreexp:` in `index_metadata`); when that changes, or a name that two files have comes or
+  goes, all files that import it are resolved again, upwards through files that re-export. This wakes too many files at
+  times and must never wake too few. `through/` is left for values followed through a file's code (factories, constants).
+- **Python packages wake their importers in rounds** (`packageUsers`), since a module that is created or deleted changes
+  what an unchanged `__init__.py` exports.
+- **`tests/sync-fuzz.test.ts`** compares random edits of random small projects with a fresh index, bookkeeping rows
+  included. It failed for 32 of 120 cases on the code that three reviews had seen. `CYNAPX_FUZZ=1-200` runs other seeds.
+  Use it before asking for a review of anything that decides what is parsed again.
+- **No property of an object held by a variable is followed**, unless it is a module or `Object.freeze(...)` (first level
+  only): any code may write it. Cost on one project with 489 script files: 30 of 32,027 distinct call edges.
+- Measured against an independent checker (Python `ast`): recall 97.6% (LocalTranslator), 100% (Pixlato), 99.2%
+  (PleaseCampYourself_01). The 43 sites where the checker named another target are two calls on one line; no wrong edge.
+- Left, all of it older than this batch: an `inherits` edge finds the base class by its name alone, so of two classes of
+  one name either is taken, whatever the file imports; a file that uses a class only as a type is not resolved again when
+  the class's base changes; a function that a plain Python module imports is not found through that module
+  (`import x as S; S.f()`); a value constant that hides a function of the same name behind `export *` wakes nobody.
+
 ## 2026-12-22 — a day of fixes found by use (phases 42 to 52)
 
 What changed is in `CHANGELOG.md`; this lists decisions and what is left. Work went into integration branches
