@@ -13,6 +13,7 @@ import { MetricsCalculator } from './metrics-calculator';
 import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue, typedObjectOwner, typedObjectType } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
+import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
 
 /** Compiler options shared by every parse — identical to the former per-file ts.createProgram call. */
 const PARSER_COMPILER_OPTIONS: ts.CompilerOptions = {
@@ -41,6 +42,13 @@ function normalizeKey(p: string): string {
 
 /** Directory of TypeScript's lib.*.d.ts files, as a cache key prefix. */
 const LIB_DIR = `${normalizeKey(path.dirname(ts.getDefaultLibFilePath(PARSER_COMPILER_OPTIONS)))}/`;
+
+/** True when `file` is `dir` or below it ('/' separators or native, case folded on Windows). */
+function isInside(dir: string, file: string): boolean {
+    const d = normalizeKey(dir).replace(/\/$/, '');
+    const f = normalizeKey(file);
+    return f === d || f.startsWith(`${d}/`);
+}
 
 /** Modification time and size of a file; undefined when it does not exist. */
 function diskStamp(fileName: string): string | undefined {
@@ -91,8 +99,15 @@ export class TypeScriptParser implements CodeParser {
     private recheckImports = false;
     // Import lookups of the current batch: files do not appear or vanish within
     // one, and each batch starts with new caches (see refreshProgram).
+    // One pair per tsconfig, since a lookup depends on the config's `paths`: a cache must not serve another config.
     private moduleCache!: ts.ModuleResolutionCache;
     private typeCache!: ts.TypeReferenceDirectiveResolutionCache;
+    private cachesByConfig: Map<string, { moduleCache: ts.ModuleResolutionCache; typeCache: ts.TypeReferenceDirectiveResolutionCache }> = new Map();
+    // `paths` and `baseUrl` of the config nearest to the file being parsed (the other options stay fixed).
+    private configs = new TypeScriptConfigs(PARSER_COMPILER_OPTIONS);
+    private resolution: ResolutionConfig = this.configs.fixed;
+    // Repository root by folder, for deciding whether a linked workspace package is part of the project.
+    private rootByDir: Map<string, string | null> = new Map();
     // Directory listings of the current batch (see listDirectory).
     private directoryCache: Map<string, fs.Dirent[] | null> = new Map();
 
@@ -101,10 +116,26 @@ export class TypeScriptParser implements CodeParser {
     }
 
     private newResolutionCaches(): void {
-        const canonical = (name: string) => normalizeKey(name);
-        this.moduleCache = ts.createModuleResolutionCache(process.cwd(), canonical, PARSER_COMPILER_OPTIONS);
-        this.typeCache = ts.createTypeReferenceDirectiveResolutionCache(
-            process.cwd(), canonical, PARSER_COMPILER_OPTIONS, this.moduleCache.getPackageJsonInfoCache());
+        this.cachesByConfig.clear();
+        this.configs.newBatch();
+    }
+
+    /** Points the compiler at the module resolution settings of the file about to be parsed. */
+    private selectResolution(filePath: string): void {
+        this.resolution = this.configs.forFile(filePath);
+        let caches = this.cachesByConfig.get(this.resolution.key);
+        if (!caches) {
+            const canonical = (name: string) => normalizeKey(name);
+            const moduleCache = ts.createModuleResolutionCache(process.cwd(), canonical, this.resolution.options);
+            caches = {
+                moduleCache,
+                typeCache: ts.createTypeReferenceDirectiveResolutionCache(
+                    process.cwd(), canonical, this.resolution.options, moduleCache.getPackageJsonInfoCache()),
+            };
+            this.cachesByConfig.set(this.resolution.key, caches);
+        }
+        this.moduleCache = caches.moduleCache;
+        this.typeCache = caches.typeCache;
     }
 
     private ensureLanguageService(): ts.LanguageService {
@@ -139,7 +170,9 @@ export class TypeScriptParser implements CodeParser {
                     typeof reference === 'string' ? reference : reference.fileName, containingFile, options, host,
                     redirected, this.typeCache, ts.getModeForFileReference(reference, containingSourceFile?.impliedNodeFormat))),
             getCurrentDirectory: () => process.cwd(),
-            getCompilationSettings: () => PARSER_COMPILER_OPTIONS,
+            getCompilationSettings: () => this.resolution.options,
+            // A package that node_modules links to a folder of the project is that folder's files.
+            realpath: ts.sys.realpath,
             getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
             fileExists: ts.sys.fileExists,
             readFile: ts.sys.readFile,
@@ -208,6 +241,7 @@ export class TypeScriptParser implements CodeParser {
             this.directoryCache.clear();
             this.newResolutionCaches();
         }
+        this.selectResolution(filePath);
         // The parsed file itself is always read. Its stamp is taken first: an
         // edit between the two is then seen as a change next time.
         const stamp = diskStamp(filePath);
@@ -376,7 +410,8 @@ export class TypeScriptParser implements CodeParser {
                 if (ts.isStringLiteral(moduleSpecifier)) {
                     const pkgName = moduleSpecifier.text;
                     // Only link to external packages (not relative imports)
-                    if (!pkgName.startsWith('.')) {
+                    // (an alias or a linked workspace package that resolves to a file of the project is that file, below)
+                    if (!pkgName.startsWith('.') && !this.projectFileOf(moduleSpecifier, sourceFile)) {
                         const pkgNodeQName = `package:${pkgName}`;
                         edges.push({
                             from_qname: canonicalFilePath,
@@ -446,6 +481,9 @@ export class TypeScriptParser implements CodeParser {
             if (specifier && /^\.{1,2}(\/|$)/.test(specifier.text)) {
                 // The whole path, which only one file or folder can have: `types` alone is in too many imports.
                 importWords.add(importPathKey(path.resolve(path.dirname(filePath), specifier.text)));
+            } else if (specifier) {
+                // An alias of `paths` or `baseUrl`: every path it could stand for.
+                for (const candidate of this.resolution.candidates(specifier.text)) importWords.add(importPathKey(candidate));
             }
             const imported = specifier && this.projectFileOf(specifier, sourceFile);
             if (imported && !importedFiles.has(imported)) {
@@ -486,8 +524,22 @@ export class TypeScriptParser implements CodeParser {
     private projectFileOf(specifier: ts.StringLiteralLike, from: ts.SourceFile): string | undefined {
         const declaration = this.typeChecker?.getSymbolAtLocation(specifier)?.declarations?.[0];
         if (!declaration || !ts.isSourceFile(declaration) || declaration === from) return undefined;
-        if (this.program!.isSourceFileDefaultLibrary(declaration) || this.program!.isSourceFileFromExternalLibrary(declaration)) return undefined;
-        return /(^|\/)node_modules\//.test(declaration.fileName) ? undefined : declaration.fileName;
+        if (this.program!.isSourceFileDefaultLibrary(declaration) || /(^|\/)node_modules\//.test(declaration.fileName)) return undefined;
+        // A workspace package that node_modules links to a folder of the project counts as the project's own file.
+        if (this.program!.isSourceFileFromExternalLibrary(declaration)) {
+            const root = this.repositoryRoot(path.dirname(from.fileName));
+            if (!root || !isInside(root, declaration.fileName)) return undefined;
+        }
+        return declaration.fileName;
+    }
+
+    /** The nearest folder above a file that holds a `.git`; undefined when there is none. */
+    private repositoryRoot(dir: string): string | undefined {
+        const known = this.rootByDir.get(dir);
+        if (known !== undefined) return known ?? undefined;
+        const root = fs.existsSync(path.join(dir, '.git')) ? dir : path.dirname(dir) === dir ? undefined : this.repositoryRoot(path.dirname(dir));
+        this.rootByDir.set(dir, root ?? null);
+        return root;
     }
 
     /**
