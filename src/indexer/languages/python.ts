@@ -162,7 +162,7 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
-            } else if (entry.isFile() && (/^requirements.*\.txt$/i.test(entry.name) || entry.name === 'pyproject.toml' || (path.basename(dir) === 'requirements' && entry.name.endsWith('.txt')))) {
+            } else if (entry.isFile() && (/^requirements.*\.txt$/i.test(entry.name) || entry.name === 'pyproject.toml' || entry.name === 'setup.cfg' || entry.name === 'setup.py' || (path.basename(dir) === 'requirements' && entry.name.endsWith('.txt')))) {
                 declarations.push(full);
             } else if (entry.isFile() && entry.name.endsWith('.py')) {
                 count++;
@@ -210,7 +210,24 @@ function declaredPackages(root: string, files: string[]): Set<string> {
     for (const file of files) {
         let text: string;
         try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-        if (file.endsWith('.txt')) {
+        if (file.endsWith('setup.cfg')) {
+            // [options] install_requires = and the indented lines under it (also extras_require values).
+            let reading = false;
+            for (const raw of text.split(/\r?\n/)) {
+                const key = /^(install_requires|setup_requires|tests_require)\s*=(.*)$/.exec(raw);
+                if (/^\S/.test(raw)) { reading = !!key; if (key && key[2].trim()) add(key[2]); continue; }
+                if (reading && raw.trim() && !raw.trim().startsWith('#')) add(raw);
+            }
+            continue;
+        }
+        if (file.endsWith('setup.py')) {
+            // Only a literal list: install_requires=["a", "b>=1"]. Anything computed declares nothing.
+            for (const list of text.matchAll(/(?:install_requires|setup_requires|tests_require)\s*=\s*\[([^\]]*)\]/g)) {
+                for (const m of list[1].matchAll(/"([^"]*)"|'([^']*)'/g)) add(m[1] ?? m[2]);
+            }
+            continue;
+        }
+        if (file.toLowerCase().endsWith('.txt')) {
             for (const line of text.split(/\r?\n/)) if (!line.trim().startsWith('#') && !line.trim().startsWith('-')) add(line);
             continue;
         }
@@ -230,7 +247,11 @@ function declaredPackages(root: string, files: string[]): Set<string> {
                 || (table === 'project' && /^(optional-)?dependencies\s*=/.test(line)) || inArray;
             if (!listsRequirements) continue;
             if (table === 'project' && !inArray && !/^dependencies\s*=/.test(line)) continue;
-            for (const m of line.matchAll(/["']([A-Za-z0-9][A-Za-z0-9_.-]*)[^"']*["']/g)) add(m[1]);
+            // Whole quoted strings only (a marker's `'3.10'` is inside one), and not the value of a key (`include-group = "app"`).
+            for (const m of line.matchAll(/"([^"]*)"|'([^']*)'/g)) {
+                if (/=\s*$/.test(line.slice(0, m.index))) continue;
+                add(m[1] ?? m[2]);
+            }
             const opens = (line.match(/\[/g) ?? []).length, closes = (line.match(/\]/g) ?? []).length;
             if (/=\s*\[/.test(line)) inArray = opens > closes;
             else if (inArray && closes > opens) inArray = false;

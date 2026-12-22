@@ -654,7 +654,8 @@ export class UpdatePipeline {
                 const key = toCanonical(res.event.file_path);
                 const before = this.storedFact<Record<string, string[]>>(`pyexp:${key}`) ?? {};
                 const batchFiles = new Set(results.filter(r => r.status === 'success' && r.event.event !== 'DELETE').map(r => toCanonical(r.event.file_path)));
-                const exists = (f: string) => batchFiles.has(f) || !!this.nodeRepo.getNodeByQualifiedName(f);
+                const deletedFiles = new Set(results.filter(r => r.event.event === 'DELETE').map(r => toCanonical(r.event.file_path)));
+                const exists = (f: string) => batchFiles.has(f) || (!deletedFiles.has(f) && !!this.nodeRepo.getNodeByQualifiedName(f));
                 const after: Record<string, string[]> = {};
                 if (res.event.event !== 'DELETE') {
                     for (const [name, files] of Object.entries(reexportsOf(res.delta))) {
@@ -667,13 +668,29 @@ export class UpdatePipeline {
                     // Importers, and the files whose classes inherit from classes of those: `self.on_change()`
                     // of a subclass of an importer's class resolves through the changed export too.
                     const woken = this.packageImporters(key);
-                    for (let i = 0; i < woken.length && woken.length < MAX_WAITING_FILES; i++) {
-                        for (const sub of this.subclassFiles(woken[i])) if (!woken.includes(sub)) woken.push(sub);
+                    // Files whose classes inherit from classes of a woken file, through any chain; no cap,
+                    // since only files that can be affected are added.
+                    const have = new Set(woken);
+                    const subclasses: string[] = [];
+                    for (let i = 0; i < woken.length + subclasses.length; i++) {
+                        const from = i < woken.length ? woken[i] : subclasses[i - woken.length];
+                        for (const sub of this.subclassFiles(from)) if (!have.has(sub)) { have.add(sub); subclasses.push(sub); }
                     }
-                    // Whoever imports a woken file may use a class of it only as a type (`def go(b: Base): b.run()`).
-                    for (const sub of [...woken]) {
-                        for (const user of this.importersOfFile(sub)) if (woken.length < MAX_WAITING_FILES && !woken.includes(user)) woken.push(user);
+                    // Whoever imports a file with a base class may use it only as a type (`def go(b: Base): b.run()`),
+                    // also through re-exporting __init__.py files.
+                    const users = new Set<string>();
+                    for (const file of [...woken, ...subclasses]) {
+                        if (!this.definesSubclass(file)) continue;
+                        const seenInits = new Set<string>();
+                        const queue = [file];
+                        while (queue.length > 0) {
+                            for (const user of this.importersOfFile(queue.shift()!)) {
+                                if (!have.has(user)) { have.add(user); users.add(user); }
+                                if (PACKAGE_INIT.test(toCanonical(user)) && !seenInits.has(user)) { seenInits.add(user); queue.push(user); }
+                            }
+                        }
                     }
+                    woken.push(...subclasses, ...users);
                     for (const file_path of woken) {
                         const wokenKey = toCanonical(file_path);
                         if (dependents.has(wokenKey) || inBatch.has(wokenKey)) continue;
@@ -805,6 +822,22 @@ export class UpdatePipeline {
         if (!PACKAGE_INIT.test(file)) return;
         const exports = delta ? this.existingReexports(reexportsOf(delta)) : {};
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
+    }
+
+    /** A deleted module no longer stands behind any name an __init__.py exports. */
+    private dropFromExports(file: string): void {
+        const rows = this.db.prepare("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' AND instr(value, ?) > 0").all(JSON.stringify(file).slice(1, -1)) as { key: string; value: string }[];
+        for (const row of rows) {
+            let exports: Record<string, string[]>;
+            try { exports = JSON.parse(row.value); } catch { continue; }
+            const kept: Record<string, string[]> = {};
+            for (const [name, files] of Object.entries(exports)) {
+                const rest = files.filter(f => f !== file);
+                if (rest.length > 0) kept[name] = rest;
+            }
+            if (Object.keys(kept).length > 0) this.db.prepare('UPDATE index_metadata SET value = ? WHERE key = ?').run(JSON.stringify(kept), row.key);
+            else this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(row.key);
+        }
     }
 
     private existingReexports(exports: Record<string, string[]>): Record<string, string[]> {
@@ -997,6 +1030,7 @@ export class UpdatePipeline {
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replacePythonFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
+                if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path) && !PACKAGE_INIT.test(toCanonical(res.event.file_path))) this.dropFromExports(toCanonical(res.event.file_path));
             }
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
@@ -1485,12 +1519,12 @@ export class UpdatePipeline {
                 for (const file of imports) {
                     if (!moduleNames(file).includes(last.toLowerCase())) continue;
                     // Python `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
-                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)([^.]+)$/.exec(qualifier) : null;
+                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)(\w+(?:\.\w+)*)$/.exec(qualifier) : null;
                     if (sibling) {
                         // `from . import utils as u`: the module beside the caller (`..`: one level up).
                         let dir = path.dirname(callerFile);
                         for (let i = 1; i < sibling[1].length; i++) dir = path.dirname(dir);
-                        const base = toCanonical(path.join(dir, sibling[2].toLowerCase()));
+                        const base = toCanonical(path.join(dir, ...sibling[2].toLowerCase().split('.')));
                         if (!(file === `${base}.py` || file === `${base}/__init__.py`)) continue;
                     } else if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
                         const wanted = qualifier.toLowerCase().replace(/\./g, '/');
@@ -1645,6 +1679,11 @@ export class UpdatePipeline {
         return imports;
     }
 
+    private definesSubclass(file: string): boolean {
+        return !!this.db.prepare(`
+            SELECT 1 FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.edge_type = 'inherits' AND f.file_path = ? LIMIT 1`).get(file);
+    }
+
     /** Files with an `import` edge to `file`. */
     private importersOfFile(file: string): string[] {
         return (this.db.prepare(`
@@ -1705,7 +1744,7 @@ export class UpdatePipeline {
                     if (file === init) continue;
                     scope.add(file);
                     // Once per package and name: a second name from the same package still goes on.
-                    const step = `${file}\0${name === '*' ? '*' : name}`;
+                    const step = `${file}\0${name === '*' ? `*:${[...wanted].sort().join(',')}` : name}`;
                     if (PACKAGE_INIT.test(file) && !followed.has(step)) {
                         followed.add(step);
                         follow(file, name === '*' ? wanted : new Set([name]), depth + 1);

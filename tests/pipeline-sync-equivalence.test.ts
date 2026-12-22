@@ -851,4 +851,49 @@ describe('Python packages: deletions in the same batch as a change', () => {
         expect(calls(db)).toBe(0);
         expect(graph(db)).toEqual(await fresh());
     });
+
+    it('a type-only user behind a re-exporting package follows the change', async () => {
+        write({
+            'ui/mixins/m.py': 'class M:\n    def run(self):\n        return 1\n', 'ui/mixins/__init__.py': 'from .m import M\n',
+            'ui/widgets/base.py': 'from ui.mixins import M\n\nclass Base(M):\n    pass\n', 'ui/widgets/__init__.py': 'from .base import Base\n',
+            'ui/app.py': 'from ui.widgets import Base\n\ndef go(b: Base):\n    return b.run()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(1);
+        write({ 'ui/mixins/__init__.py': '' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a deleted __init__ and a changed importer with a relative import', async () => {
+        write({
+            'pkg/sub.py': 'def helper():\n    return 1\n', 'pkg/__init__.py': 'from .sub import helper\n',
+            'a/__init__.py': '', 'a/app.py': 'from ..pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'pkg/__init__.py'));
+        write({ 'a/app.py': '# touched\nfrom ..pkg import helper\n\ndef run():\n    return helper()\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a deleted submodule leaves no export behind, so it does not come back from a stale fact', async () => {
+        write({
+            'pkg/sub.py': 'def helper():\n    return 1\n', 'pkg/__init__.py': 'from .sub import helper\n',
+            'app.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'pkg/sub.py')); commit('two');
+        await pipeline.syncWithGit(dir);
+        const row = db.prepare("SELECT value FROM index_metadata WHERE key LIKE 'pyexp:%pkg/__init__.py'").get() as { value: string } | undefined;
+        expect(row).toBeUndefined();
+        write({ 'pkg/sub.py': 'def other():\n    return 2\n', 'pkg/__init__.py': 'from .sub import helper\n# touched\n' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
 });

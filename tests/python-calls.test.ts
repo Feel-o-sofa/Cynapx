@@ -414,3 +414,48 @@ describe('review 2 of phase 56: relative module aliases', () => {
         expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
     });
 });
+
+describe('review 3 of phase 56: relative aliases and closures', () => {
+    it('`from ..sub import utils` and `from .sub import utils` stay apart', async () => {
+        const out = await calls({
+            'sub/__init__.py': '', 'pkg/__init__.py': '', 'pkg/sub/__init__.py': '',
+            'sub/utils.py': 'def run():\n    return 1\n', 'pkg/sub/utils.py': 'def run():\n    return 2\n',
+            'pkg/app.py': 'from .sub import utils as inner_u\nfrom ..sub import utils as outer_u\n\ndef go():\n    outer_u.run()\n    return inner_u.run()\n',
+        });
+        expect(out).toContain('pkg/app.py#go -> sub/utils.py#run');
+        expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
+    });
+
+    it('a def inside the inner function is called even when an outer parameter has its name', async () => {
+        const out = await calls({ 'main.py': 'def outer(helper):\n    def inner():\n        def helper():\n            return 2\n        return helper()\n    return inner\n' });
+        expect(out).toContain('main.py#outer.inner -> main.py#outer.inner.helper');
+    });
+
+    it('two modules that both star-import a package each reach their own name', async () => {
+        const out = await calls({
+            'pkg/sub/a.py': 'def A():\n    return 1\n', 'pkg/sub/b.py': 'def B():\n    return 2\n',
+            'pkg/sub/__init__.py': 'from .a import A\nfrom .b import B\n',
+            'pkg/mid1/__init__.py': 'from ..sub import *\n', 'pkg/mid2/__init__.py': 'from ..sub import *\n', 'pkg/__init__.py': '',
+            'app.py': 'from pkg.mid1 import A\nfrom pkg.mid2 import B\n\ndef run():\n    A()\n    return B()\n',
+        });
+        expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
+    });
+
+    it('markers, include-group, setup.cfg and a literal setup.py are read as they should be', async () => {
+        const lib = { 'backend/app/services/llm.py': 'def ask():\n    return 1\n', 'src/yaml2/x.py': 'def f():\n    return 1\n' };
+        const caller = 'import sys\nsys.path.insert(0, "backend")\nfrom app.services import llm\n\ndef t():\n    return llm.ask()\n';
+        const out = await calls({
+            ...lib,
+            'pyproject.toml': '[project]\nname = "x"\ndependencies = ["uvicorn>=0.20; python_version >= \'3.10\' and extra == \'app\'"]\n[dependency-groups]\ndev = [{ include-group = "app" }]\n',
+            'tests/test_x.py': caller,
+        });
+        expect(out).toContain('tests/test_x.py#t -> backend/app/services/llm.py#ask');
+        const declared = await calls({
+            'setup.cfg': '[options]\ninstall_requires =\n    requests>=2\n    pytest\n',
+            'setup.py': 'from setuptools import setup\nsetup(install_requires=["numpy", \'rich\'])\n',
+            'src/pytest/plugin.py': 'def hook():\n    return 1\n', 'src/rich/t.py': 'def p():\n    return 1\n',
+            'main.py': 'import pytest.plugin\nimport rich.t\n\ndef go():\n    pytest.plugin.hook()\n    return rich.t.p()\n',
+        });
+        expect(declared.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+});
