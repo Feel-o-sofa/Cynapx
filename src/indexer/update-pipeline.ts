@@ -383,7 +383,7 @@ export class UpdatePipeline {
                 const nodeMap = new Map<number, { node: CodeNode, tags: string[] }>();
                 for (const node of nodes) {
                     if (node.id) {
-                        const baselineTags = StructuralTagger.tagNode(node);
+                        const baselineTags = StructuralTagger.tagNode(node, this.projectPath);
                         nodeMap.set(node.id, { node, tags: baselineTags });
                     }
                 }
@@ -1053,7 +1053,7 @@ export class UpdatePipeline {
                     if (res.event.event !== 'DELETE') {
                         const history = this.gitService ? historyByFile.get(res.event.file_path) : undefined;
                         for (const node of res.delta.nodes) {
-                            node.tags = StructuralTagger.tagNode(node);
+                            node.tags = StructuralTagger.tagNode(node, this.projectPath);
                             if (history) node.history = history;
                             const nodeId = this.nodeRepo.createNode(node);
                             symbolCache.set(toCanonical(node.qualified_name), nodeId);
@@ -1196,7 +1196,7 @@ export class UpdatePipeline {
             const symbolCache = new Map<string, number>();
             const changedNodeIds = new Set<number>();
             for (const node of delta.nodes) {
-                node.tags = StructuralTagger.tagNode(node);
+                node.tags = StructuralTagger.tagNode(node, this.projectPath);
                 if (history) node.history = history;
                 const nodeId = this.nodeRepo.createNode(node);
                 symbolCache.set(toCanonical(node.qualified_name), nodeId);

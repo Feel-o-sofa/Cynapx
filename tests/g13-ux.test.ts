@@ -7,6 +7,9 @@ import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
+import { StructuralTagger } from '../src/indexer/structural-tagger';
+import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { createDefaultParser } from '../src/indexer/default-parser';
 import { toCanonical } from '../src/utils/paths';
 
 describe('G13 Item 7: get_callees file-node hint', () => {
@@ -204,5 +207,79 @@ describe('G13 (A): get_project_overview layout, inferred layers, README priority
         expect(readmeIdx).toBeGreaterThan(-1);
         expect(logIdx).toBeGreaterThan(readmeIdx);
         expect(text).toContain('…');
+    });
+});
+
+describe('G13 (B): StructuralTagger relative deepest-dir layer tagging and re_tag_project parity', () => {
+    it('uses projectRoot-relative path only, deepest directory wins, and assigns no layer tag to test files', () => {
+        // Parent folder outside projectRoot is named "server" — must not leak layer:api
+        const projectRoot = path.join(os.tmpdir(), 'server', 'my-app');
+        const makeNode = (rel: string, oldTags?: string[]) => ({
+            qualified_name: `${toCanonical(path.join(projectRoot, rel))}#fn`,
+            symbol_type: 'function' as const,
+            language: 'python',
+            file_path: path.join(projectRoot, rel),
+            start_line: 1,
+            end_line: 10,
+            visibility: 'public' as const,
+            is_generated: false,
+            last_updated_commit: 'abc',
+            version: 1,
+            tags: oldTags,
+        });
+
+        expect(StructuralTagger.tagNode(makeNode('src/plain/app.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('server/app/services/llm.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:core']);
+        expect(StructuralTagger.tagNode(makeNode('server/app/routers/translate.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:api']);
+        expect(StructuralTagger.tagNode(makeNode('server/tests/test_config.py', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('src/server/foo.test.ts', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('tests/setup/helper.ts', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+    });
+
+    it('produces identical tags between incremental update (applyDelta) and re_tag_project (reTagAll)', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-g13-retag-'));
+        const dbManager = new DatabaseManager(path.join(dir, 'index.db'));
+        try {
+            const db = dbManager.getDb();
+            const nodeRepo = new NodeRepository(db);
+            const edgeRepo = new EdgeRepository(db);
+            const parser = createDefaultParser();
+            const pipeline = new UpdatePipeline(db, nodeRepo, edgeRepo, parser, undefined, undefined, undefined, dir);
+
+            const svcDir = path.join(dir, 'server', 'app', 'services');
+            const testDir = path.join(dir, 'server', 'tests');
+            fs.mkdirSync(svcDir, { recursive: true });
+            fs.mkdirSync(testDir, { recursive: true });
+
+            const svcFile = path.join(svcDir, 'llm.py');
+            const testFile = path.join(testDir, 'test_llm.py');
+            fs.writeFileSync(svcFile, 'class LLMService:\n    def translate(self):\n        return 1\n', 'utf8');
+            fs.writeFileSync(testFile, 'def test_translate():\n    assert True\n', 'utf8');
+
+            const svcDelta = await parser.parse(svcFile, 'abc', 1);
+            const testDelta = await parser.parse(testFile, 'abc', 1);
+            await pipeline.applyDelta(svcFile, svcDelta, 'ADD');
+            await pipeline.applyDelta(testFile, testDelta, 'ADD');
+
+            const snapshot = () => new Map(
+                nodeRepo.getAllNodes().map(n => [n.qualified_name, [...(n.tags ?? [])].sort()])
+            );
+            const afterIncremental = snapshot();
+
+            // Inject stale legacy layer:api tags to simulate a pre-G13 index, then run reTagAllNodes
+            db.prepare(`UPDATE nodes SET tags = '["layer:api","trait:public"]'`).run();
+            await pipeline.reTagAllNodes();
+            const afterReTag = snapshot();
+
+            expect(afterReTag).toEqual(afterIncremental);
+            const svcFn = [...afterReTag.entries()].find(([q]) => q.endsWith('#llmservice.translate'))?.[1] ?? [];
+            const testFn = [...afterReTag.entries()].find(([q]) => q.endsWith('#test_translate'))?.[1] ?? [];
+            expect(svcFn).toContain('layer:core');
+            expect(svcFn).not.toContain('layer:api');
+            expect(testFn.filter(t => t.startsWith('layer:'))).toEqual([]);
+        } finally {
+            dbManager.dispose();
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
