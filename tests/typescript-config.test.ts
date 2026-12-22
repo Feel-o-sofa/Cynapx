@@ -42,6 +42,17 @@ describe('which config of a solution-style tsconfig covers a file', () => {
         expect(used(c, 'src/deep/app.test.ts')).toBe('');
     });
 
+    it('an exclude that ends in `**` covers what is in the folder', () => {
+        write({
+            'tsconfig.json': { files: [], references: [{ path: './tsconfig.app.json' }] },
+            'tsconfig.app.json': { exclude: ['gen/**', '**/old/**'], ...paths('src/*') },
+        });
+        const c = configs();
+        expect(used(c, 'src/app.ts')).toBe('tsconfig.app.json');
+        expect(used(c, 'gen/app.ts')).toBe('');
+        expect(used(c, 'src/old/deep/app.ts')).toBe('');
+    });
+
     it('a root-level `**/*.spec.ts` exclude leaves the other files in', () => {
         write({
             'tsconfig.json': { files: [], references: [{ path: './tsconfig.app.json' }] },

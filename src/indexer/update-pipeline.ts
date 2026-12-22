@@ -24,7 +24,7 @@ import { CodeNode } from '../types';
 import { GraphEngine } from '../graph/graph-engine';
 import { FullScanStrategy, IncrementalSyncStrategy } from './sync-strategies';
 import { Logger } from '../utils/logger';
-import { legacyHeadingQname } from './markdown-parser';
+import { headingSlugsUpgraded, legacyHeadingQname } from './markdown-parser';
 import { filesAffectedByConfigs, readConfigChanges, recordConfigChanges } from './typescript-config-sync';
 
 
@@ -1198,9 +1198,9 @@ export class UpdatePipeline {
             rekey.run(qnames[0], legacy);
         }
         this.rekeyDroppedScopes(createdQNames, rekey);
-        // Only when the whole index is built again, as the upgrade does: afterwards an
+        // Only the first time the whole index is built again, as the upgrade does: afterwards an
         // annotation under a slug whose heading was deleted must not move to another one.
-        if (rebuilding) this.rekeyLegacyHeadings(createdQNames, rekey);
+        if (rebuilding && !headingSlugsUpgraded(this.db)) this.rekeyLegacyHeadings(createdQNames, rekey);
     }
 
     /**

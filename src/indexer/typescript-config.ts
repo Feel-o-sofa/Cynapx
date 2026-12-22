@@ -58,11 +58,11 @@ const matchable = (p: string) => (process.platform === 'win32' ? slash(p).toLowe
  * What an `include` or `exclude` entry of a config matches, as TypeScript reads
  * it: `*` is any run of characters within a folder name, `?` one character,
  * `**\/` any number of folders, and an entry that names a folder (or a file)
- * matches what is under it.
+ * matches what is under it, as `dist/**` does.
  */
 function specMatcher(configDir: string, pattern: string): RegExp {
     const full = slash(path.resolve(configDir, pattern));
-    const body = full.replace(/\/$/, '').split('/').map(part => {
+    const body = full.replace(/(\/\*\*)?\/?$/, '').split('/').map(part => {
         if (part === '**') return '(?:[^/]+/)*';
         return part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '/';
     }).join('').replace(/\/$/, '');
