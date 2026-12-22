@@ -163,6 +163,8 @@ export class TypeScriptParser implements CodeParser {
     private resolution: ResolutionConfig = this.configs.fixed;
     // Repository root by folder, for deciding whether a linked workspace package is part of the project.
     private rootByDir: Map<string, string | null> = new Map();
+    /** The repository root of the file being parsed, spelled as the project was opened. */
+    private root: string | undefined;
     // Directory listings of the current batch (see listDirectory).
     private directoryCache: Map<string, fs.Dirent[] | null> = new Map();
 
@@ -178,6 +180,7 @@ export class TypeScriptParser implements CodeParser {
     /** Points the compiler at the module resolution settings of the file about to be parsed. */
     private selectResolution(filePath: string): void {
         this.resolution = this.configs.forFile(filePath);
+        this.root = this.repositoryRoot(path.dirname(filePath));
         let caches = this.cachesByConfig.get(this.resolution.key);
         if (!caches) {
             const canonical = (name: string) => normalizeKey(name);
@@ -227,7 +230,7 @@ export class TypeScriptParser implements CodeParser {
             getCurrentDirectory: () => process.cwd(),
             getCompilationSettings: () => this.resolution.options,
             // A package that node_modules links to a folder of the project is that folder's files.
-            realpath: ts.sys.realpath,
+            realpath: p => this.projectPath(p),
             getDefaultLibFileName: (options) => ts.getDefaultLibFilePath(options),
             fileExists: ts.sys.fileExists,
             readFile: ts.sys.readFile,
@@ -604,15 +607,24 @@ export class TypeScriptParser implements CodeParser {
         // A workspace package that node_modules links to a folder of the project counts as the project's own file.
         if (this.program!.isSourceFileFromExternalLibrary(declaration)) {
             const root = this.repositoryRoot(path.dirname(from.fileName));
-            // The files are known by their real paths, the folder maybe by a link to it.
-            if (!root || !(isInside(root, declaration.fileName) || isInside(this.realPath(root), declaration.fileName))) return undefined;
+            if (!root || !isInside(root, declaration.fileName)) return undefined;
         }
         return declaration.fileName;
     }
 
-    /** The nearest folder above a file that holds a `.git`; undefined when there is none. */
-    private realPath(p: string): string {
-        try { return fs.realpathSync(p); } catch { return p; }
+    /**
+     * Where a path really is, but for a place inside the repository spelled
+     * as the project was opened: through a link to its folder, or by a short
+     * name (`C:/Users/RUNNER~1`). The index knows its files by that spelling.
+     */
+    private projectPath(p: string): string {
+        const realOf = (f: string) => { try { return fs.realpathSync.native(f); } catch { return f; } };
+        const real = realOf(p);
+        if (this.root && !isInside(this.root, real)) {
+            const realRoot = realOf(this.root);
+            if (isInside(realRoot, real)) return path.join(this.root, path.relative(realRoot, real)).replace(/\\/g, '/');
+        }
+        return real.replace(/\\/g, '/');
     }
 
     /**
@@ -631,15 +643,15 @@ export class TypeScriptParser implements CodeParser {
             const stat = fs.lstatSync(link, { throwIfNoEntry: false });
             if (stat) {
                 if (!stat.isSymbolicLink()) return undefined;
-                const real = this.realPath(link);
-                const root = this.repositoryRoot(fromDir);
-                if (!root || !(isInside(root, real) || isInside(this.realPath(root), real))) return undefined;
+                const real = this.projectPath(link);
+                if (!this.root || !isInside(this.root, real)) return undefined;
                 return path.join(real, rest);
             }
             if (path.dirname(dir) === dir) return undefined;
         }
     }
 
+    /** The nearest folder above a file that holds a `.git`; undefined when there is none. */
     private repositoryRoot(dir: string): string | undefined {
         const known = this.rootByDir.get(dir);
         if (known !== undefined) return known ?? undefined;

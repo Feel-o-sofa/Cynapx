@@ -626,8 +626,9 @@ describe('TypeScript: imports through `paths`, `baseUrl` and linked workspace pa
             return; // links cannot be made here
         }
         const g = await new TypeScriptParser().parse(path.join(through, 'apps/web/app.ts'), 'c', 1);
-        expect(deps(p.root, g).filter(d => d.startsWith('package:'))).toEqual([]);
-        expect(g.edges.some(e => e.edge_type === 'depends_on' && /packages\/core\/src\/index\.ts$/.test(e.to_qname))).toBe(true);
+        // By the path the project was opened with, which is how the index names its files.
+        expect(deps(through, g)).toEqual(['packages/core/src/index.ts']);
+        expect(g.edges.filter(e => e.edge_type === 'calls').map(e => e.to_qname)).toEqual([expect.stringMatching(new RegExp(`^${toCanonical(through)}/packages/core/src/index\\.ts#`))]);
     });
 
     it('lists the folder of a linked package in importWords, so a file added to it later is found', async () => {
