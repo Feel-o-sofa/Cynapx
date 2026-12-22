@@ -610,6 +610,46 @@ describe('TypeScript: imports through `paths`, `baseUrl` and linked workspace pa
         expect(deps(p.root, await p.parse('apps/web/other.ts', false))).toEqual(['package:@outside/lib']);
     });
 
+    it('a project reached through a link to its folder still follows its workspace packages', async () => {
+        const p = project({
+            '.git/HEAD': 'ref: refs/heads/main\n',
+            'packages/core/package.json': '{ "name": "@app/core", "main": "src/index.ts" }',
+            'packages/core/src/index.ts': lib,
+            'apps/web/app.ts': useAlias('@app/core'),
+        });
+        const through = path.join(dir, `through${n++}`);
+        try {
+            fs.mkdirSync(path.join(p.root, 'node_modules/@app'), { recursive: true });
+            fs.symlinkSync(path.join(p.root, 'packages/core'), path.join(p.root, 'node_modules/@app/core'), 'junction');
+            fs.symlinkSync(p.root, through, 'junction');
+        } catch {
+            return; // links cannot be made here
+        }
+        const g = await new TypeScriptParser().parse(path.join(through, 'apps/web/app.ts'), 'c', 1);
+        expect(deps(p.root, g).filter(d => d.startsWith('package:'))).toEqual([]);
+        expect(g.edges.some(e => e.edge_type === 'depends_on' && /packages\/core\/src\/index\.ts$/.test(e.to_qname))).toBe(true);
+    });
+
+    it('lists the folder of a linked package in importWords, so a file added to it later is found', async () => {
+        const p = project({
+            '.git/HEAD': 'ref: refs/heads/main\n',
+            'packages/core/package.json': '{ "name": "@app/core" }',
+            'packages/core/index.ts': lib,
+            'apps/web/app.ts': useAlias('@app/core/sub'),
+        });
+        try {
+            fs.mkdirSync(path.join(p.root, 'node_modules/@app'), { recursive: true });
+            fs.symlinkSync(path.join(p.root, 'packages/core'), path.join(p.root, 'node_modules/@app/core'), 'junction');
+        } catch {
+            return;
+        }
+        const g = await p.parse('apps/web/app.ts');
+        expect(g.importWords).toContain(importPathKey(path.join(p.root, 'packages/core/sub')));
+        // A package that is not a link has no folder of the project to name.
+        const plain = project({ 'a.ts': useAlias('lodash/fp') });
+        expect((await plain.parse('a.ts')).importWords).toEqual([]);
+    });
+
     it('reports every path an alias could stand for in importWords, so a file created later is linked; a plain package is not', async () => {
         const p = project({
             'tsconfig.json': '{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["src/*", "generated/*"] } } }',
@@ -649,7 +689,7 @@ describe('Markdown headings: annotations written under the old ASCII slug', () =
         (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
         const insert = db.prepare('INSERT INTO annotations (node_qname, kind, body, author, created_at, commit_hash) VALUES (?, ?, ?, ?, ?, ?)');
         for (const slug of annotatedAs) insert.run(`${toCanonical(file)}#${slug}`, 'note', `on ${slug}`, 'test', 1, null);
-        await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1);
+        await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1, undefined, { replaceAll: true });
         const rows = (db.prepare('SELECT node_qname AS q, body FROM annotations ORDER BY id').all() as { q: string; body: string }[])
             .map(r => `${r.q.slice(r.q.indexOf('#') + 1)} <- ${r.body}`);
         manager.dispose();

@@ -556,6 +556,8 @@ export class TypeScriptParser implements CodeParser {
             } else if (specifier) {
                 // An alias of `paths` or `baseUrl`: every path it could stand for.
                 for (const candidate of this.resolution.candidates(specifier.text)) importWords.add(importPathKey(candidate));
+                const linked = this.linkedPackagePath(specifier.text, path.dirname(filePath));
+                if (linked) importWords.add(importPathKey(linked));
             }
             const imported = specifier && this.projectFileOf(specifier, sourceFile);
             if (imported && !importedFiles.has(imported)) {
@@ -602,12 +604,42 @@ export class TypeScriptParser implements CodeParser {
         // A workspace package that node_modules links to a folder of the project counts as the project's own file.
         if (this.program!.isSourceFileFromExternalLibrary(declaration)) {
             const root = this.repositoryRoot(path.dirname(from.fileName));
-            if (!root || !isInside(root, declaration.fileName)) return undefined;
+            // The files are known by their real paths, the folder maybe by a link to it.
+            if (!root || !(isInside(root, declaration.fileName) || isInside(this.realPath(root), declaration.fileName))) return undefined;
         }
         return declaration.fileName;
     }
 
     /** The nearest folder above a file that holds a `.git`; undefined when there is none. */
+    private realPath(p: string): string {
+        try { return fs.realpathSync(p); } catch { return p; }
+    }
+
+    /**
+     * Where an import of a package linked into node_modules (a workspace
+     * package) would find the file, when the link points into the repository:
+     * `@app/core/sub` is `<real folder of @app/core>/sub`. A file added there
+     * later is then found through importWords like any other.
+     */
+    private linkedPackagePath(specifier: string, fromDir: string): string | undefined {
+        const parts = specifier.split('/');
+        const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+        if (!name || name.startsWith('.')) return undefined;
+        const rest = parts.slice(name.split('/').length).join('/');
+        for (let dir = fromDir; ; dir = path.dirname(dir)) {
+            const link = path.join(dir, 'node_modules', name);
+            const stat = fs.lstatSync(link, { throwIfNoEntry: false });
+            if (stat) {
+                if (!stat.isSymbolicLink()) return undefined;
+                const real = this.realPath(link);
+                const root = this.repositoryRoot(fromDir);
+                if (!root || !(isInside(root, real) || isInside(this.realPath(root), real))) return undefined;
+                return path.join(real, rest);
+            }
+            if (path.dirname(dir) === dir) return undefined;
+        }
+    }
+
     private repositoryRoot(dir: string): string | undefined {
         const known = this.rootByDir.get(dir);
         if (known !== undefined) return known ?? undefined;
