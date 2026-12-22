@@ -179,3 +179,38 @@ export class TypeScriptConfigs {
         return config;
     }
 }
+
+/** What of a config decides module resolution: a fingerprint of those settings, and the configs it extends or references. */
+export interface ConfigResolution {
+    fingerprint: string;
+    /** Absolute paths of the config files named by `extends` and `references` (not packages). */
+    links: string[];
+}
+
+/**
+ * Reads a config's module resolution part without resolving anything:
+ * `paths`, `baseUrl`, `rootDirs`, `moduleSuffixes`, `extends`, `references`,
+ * `files`, `include` and `exclude`. Other options (`strict`, `target`, ...) do
+ * not change the fingerprint, so they do not make files resolve again.
+ */
+export function readConfigResolution(file: string): ConfigResolution {
+    const read = ts.readConfigFile(file, ts.sys.readFile);
+    const config = read.config as Record<string, any> | undefined;
+    if (read.error || !config || typeof config !== 'object') return { fingerprint: 'unreadable', links: [] };
+    const options = (config.compilerOptions ?? {}) as Record<string, unknown>;
+    const dir = path.dirname(file);
+    const asFile = (p: string) => {
+        const full = path.resolve(dir, p);
+        if (full.endsWith('.json')) return full;
+        return fs.existsSync(`${full}.json`) ? `${full}.json` : path.join(full, 'tsconfig.json');
+    };
+    const extended = ([] as unknown[]).concat(config.extends ?? []).filter((e): e is string => typeof e === 'string' && /^\.{0,2}[\\/]|^\.{1,2}$/.test(e));
+    const references = ((config.references ?? []) as Array<{ path?: string }>).map(r => r?.path).filter((p): p is string => typeof p === 'string');
+    return {
+        fingerprint: JSON.stringify({
+            baseUrl: options.baseUrl, paths: options.paths, rootDirs: options.rootDirs, moduleSuffixes: options.moduleSuffixes,
+            extends: config.extends, references, files: config.files, include: config.include, exclude: config.exclude,
+        }),
+        links: [...extended, ...references].map(asFile),
+    };
+}

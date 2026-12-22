@@ -161,6 +161,29 @@ describe('G12 Item 2: get_recent_changes cap and non-ASCII Markdown slugs with a
     });
 });
 
+describe('G12 Item 2b: an annotation under an ambiguous old heading slug is not shown on either heading', () => {
+    it('shows it on neither of two headings that had the same ASCII slug', async () => {
+        const h = makeHarness();
+        try {
+            const mdPath = path.join(h.dir, 'plan.md');
+            fs.writeFileSync(mdPath, '## Café menu\na\n## Cafè menu\nb\n', 'utf8');
+            const canon = toCanonical(mdPath);
+            const one = `${canon}#café-menu`;
+            const two = `${canon}#cafè-menu`;
+            h.addNode(one, mdPath, 'section', { language: 'markdown', signature: 'Café menu' });
+            h.addNode(two, mdPath, 'section', { language: 'markdown', signature: 'Cafè menu' });
+            h.dbManager.getDb().prepare('INSERT INTO annotations (node_qname, kind, body, author, created_at) VALUES (?, ?, ?, ?, ?)')
+                .run(`${canon}#caf-menu`, 'decision', 'Which one?', 'agent', Math.floor(Date.now() / 1000));
+            for (const q of [one, two]) {
+                expect((await executeTool('get_annotations', { qualified_name: q }, h.deps)).content[0].text).not.toContain('Which one?');
+                expect((await executeTool('get_symbol_details', { qualified_name: q, include_source: false }, h.deps)).content[0].text).not.toContain('Which one?');
+            }
+        } finally {
+            h.dispose();
+        }
+    });
+});
+
 describe('G12 Item 3: check_architecture_violations returns compact nodes compatible with get_remediation_strategy', () => {
     it('omits history/checksum/version from violation nodes while preserving fields needed by RemediationEngine', async () => {
         const fakeViolation = {

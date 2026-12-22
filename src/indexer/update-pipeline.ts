@@ -24,6 +24,8 @@ import { CodeNode } from '../types';
 import { GraphEngine } from '../graph/graph-engine';
 import { FullScanStrategy, IncrementalSyncStrategy } from './sync-strategies';
 import { Logger } from '../utils/logger';
+import { legacyHeadingQname } from './markdown-parser';
+import { filesAffectedByConfigs, readConfigChanges, recordConfigChanges } from './typescript-config-sync';
 
 
 /** Symbol types a call can target (a class, for a constructor call). */
@@ -556,10 +558,13 @@ export class UpdatePipeline {
      * parse is left alone; it is not a change of this batch and must not hold
      * back the watermark.
      */
-    private async reparseDependents(results: BatchResult[], version: number): Promise<BatchResult[]> {
+    private async reparseDependents(results: BatchResult[], version: number, configFiles: Array<{ file_path: string; commit: string }> = []): Promise<BatchResult[]> {
         const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
         const dependents = new Map<string, FileChangeEvent>();
         const appeared = new Set<string>();
+        for (const { file_path, commit } of configFiles) {
+            if (!inBatch.has(toCanonical(file_path))) dependents.set(toCanonical(file_path), { event: 'MODIFY', file_path, commit });
+        }
         for (const res of results) {
             if (res.status !== 'success') continue;
             const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
@@ -684,7 +689,9 @@ export class UpdatePipeline {
         const skipped = results.filter(r => r.status === 'skipped').length;
         if (skipped > 0) log.info(`Skipped ${skipped} file(s) with no parser.`);
         // A full replacement has every file in the batch already.
-        if (!replaceAll) results.push(...await this.reparseDependents(results, version));
+        // A tsconfig whose module resolution settings changed: the files under it resolve their imports again.
+        const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event));
+        if (!replaceAll) results.push(...await this.reparseDependents(results, version, filesAffectedByConfigs(this.db, configChanges)));
 
         // H-4: pre-fetch git history for every non-DELETE file BEFORE opening
         // the transaction, so the transaction body below contains zero `await`
@@ -749,6 +756,7 @@ export class UpdatePipeline {
                 }
             }
             this.rekeyLegacyAnnotations(symbolCache.keys());
+            recordConfigChanges(this.db, configChanges);
             this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
             // Pass 2: Relations
@@ -1135,6 +1143,27 @@ export class UpdatePipeline {
             rekey.run(qnames[0], legacy);
         }
         this.rekeyDroppedScopes(createdQNames, rekey);
+        this.rekeyLegacyHeadings(createdQNames, rekey);
+    }
+
+    /**
+     * Markdown headings used ASCII-only slugs (`## Café` was `#caf`) before
+     * non-ASCII letters were kept. An annotation under the old name moves to
+     * the heading only when exactly one heading of the file has that old slug
+     * and nothing is named so now (legacyHeadingQname); otherwise it stays,
+     * since which heading it was written for is unknown.
+     */
+    private rekeyLegacyHeadings(createdQNames: Iterable<string>, rekey: { run: (to: string, from: string) => unknown }): void {
+        const hasAnnotation = this.db.prepare('SELECT 1 FROM annotations WHERE node_qname = ? LIMIT 1');
+        const siblingsByFile = new Map<string, CodeNode[]>();
+        for (const qname of createdQNames) {
+            if (!/\.mdx?#/.test(qname)) continue;
+            const node = this.nodeRepo.getNodeByQualifiedName(qname);
+            if (!node || node.symbol_type !== 'section') continue;
+            if (!siblingsByFile.has(node.file_path)) siblingsByFile.set(node.file_path, this.nodeRepo.getNodesByFilePath(node.file_path));
+            const legacy = legacyHeadingQname(node, siblingsByFile.get(node.file_path)!);
+            if (legacy && hasAnnotation.get(legacy)) rekey.run(node.qualified_name, legacy);
+        }
     }
 
     /**

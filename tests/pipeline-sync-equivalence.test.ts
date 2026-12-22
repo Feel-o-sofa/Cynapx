@@ -338,3 +338,96 @@ describe('embedding refresh', () => {
         expect(maxRunning).toBe(1);
     });
 });
+
+describe('a tsconfig change resolves the files under it again', () => {
+    const LIB = 'export function helper() { return 1; }\n';
+    const APP = "import { helper } from '@/lib/x';\nexport const x = helper();\n";
+    const config = (paths: string, extra = '') => `{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": [${paths}] }${extra} } }\n`;
+    const TREE = { 'src/lib/x.ts': LIB, 'gen/lib/x.ts': LIB, 'src/app.ts': APP, 'src/other.ts': 'export const o = 1;\n' };
+
+    /** Files the parser reads during the sync that follows `change`. */
+    async function parsedBy(pipeline: UpdatePipeline, change: () => void): Promise<string[]> {
+        const parser = (pipeline as any).parser;
+        const original = parser.parse.bind(parser);
+        const seen: string[] = [];
+        parser.parse = (file: string, ...rest: unknown[]) => { seen.push(path.basename(file)); return original(file, ...rest); };
+        try {
+            change();
+            await pipeline.syncWithGit(dir);
+        } finally {
+            parser.parse = original;
+        }
+        return seen.sort();
+    }
+
+    it('an alias added: the unchanged importer gets its edges, as in a fresh index', async () => {
+        write(TREE); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'tsconfig.json': config('"src/*"') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g).toEqual(await fresh());
+        expect(g.edges.some(e => e.includes('"edge_type":"calls"') && e.includes('src/lib/x.ts#helper'))).toBe(true);
+        expect(fanDrift(db)).toEqual([]);
+    });
+
+    it('an alias changed to another folder', async () => {
+        write({ ...TREE, 'tsconfig.json': config('"src/*"') }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'tsconfig.json': config('"gen/*"') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g).toEqual(await fresh());
+        const callsTo = (file: string) => g.edges.some(e => e.includes('"edge_type":"calls"') && e.includes(file));
+        expect(callsTo('gen/lib/x.ts#helper')).toBe(true);
+        expect(callsTo('src/lib/x.ts#helper')).toBe(false);
+    });
+
+    it('a deleted config: the alias no longer resolves', async () => {
+        write({ ...TREE, 'tsconfig.json': config('"src/*"') }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'tsconfig.json'); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g).toEqual(await fresh());
+        expect(g.edges.some(e => e.includes('"edge_type":"calls"') && e.includes('src/lib/x.ts#helper'))).toBe(false);
+    });
+
+    it('a config that extends the changed one is reached, and a folder with a config of its own is not', async () => {
+        write({
+            'tsconfig.base.json': config('"src/*"'),
+            'tsconfig.json': '{ "extends": "./tsconfig.base.json" }\n',
+            'packages/own/tsconfig.json': config('"lib/*"'), 'packages/own/lib/y.ts': LIB, 'packages/own/app.ts': "import { helper } from '@/y';\nexport const y = helper();\n",
+            ...TREE,
+        });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const parsed = await parsedBy(pipeline, () => { write({ 'tsconfig.base.json': config('"gen/*"') }); commit('two'); });
+        expect(graph(db)).toEqual(await fresh());
+        // The importer and the other files under the root config; nothing under packages/own, which has its own.
+        expect(parsed).toContain('app.ts');
+        expect(parsed).not.toContain('y.ts');
+        expect(parsed.filter(f => f === 'app.ts')).toHaveLength(1);
+    });
+
+    it('a change that is not module resolution reads no file again', async () => {
+        write({ ...TREE, 'tsconfig.json': config('"src/*"', ', "strict": false') }); commit('one');
+        const { pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const parsed = await parsedBy(pipeline, () => { write({ 'tsconfig.json': config('"src/*"', ', "strict": true, "target": "es2020"') }); commit('two'); });
+        expect(parsed).toEqual(['tsconfig.json']);
+    });
+
+    it('a config whose old settings are not known counts as changed', async () => {
+        write({ ...TREE, 'tsconfig.json': config('"src/*"') }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        db.prepare("DELETE FROM index_metadata WHERE key LIKE 'tsconfig:%'").run();
+        const parsed = await parsedBy(pipeline, () => { write({ 'tsconfig.json': config('"src/*"', ', "strict": true') }); commit('two'); });
+        expect(parsed).toContain('app.ts');
+    });
+});
