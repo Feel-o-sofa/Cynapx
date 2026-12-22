@@ -1731,7 +1731,7 @@ export class UpdatePipeline {
                     if (file === init) continue;
                     scope.add(file);
                     // Once per package and name: a second name from the same package still goes on.
-                    const step = `${file}\0${name === '*' ? '*' : name}`;
+                    const step = `${file}\0${name === '*' ? `*:${[...wanted].sort().join(',')}` : name}`;
                     if (PACKAGE_INIT.test(file) && !followed.has(step)) {
                         followed.add(step);
                         follow(file, name === '*' ? wanted : new Set([name]), depth + 1);

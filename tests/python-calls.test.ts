@@ -430,4 +430,14 @@ describe('review 3 of phase 56: relative aliases and closures', () => {
         const out = await calls({ 'main.py': 'def outer(helper):\n    def inner():\n        def helper():\n            return 2\n        return helper()\n    return inner\n' });
         expect(out).toContain('main.py#outer.inner -> main.py#outer.inner.helper');
     });
+
+    it('two modules that both star-import a package each reach their own name', async () => {
+        const out = await calls({
+            'pkg/sub/a.py': 'def A():\n    return 1\n', 'pkg/sub/b.py': 'def B():\n    return 2\n',
+            'pkg/sub/__init__.py': 'from .a import A\nfrom .b import B\n',
+            'pkg/mid1/__init__.py': 'from ..sub import *\n', 'pkg/mid2/__init__.py': 'from ..sub import *\n', 'pkg/__init__.py': '',
+            'app.py': 'from pkg.mid1 import A\nfrom pkg.mid2 import B\n\ndef run():\n    A()\n    return B()\n',
+        });
+        expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
+    });
 });
