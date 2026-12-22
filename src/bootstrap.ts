@@ -21,7 +21,6 @@ import { createDefaultParser } from './indexer/default-parser';
 import { GitService } from './indexer/git-service';
 import { UpdatePipeline } from './indexer/update-pipeline';
 import { FileWatcher } from './watcher/file-watcher';
-import { ApiServer } from './server/api-server';
 import { LifecycleManager } from './utils/lifecycle-manager';
 import { SecurityProvider } from './utils/security';
 import { WorkerPool } from './indexer/worker-pool';
@@ -523,6 +522,9 @@ async function bootstrap() {
             console.error(`[!] ${e instanceof Error ? e.message : e}`);
             process.exit(1);
         }
+        // Only with --api: express, its rate limiter and swagger-ui cost about a
+        // third of a start's module loading, and no other mode needs them.
+        const { ApiServer } = await import('./server/api-server');
         const apiServer = new ApiServer(httpsOptions);
         apiServer.setMcpServer(mcpServer);
         apiServer.start(parseInt(options.apiPort, 10), options.bind);

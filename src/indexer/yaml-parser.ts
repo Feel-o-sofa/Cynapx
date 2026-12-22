@@ -6,7 +6,7 @@
 import { CodeParser, DeltaGraph, RawCodeEdge } from './types';
 import { CodeNode } from '../types';
 import * as fs from 'fs';
-import * as yaml from 'js-yaml';
+import type * as yaml from 'js-yaml';
 import { calculateChecksum } from '../utils/checksum';
 import { toCanonical } from '../utils/paths';
 
@@ -88,7 +88,7 @@ export class YamlParser implements CodeParser {
 
         let doc: unknown;
         try {
-            doc = yaml.load(content, { listener });
+            doc = (require('js-yaml') as typeof yaml).load(content, { listener }); // loaded at the first YAML file, not at start-up
         } catch {
             // Malformed YAML (YAMLException) — emit only the file node, no throw.
             return { nodes, edges };
