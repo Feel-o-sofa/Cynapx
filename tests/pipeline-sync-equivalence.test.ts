@@ -474,6 +474,39 @@ describe('a call through a factory result follows the factory', () => {
     });
 });
 
+describe('a barrel that many files pass through', () => {
+    const X = 'export function a() { return 1; }\n';
+    const Y = 'export function a() { return 2; }\n';
+    const caller = (i: number) => `import { a } from './index';\nexport function use${i}() { return a(); }\n`;
+    const callers = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}.ts`, caller(i)]));
+
+    async function parsedBy(pipeline: UpdatePipeline, change: () => void): Promise<number> {
+        const parser = (pipeline as any).parser;
+        const original = parser.parse.bind(parser);
+        let count = 0;
+        parser.parse = (...args: unknown[]) => { count++; return original(...args); };
+        try { change(); await pipeline.syncWithGit(dir); } finally { parser.parse = original; }
+        return count;
+    }
+
+    it('more than 200 callers all follow a changed barrel, and a comment in the barrel wakes none', async () => {
+        write({ 'x.ts': X, 'y.ts': Y, 'index.ts': "export { a } from './x';\n", ...callers(205) }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        // The first edit of a file whose code is not yet known counts as a change.
+        write({ 'index.ts': "// one\nexport { a } from './x';\n" }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const parsed = await parsedBy(pipeline, () => { write({ 'index.ts': "// two\n\nexport { a }   from './x';  // again\n" }); commit('three'); });
+        expect(parsed).toBe(1);
+        await pipeline.syncWithGit(dir);
+        write({ 'index.ts': "export { a } from './y';\n" }); commit('four');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.filter(e => e.includes('"edge_type":"calls"') && e.includes('y.ts#a')).length).toBe(205);
+        expect(g.edges.filter(e => e.includes('"edge_type":"calls"') && e.includes('x.ts#a')).length).toBe(0);
+    });
+});
+
 describe('a call through a re-export follows the re-export', () => {
     const X = 'export function a() { return 1; }\nexport function b() { return 2; }\nexport default function d() { return 3; }\n';
     const Y = 'export function a() { return 10; }\nexport function b() { return 20; }\nexport default function d() { return 30; }\n';
