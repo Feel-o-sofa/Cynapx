@@ -162,7 +162,7 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
-            } else if (entry.isFile() && (/^requirements.*\.txt$/i.test(entry.name) || entry.name === 'pyproject.toml' || entry.name === 'setup.cfg' || entry.name === 'setup.py' || (path.basename(dir) === 'requirements' && entry.name.endsWith('.txt')))) {
+            } else if (entry.isFile() && (/^requirements.*\.txt$/i.test(entry.name) || entry.name === 'pyproject.toml' || entry.name === 'setup.cfg' || entry.name === 'setup.py' || (path.basename(dir) === 'requirements' && /\.txt$/i.test(entry.name)))) {
                 declarations.push(full);
             } else if (entry.isFile() && entry.name.endsWith('.py')) {
                 count++;
@@ -211,19 +211,27 @@ function declaredPackages(root: string, files: string[]): Set<string> {
         let text: string;
         try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
         if (file.endsWith('setup.cfg')) {
-            // [options] install_requires = and the indented lines under it (also extras_require values).
-            let reading = false;
+            // [options] install_requires = and the indented lines under it, and every key of [options.extras_require].
+            let reading = false, extras = false;
             for (const raw of text.split(/\r?\n/)) {
-                const key = /^(install_requires|setup_requires|tests_require)\s*=(.*)$/.exec(raw);
-                if (/^\S/.test(raw)) { reading = !!key; if (key && key[2].trim()) add(key[2]); continue; }
-                if (reading && raw.trim() && !raw.trim().startsWith('#')) add(raw);
+                const line = raw.trim();
+                if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+                if (line.startsWith('[')) { extras = /^\[options\.extras_require\]/.test(line); reading = false; continue; }
+                const key = /^([\w.-]+)\s*=(.*)$/.exec(raw);
+                if (/^\S/.test(raw)) {
+                    reading = !!key && (extras || ['install_requires', 'setup_requires', 'tests_require'].includes(key[1]));
+                    if (reading) for (const one of key![2].split(';')[0].split(',')) add(one);
+                } else if (reading) add(line);
             }
             continue;
         }
         if (file.endsWith('setup.py')) {
-            // Only a literal list: install_requires=["a", "b>=1"]. Anything computed declares nothing.
-            for (const list of text.matchAll(/(?:install_requires|setup_requires|tests_require)\s*=\s*\[([^\]]*)\]/g)) {
-                for (const m of list[1].matchAll(/"([^"]*)"|'([^']*)'/g)) add(m[1] ?? m[2]);
+            // Only literal lists: install_requires=["a", "b[x]>=1"], extras_require={"dev": ["c"]}. Anything computed declares nothing.
+            const item = String.raw`(?:"[^"\n]*"|'[^'\n]*'|#[^\n]*|[\s,])`;
+            const strings = (list: string) => { for (const m of list.matchAll(/#[^\n]*|"([^"\n]*)"|'([^'\n]*)'/g)) add(m[1] ?? m[2] ?? ''); };
+            for (const m of text.matchAll(new RegExp(String.raw`\b(?:install_requires|setup_requires|tests_require)\s*=\s*\[(${item}*)\]`, 'g'))) strings(m[1]);
+            for (const m of text.matchAll(new RegExp(String.raw`\bextras_require\s*=\s*\{((?:${item}|:|\[${item}*\])*)\}`, 'g'))) {
+                for (const list of m[1].matchAll(new RegExp(String.raw`:\s*\[(${item}*)\]`, 'g'))) strings(list[1]);
             }
             continue;
         }
@@ -246,10 +254,10 @@ function declaredPackages(root: string, files: string[]): Set<string> {
             const listsRequirements = table === 'dependency-groups' || table === 'project.optional-dependencies'
                 || (table === 'project' && /^(optional-)?dependencies\s*=/.test(line)) || inArray;
             if (!listsRequirements) continue;
-            if (table === 'project' && !inArray && !/^dependencies\s*=/.test(line)) continue;
-            // Whole quoted strings only (a marker's `'3.10'` is inside one), and not the value of a key (`include-group = "app"`).
+            // Whole quoted strings only (a marker's `'3.10'` is inside one), and neither the value of a key
+            // (`include-group = "app"`) nor a key (`"app" = ["pytest"]`).
             for (const m of line.matchAll(/"([^"]*)"|'([^']*)'/g)) {
-                if (/=\s*$/.test(line.slice(0, m.index))) continue;
+                if (/=\s*$/.test(line.slice(0, m.index)) || /^\s*=/.test(line.slice(m.index + m[0].length))) continue;
                 add(m[1] ?? m[2]);
             }
             const opens = (line.match(/\[/g) ?? []).length, closes = (line.match(/\]/g) ?? []).length;

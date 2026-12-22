@@ -19,6 +19,7 @@ import { createDefaultParser } from '../src/indexer/default-parser';
 import { toCanonical } from '../src/utils/paths';
 
 let root: string;
+let version = 0; // new for every index: the parser keeps its walk of the project per version
 
 beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-pycalls-'));
@@ -39,7 +40,7 @@ async function calls(files: Record<string, string>): Promise<string[]> {
     try {
         const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
         (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
-        await pipeline.processBatch(written.map(file_path => ({ event: 'ADD' as const, file_path, commit: 'c' })), 1);
+        await pipeline.processBatch(written.map(file_path => ({ event: 'ADD' as const, file_path, commit: 'c' })), ++version);
         const prefix = toCanonical(root) + '/';
         const strip = (q: string) => q.startsWith(prefix) ? q.slice(prefix.length) : q;
         return (db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t FROM edges e
@@ -457,5 +458,20 @@ describe('review 3 of phase 56: relative aliases and closures', () => {
             'main.py': 'import pytest.plugin\nimport rich.t\n\ndef go():\n    pytest.plugin.hook()\n    return rich.t.p()\n',
         });
         expect(declared.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+
+    it('extras in setup.py and setup.cfg, a requirement with extras, and quoted or inline keys in pyproject.toml', async () => {
+        const used = async (files: Record<string, string>, name: string) => (await calls({
+            ...files, [`src/${name}/t.py`]: 'def p():\n    return 1\n', 'main.py': `import sys\nsys.path.insert(0, "src")\nfrom ${name} import t\n\ndef go():\n    return t.p()\n`,
+        })).some(e => e.startsWith('main.py#go -> src/'));
+        const setup = { 'setup.py': 'setup(\n  install_requires=["uvicorn[standard]>=0.20", "rich"],  # "app"\n  extras_require={"docs": ["sphinx[x]"], "app": ["numpy"]},\n)\n' };
+        for (const name of ['uvicorn', 'rich', 'sphinx', 'numpy']) expect(await used(setup, name), name).toBe(false);
+        for (const name of ['app', 'docs']) expect(await used(setup, name), name).toBe(true);
+        const cfg = { 'setup.cfg': '[metadata]\nname = app\n[options]\ninstall_requires =\n    rich\n[options.extras_require]\ndev =\n    sphinx\ntest = numpy\n[tool]\nx =\n    docs\n' };
+        for (const name of ['rich', 'sphinx', 'numpy']) expect(await used(cfg, name), name).toBe(false);
+        for (const name of ['app', 'dev', 'docs']) expect(await used(cfg, name), name).toBe(true);
+        const toml = { 'pyproject.toml': '[project]\nname = "docs"\noptional-dependencies = { dev = ["sphinx"] }\n[dependency-groups]\n"app" = ["rich"]\n' };
+        for (const name of ['sphinx', 'rich']) expect(await used(toml, name), name).toBe(false);
+        for (const name of ['app', 'dev', 'docs']) expect(await used(toml, name), name).toBe(true);
     });
 });

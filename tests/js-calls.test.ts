@@ -230,4 +230,10 @@ describe('a call through a property of an object that may hold another function'
         expect(await callsOf('const makers = Object.freeze({ one: fnA, two: fnB });\nexport function f() { return makers.one(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
         expect(await callsOf('const list = [{ check: fnA }, { check: fnB }];\nexport function f() { for (const m of list) m.check(); }\n')).toEqual([]);
     });
+
+    it('a freeze is shallow, and a destructured object is as open to change as any other', async () => {
+        expect(await callsOf('const cfg = Object.freeze({ inner: { run: fnA } });\ncfg.inner.run = fnB;\nexport function f() { return cfg.inner.run(); }\n')).toEqual([]);
+        expect(await callsOf('const { hooks } = { hooks: { run: fnA } };\nhooks.run = fnB;\nexport function f() { return hooks.run(); }\n')).toEqual([]);
+        expect(await callsOf('function make() { return { svc: { run: fnA } }; }\nconst { svc } = make();\nsvc.run = fnB;\nexport function f() { return svc.run(); }\n')).not.toContain('main.ts#f -> main.ts#fna');
+    });
 });

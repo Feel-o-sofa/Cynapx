@@ -1,0 +1,172 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ *
+ * Random small projects of re-exporting files, random edits: after every batch
+ * the index equals a fresh one, bookkeeping included (a stale row shows only on
+ * a later edit). Seeds are fixed; CYNAPX_FUZZ="from-to" runs others.
+ */
+import { describe, it, expect, afterAll, beforeAll, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { DatabaseManager } from '../src/db/database';
+import { NodeRepository } from '../src/db/node-repository';
+import { EdgeRepository } from '../src/db/edge-repository';
+import { createDefaultParser } from '../src/indexer/default-parser';
+import { UpdatePipeline } from '../src/indexer/update-pipeline';
+
+vi.setConfig({ testTimeout: 180_000 });
+
+type Files = Record<string, string>;
+type Rng = { int(n: number): number; pick<T>(xs: readonly T[]): T; chance(p: number): boolean };
+
+function rng(seed: number): Rng {
+    let s = (seed * 2654435761) >>> 0;
+    const next = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const int = (n: number) => Math.floor(next() * n);
+    return { int, pick: xs => xs[int(xs.length)], chance: p => next() < p };
+}
+
+/** What a generator offers: the names of the files, and a random text for each. */
+type Project = { names: string[]; text(name: string, r: Rng): string };
+
+const LEAVES = ['a', 'c'], BARRELS = ['b1', 'b2', 'b3', 'b4'];
+const typescript: Project = {
+    names: [...LEAVES, ...BARRELS, 'u1', 'u2', 'u3'].map(n => `${n}.ts`),
+    text(name, r) {
+        const own = name.slice(0, -3);
+        if (LEAVES.includes(own)) {
+            return ['fn', 'gn'].filter(() => r.chance(0.8)).map(f => `export function ${f}() { return ${r.int(9)}; }\n`).join('') || 'export {};\n';
+        }
+        const from = (barrelsOnly = false) => `'./${r.pick([...(barrelsOnly ? [] : LEAVES), ...BARRELS].filter(n => n !== own))}'`;
+        if (BARRELS.includes(own)) {
+            // Each exported name at most once: what a duplicate means is not defined.
+            const used = new Set<string>();
+            let out = '';
+            for (let i = 0, n = 1 + r.int(3); i < n; i++) {
+                const [key, text] = r.pick<[string, string]>([
+                    ['*', `export * from ${from()};\n`], ['*', `export * from ${from()};\n`],
+                    ['fn', `export { fn } from ${from()};\n`], ['fn', `export { gn as fn } from ${from()};\n`],
+                    ['gn', `export { gn } from ${from()};\n`],
+                    ['sub', `export * as sub from ${from()};\n`],
+                    ['fn', `import { fn } from ${from()};\nexport { fn };\n`],
+                    ['sub', `import * as sub from ${from()};\nexport { sub };\n`],
+                    ['own', 'export function own() { return 0; }\n'],
+                ]);
+                if (key !== '*' && used.has(key)) continue;
+                used.add(key);
+                out += text;
+            }
+            return out;
+        }
+        const b = from(true);
+        return r.pick([
+            `import { fn } from ${b};\nexport function go() { return fn(); }\n`,
+            `import * as b from ${b};\nexport function go() { return b.fn(); }\n`,
+            `import * as b from ${b};\nexport function go() { return b.sub.fn(); }\n`,
+            `import { sub } from ${b};\nexport function go() { return sub.gn(); }\n`,
+            `import * as b from ${b};\nexport function go() { const f = b.fn; return f(); }\n`,
+            `export async function go() { const m = await import(${b}); return m.fn(); }\n`,
+            `export async function go() { const { fn } = await import(${b}); return fn(); }\n`,
+        ]);
+    },
+};
+
+// Left out, since a base class is still found by its name alone, whatever the file imports: two
+// classes of one name, and a class whose base changes while others use it only as a type.
+const PACKAGES = ['pkg', 'pkg/sub', 'pkg/mid'], MODULES = ['pkg/m', 'pkg/sub/n', 'pkg/base'];
+const python: Project = {
+    names: [...PACKAGES.map(p => `${p}/__init__.py`), ...MODULES.map(m => `${m}.py`), 'app1.py', 'app2.py', 'pkg/app3.py'],
+    text(name, r) {
+        const dotted = (p: string) => p.replace(/\//g, '.');
+        const any = () => dotted(r.pick([...PACKAGES, ...MODULES]));
+        const pkg = () => dotted(r.pick(PACKAGES));
+        if (name.endsWith('__init__.py')) {
+            let out = '';
+            for (let i = 0, n = r.int(3); i < n; i++) {
+                out += r.pick([`from ${any()} import helper\n`, `from ${any()} import M\n`, `from ${any()} import Base\n`, `from ${any()} import *\n`,
+                    'from . import sub\n', 'from .sub import helper\n', 'from pkg import sub\n', 'from .m import M\n', 'from .base import Base\n']);
+            }
+            return out;
+        }
+        if (name === 'pkg/base.py') return `from pkg import M\n\nclass Base(M):\n    def other(self):\n        return self.run()\n`;
+        if (MODULES.includes(name.slice(0, -3))) {
+            return (r.chance(0.8) ? 'def helper():\n    return 1\n\n' : '') + (name === 'pkg/m.py' && r.chance(0.7) ? 'class M:\n    def run(self):\n        return 1\n' : 'x = 1\n');
+        }
+        return r.pick([
+            `from ${any()} import helper\n\ndef go():\n    return helper()\n`,
+            `from ${pkg()} import *\n\ndef go():\n    return helper()\n`,
+            `from ${pkg()} import *\n\ndef go():\n    return sub.helper()\n`,
+            `from ${pkg()} import sub\n\ndef go():\n    return sub.helper()\n`,
+            `from ${any()} import Base\n\ndef go(b: Base):\n    return b.run()\n`,
+            `from ${any()} import M\n\nclass Mine(M):\n    def go(self):\n        return self.run()\n`,
+            `import ${any()} as p\n\ndef go():\n    return p.helper()\n`,
+        ]);
+    },
+};
+
+let root: string;
+beforeAll(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-fuzz-'))); });
+afterAll(() => { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+
+function open() {
+    const manager = new DatabaseManager(':memory:');
+    const db = manager.getDb();
+    const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+    (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+    return { manager, db, pipeline };
+}
+function snapshot(db: any) {
+    const all = (sql: string) => db.prepare(sql).all().map((r: object) => JSON.stringify(r)).sort();
+    return {
+        nodes: all('SELECT qualified_name, symbol_type, fan_in, fan_out FROM nodes'),
+        edges: all('SELECT f.qualified_name f, t.qualified_name t, e.edge_type, e.call_site_line l FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id'),
+        waiting: all('SELECT name, file_path FROM unresolved_refs'),
+        facts: all("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' OR key LIKE 'pyimp:%'"),
+    };
+}
+
+async function run(kind: string, project: Project, seed: number, steps = 5): Promise<void> {
+    const r = rng(seed);
+    const dir = path.join(root, `${kind}${seed}`);
+    fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+    const at = (name: string) => path.join(dir, name);
+    const now: Files = {};
+    const put = (name: string) => {
+        now[name] = project.text(name, r);
+        fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+        fs.writeFileSync(at(name), now[name]);
+    };
+    for (const name of project.names) if (r.chance(0.9)) put(name);
+    const everything = () => Object.keys(now).sort().map(name => ({ event: 'ADD' as const, file_path: at(name), commit: 'c' }));
+    const kept = open();
+    const log: string[] = [];
+    try {
+        await kept.pipeline.processBatch(everything(), 1, undefined, { replaceAll: true });
+        for (let step = 1; step <= steps; step++) {
+            const before = { ...now };
+            const events = new Map<string, 'ADD' | 'MODIFY' | 'DELETE'>();
+            for (let i = 0, n = 1 + r.int(2); i < n; i++) {
+                const name = r.pick(project.names);
+                if (events.has(name)) continue;
+                if (now[name] !== undefined && r.chance(0.3)) { delete now[name]; fs.rmSync(at(name)); events.set(name, 'DELETE'); }
+                else { events.set(name, now[name] === undefined ? 'ADD' : 'MODIFY'); put(name); }
+            }
+            log.push([...events].map(([name, e]) => `${step}: ${e} ${name} ${JSON.stringify(now[name] ?? '')}`).join('\n'));
+            await kept.pipeline.processBatch([...events].map(([name, event]) => ({ event, file_path: at(name), commit: 'c' })), step + 1);
+            const fresh = open();
+            try {
+                await fresh.pipeline.processBatch(everything(), 1, undefined, { replaceAll: true });
+                expect(snapshot(kept.db), `${kind} seed ${seed} step ${step}\nbefore: ${JSON.stringify(before, null, 1)}\n${log.join('\n')}`).toEqual(snapshot(fresh.db));
+            } finally { fresh.manager.dispose(); }
+        }
+    } finally { kept.manager.dispose(); }
+}
+
+const [first, last] = (process.env.CYNAPX_FUZZ ?? '1-12').split('-').map(Number);
+const seeds = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+describe('random edits leave the index equal to a fresh one', () => {
+    it.each(seeds)('TypeScript re-exports, seed %i', seed => run('ts', typescript, seed));
+    it.each(seeds)('Python packages, seed %i', seed => run('py', python, seed));
+});

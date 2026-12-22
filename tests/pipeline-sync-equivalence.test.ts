@@ -489,17 +489,13 @@ describe('a barrel that many files pass through', () => {
         return count;
     }
 
-    it('more than 200 callers all follow a changed barrel, and a comment in the barrel wakes its callers once more', async () => {
+    it('more than 200 callers all follow a changed barrel, and a comment in the barrel wakes none', async () => {
         write({ 'x.ts': X, 'y.ts': Y, 'index.ts': "export { a } from './x';\n", ...callers(205) }); commit('one');
         const { db, pipeline } = open();
         await pipeline.syncWithGit(dir);
-        // The first edit of a file whose code is not yet known counts as a change.
-        write({ 'index.ts': "// one\nexport { a } from './x';\n" }); commit('two');
-        await pipeline.syncWithGit(dir);
-        const parsed = await parsedBy(pipeline, () => { write({ 'index.ts': "// two\n\nexport { a }   from './x';  // again\n" }); commit('three'); });
-        expect(parsed).toBeGreaterThan(200); // the text is hashed, not the tokens: a comment counts
-        await pipeline.syncWithGit(dir);
-        write({ 'index.ts': "export { a } from './y';\n" }); commit('four');
+        const parsed = await parsedBy(pipeline, () => { write({ 'index.ts': "// two\n\nexport { a }   from './x';  // again\n" }); commit('two'); });
+        expect(parsed).toBe(1);
+        write({ 'index.ts': "export { a } from './y';\n" }); commit('three');
         await pipeline.syncWithGit(dir);
         const g = graph(db);
         expect(g.edges.filter(e => e.includes('"edge_type":"calls"') && e.includes('y.ts#a')).length).toBe(205);

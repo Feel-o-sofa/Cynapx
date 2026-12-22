@@ -102,15 +102,75 @@ function isSymbolDeclaration(declaration: ts.Node): boolean {
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
 }
 
-/** Whether an initializer is a module (`await import(x)`, `require(x)`) or `Object.freeze(...)`: what no code can change a property of. */
-function holdsFixedObject(init: ts.Expression): boolean {
+/**
+ * Whether an initializer is a module (`await import(x)`, `require(x)`) or `Object.freeze(...)`: what no code
+ * can change a property of. A freeze is shallow: it says nothing about a property of a property (`depth` 2).
+ */
+function holdsFixedObject(init: ts.Expression, depth: number): boolean {
     let e: ts.Expression = init;
     while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
     if (!ts.isCallExpression(e)) return false;
     if (e.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
     if (ts.isIdentifier(e.expression)) return e.expression.text === 'require';
-    return ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'freeze'
+    return depth === 1 && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'freeze'
         && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'Object';
+}
+
+/**
+ * What a file passes on under a name without defining it there: `export … from`, an
+ * exported import, a renamed or default export of a local name, and in CommonJS what
+ * `exports` gets from a `require`. One line per statement or name, free of formatting.
+ * `export { run }` of the file's own `run` is not one: that is the symbol itself.
+ */
+function reexportsOf(sourceFile: ts.SourceFile): string[] {
+    const lines: string[] = [];
+    const imported = new Map<string, string>();
+    const text = (n: ts.Node) => n.getText(sourceFile).replace(/\s+/g, ' ');
+    const required = (n: ts.Node): boolean => (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'require') || !!ts.forEachChild(n, c => required(c) || undefined);
+    for (const statement of sourceFile.statements) {
+        if (ts.isImportDeclaration(statement) && statement.importClause) {
+            const from = text(statement.moduleSpecifier), { name, namedBindings } = statement.importClause;
+            if (name) imported.set(name.text, `default from ${from}`);
+            if (namedBindings && ts.isNamespaceImport(namedBindings)) imported.set(namedBindings.name.text, `* from ${from}`);
+            else if (namedBindings) for (const e of namedBindings.elements) imported.set(e.name.text, `${(e.propertyName ?? e.name).text} from ${from}`);
+        } else if (ts.isImportEqualsDeclaration(statement)) {
+            imported.set(statement.name.text, text(statement.moduleReference));
+            if (ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) lines.push(`${statement.name.text} = ${text(statement.moduleReference)}`);
+        } else if (ts.isVariableStatement(statement)) {
+            for (const d of statement.declarationList.declarations) {
+                if (!d.initializer || ts.isFunctionLike(d.initializer) || !required(d.initializer)) continue;
+                const names = ts.isIdentifier(d.name) ? [d.name.text] : d.name.elements.flatMap(e => ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [e.name.text] : []);
+                for (const name of names) imported.set(name, text(d));
+            }
+        }
+    }
+    const local = (name: string) => imported.get(name) ?? 'here';
+    for (const statement of sourceFile.statements) {
+        if (ts.isExportDeclaration(statement)) {
+            const from = statement.moduleSpecifier && text(statement.moduleSpecifier), clause = statement.exportClause;
+            if (!clause) { lines.push(`* from ${from}`); continue; }
+            if (ts.isNamespaceExport(clause)) { lines.push(`${clause.name.text} = * from ${from}`); continue; }
+            for (const e of clause.elements) {
+                const source = (e.propertyName ?? e.name).text;
+                if (!from && !imported.has(source) && source === e.name.text) continue;
+                lines.push(`${e.name.text} = ${source} from ${from ?? local(source)}`);
+            }
+        } else if (ts.isExportAssignment(statement) && (ts.isIdentifier(statement.expression) || ts.isPropertyAccessExpression(statement.expression))) {
+            const name = text(statement.expression);
+            lines.push(`default = ${name} from ${local(name.split('.')[0])}`);
+        } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) && /^(module\.)?exports\b/.test(text(statement.expression.left))) {
+            // `module.exports = require('./x')`, `exports.run = lib.run`, `module.exports = { run }`
+            const used = new Set<string>();
+            const visit = (n: ts.Node): void => {
+                if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+                if (ts.isIdentifier(n) && imported.has(n.text)) used.add(imported.get(n.text)!);
+                ts.forEachChild(n, visit);
+            };
+            visit(statement.expression.right);
+            if (used.size > 0 || required(statement.expression.right)) lines.push(`${text(statement.expression)} from ${[...used].sort().join(', ')}`);
+        }
+    }
+    return lines.sort();
 }
 
 /** How many steps a value is followed before giving up. */
@@ -593,7 +653,7 @@ export class TypeScriptParser implements CodeParser {
 
         const own = importPathKey(filePath);
         const resolvedThrough = [...new Set([...this.throughFiles].map(f => importPathKey(f)))].filter(k => k !== own).sort();
-        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough };
+        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough, reexports: reexportsOf(sourceFile) };
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
@@ -1043,62 +1103,10 @@ export class TypeScriptParser implements CodeParser {
         if (!(symbol.flags & ts.SymbolFlags.Alias) || !this.typeChecker) return symbol;
         const target = this.typeChecker.getAliasedSymbol(symbol);
         if (!target.declarations?.length) return symbol;
-        this.noteAliasChain(symbol, target.declarations[0].getSourceFile().fileName);
         return target;
     }
 
-    /**
-     * The files a name went through to reach `final`: the file of every
-     * declaration in the alias chain (an `export { a } from`), the module each
-     * import or re-export names, and the modules reached from those by any kind
-     * of re-export on the way to `final`.
-     */
-    private noteAliasChain(symbol: ts.Symbol, final: string): void {
-        if (!this.typeChecker) return;
-        const seen = new Set<ts.Symbol>();
-        const memo = new Map<string, boolean>();
-        for (let step: ts.Symbol | undefined = symbol; step && step.flags & ts.SymbolFlags.Alias && !seen.has(step);
-            step = this.typeChecker.getImmediateAliasedSymbol(step)) {
-            seen.add(step);
-            for (const declaration of step.declarations ?? []) {
-                const own = declaration.getSourceFile().fileName;
-                if (own !== final) this.passThrough(own);
-                const from = ts.findAncestor(declaration, n => ts.isImportDeclaration(n) || ts.isExportDeclaration(n));
-                const specifier = from && (from as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier;
-                const module = specifier && this.typeChecker.getSymbolAtLocation(specifier)?.declarations?.[0];
-                if (module && ts.isSourceFile(module) && module.fileName !== final) {
-                    this.passThrough(module.fileName);
-                    this.starChain(module, final, 0, memo);
-                }
-            }
-        }
-    }
-
-    /**
-     * `export *` makes no alias of its own, so the barrels between an importing
-     * module and the file that has the name are not in the alias chain. Notes the
-     * ones on a path of `export * from` that ends at that file.
-     */
-    private starChain(module: ts.SourceFile, final: string, depth: number, memo: Map<string, boolean>): boolean {
-        if (module.fileName === final) return true;
-        const known = memo.get(module.fileName);
-        if (known !== undefined) return known;
-        if (depth > 12 || !this.typeChecker) return false;
-        memo.set(module.fileName, false); // a cycle ends here; the result below replaces it
-        let reaches = false;
-        for (const statement of module.statements) {
-            if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier) continue;
-            const target = this.typeChecker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0];
-            if (target && ts.isSourceFile(target) && this.starChain(target, final, depth + 1, memo)) {
-                if (target.fileName !== final) this.passThrough(target.fileName);
-                reaches = true;
-            }
-        }
-        memo.set(module.fileName, reaches);
-        return reaches;
-    }
-
-    /** Notes a file, other than the one being parsed and the final target, that a resolution went through. */
+    /** Notes a file whose code a value was followed through (re-exports are not noted: see DeltaGraph.reexports). */
     private passThrough(fileName: string): void {
         const file = this.program?.getSourceFile(fileName);
         if (/(^|\/)node_modules\//.test(fileName) || (file && this.program!.isSourceFileDefaultLibrary(file))) return;
@@ -1109,12 +1117,6 @@ export class TypeScriptParser implements CodeParser {
         const found = this.typeChecker?.getSymbolAtLocation(callee);
         const symbol = found && this.resolveAlias(found);
         const callSiteLine = sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1;
-        // `import * as b; b.fn()` resolves to fn at once, though the call went through b's module.
-        if (symbol && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
-            const ns = this.typeChecker?.getSymbolAtLocation(callee.expression);
-            const finalFile = (symbol.valueDeclaration || symbol.declarations?.[0])?.getSourceFile().fileName;
-            if (ns && ns.flags & ts.SymbolFlags.Alias && finalFile) this.noteAliasChain(ns, finalFile);
-        }
         let namesNode = false;
         if (symbol) {
             const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
@@ -1185,10 +1187,12 @@ export class TypeScriptParser implements CodeParser {
                 if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
                 // A property of an object that a variable holds may have been written anywhere:
                 // only a module (`import()`, `require()`) or a frozen literal keeps its properties.
-                if (path.length > 0 && !holdsFixedObject(declaration.initializer)) return undefined;
+                if (path.length > 0 && !holdsFixedObject(declaration.initializer, path.length)) return undefined;
                 return this.follow(declaration.initializer, path, depth + 1, active, false);
             }
             if (ts.isBindingElement(declaration)) {
+                // `const { hooks } = x; hooks.run()`: a variable that holds an object, as above.
+                if (path.length > 0) return undefined;
                 const segments: string[] = [];
                 let element: ts.Node = declaration;
                 while (ts.isBindingElement(element)) {
@@ -1293,9 +1297,6 @@ export class TypeScriptParser implements CodeParser {
         const exported = this.typeChecker.getExportsOfModule(moduleSymbol).filter(s => s.name === path[0]);
         if (exported.length !== 1) return undefined;
         const symbol = this.resolveAlias(exported[0]);
-        const home = moduleSymbol.declarations?.[0]?.getSourceFile();
-        const terminal = symbol.declarations?.length === 1 && (ts.isFunctionDeclaration(symbol.declarations[0]) || ts.isMethodDeclaration(symbol.declarations[0]));
-        if (home && !terminal) this.passThrough(home.fileName);
         if (symbol.flags & ts.SymbolFlags.ValueModule) return this.exportOf(symbol, path.slice(1), depth + 1, active);
         return symbol.declarations?.length === 1 ? this.followDeclaration(symbol.declarations[0], path.slice(1), depth + 1, active) : undefined;
     }

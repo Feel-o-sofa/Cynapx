@@ -214,6 +214,22 @@ type BatchResult =
 const symbolKey = (n: CodeNode) =>
     [toCanonical(n.qualified_name), n.symbol_type, n.visibility, n.return_type ?? '', (n.modifiers ?? []).join(' ')].join('\0');
 
+/** The top-level names of a file, each with its visibility (`run\0public`). */
+const topLevelNames = (nodes: readonly CodeNode[]) => new Set(nodes.flatMap(n => {
+    const name = n.symbol_type === 'file' ? '' : toCanonical(n.qualified_name).split('#')[1] ?? '';
+    return name && !name.includes('.') ? [`${name}\0${n.visibility}`] : [];
+}));
+
+/** Of what a package exports, the files that exist. */
+function existingOf(exports: Record<string, string[]>, exists: (file: string) => boolean): Record<string, string[]> {
+    const kept: Record<string, string[]> = {};
+    for (const [name, files] of Object.entries(exports)) {
+        const found = files.filter(exists);
+        if (found.length > 0) kept[name] = found;
+    }
+    return kept;
+}
+
 /** Last part of a symbol's name, lowercase: `c:/p/a.py#client.run` → `run`. */
 const lastName = (qname: string) => qname.slice(qname.lastIndexOf('#') + 1).split(/::|\./).pop()!.toLowerCase();
 
@@ -617,8 +633,8 @@ export class UpdatePipeline {
      * exported one into a private one, another return type), have to be
      * resolved again: the call may now reach another definition, or none. So
      * do files that refer to a name nothing had until this batch adds it. Their
-     * content did not change, so one round is enough. A dependent that fails to
-     * parse is left alone; it is not a change of this batch and must not hold
+     * content did not change, so one round is enough, but for Python packages
+     * (see packageUsers). A dependent that fails to parse is left alone; it is not a change of this batch and must not hold
      * back the watermark.
      */
     private async reparseDependents(results: BatchResult[], version: number, configFiles: Array<{ file_path: string; commit: string }> = [], fingerprints: Map<string, string | null> = new Map()): Promise<BatchResult[]> {
@@ -636,7 +652,6 @@ export class UpdatePipeline {
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             // A file that was there and changed may hold another value now than the
             // one a caller resolved through it, with every symbol still in place.
-            // Unless only its comments or spacing did: what a file passes on is in its code.
             if (stored.length > 0 && this.passesOnChanged(res.event, fingerprints)) through.add(throughKey(importPathKey(res.event.file_path)));
             else if (res.event.event !== 'DELETE') this.rememberCodeOf(res.event.file_path, fingerprints);
             const storedKeys = new Set(stored.map(symbolKey));
@@ -647,57 +662,6 @@ export class UpdatePipeline {
             // being deleted makes the other the answer, which no importer has seen.
             if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path)) {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
-            }
-            // What a package `__init__.py` imports is in its importers' scope (withPackageExports):
-            // their calls resolve differently when it changes, though they do not.
-            if (PACKAGE_INIT.test(toCanonical(res.event.file_path))) {
-                const key = toCanonical(res.event.file_path);
-                const before = this.storedFact<Record<string, string[]>>(`pyexp:${key}`) ?? {};
-                const batchFiles = new Set(results.filter(r => r.status === 'success' && r.event.event !== 'DELETE').map(r => toCanonical(r.event.file_path)));
-                const deletedFiles = new Set(results.filter(r => r.event.event === 'DELETE').map(r => toCanonical(r.event.file_path)));
-                const exists = (f: string) => batchFiles.has(f) || (!deletedFiles.has(f) && !!this.nodeRepo.getNodeByQualifiedName(f));
-                const after: Record<string, string[]> = {};
-                if (res.event.event !== 'DELETE') {
-                    for (const [name, files] of Object.entries(reexportsOf(res.delta))) {
-                        const found = files.filter(exists);
-                        if (found.length > 0) after[name] = found;
-                    }
-                }
-                const sorted = (v: Record<string, string[]>) => JSON.stringify(Object.keys(v).sort().map(k => [k, v[k]]));
-                if (sorted(before) !== sorted(after)) {
-                    // Importers, and the files whose classes inherit from classes of those: `self.on_change()`
-                    // of a subclass of an importer's class resolves through the changed export too.
-                    const woken = this.packageImporters(key);
-                    // Files whose classes inherit from classes of a woken file, through any chain; no cap,
-                    // since only files that can be affected are added.
-                    const have = new Set(woken);
-                    const subclasses: string[] = [];
-                    for (let i = 0; i < woken.length + subclasses.length; i++) {
-                        const from = i < woken.length ? woken[i] : subclasses[i - woken.length];
-                        for (const sub of this.subclassFiles(from)) if (!have.has(sub)) { have.add(sub); subclasses.push(sub); }
-                    }
-                    // Whoever imports a file with a base class may use it only as a type (`def go(b: Base): b.run()`),
-                    // also through re-exporting __init__.py files.
-                    const users = new Set<string>();
-                    for (const file of [...woken, ...subclasses]) {
-                        if (!this.definesSubclass(file)) continue;
-                        const seenInits = new Set<string>();
-                        const queue = [file];
-                        while (queue.length > 0) {
-                            for (const user of this.importersOfFile(queue.shift()!)) {
-                                if (!have.has(user)) { have.add(user); users.add(user); }
-                                if (PACKAGE_INIT.test(toCanonical(user)) && !seenInits.has(user)) { seenInits.add(user); queue.push(user); }
-                            }
-                        }
-                    }
-                    woken.push(...subclasses, ...users);
-                    for (const file_path of woken) {
-                        const wokenKey = toCanonical(file_path);
-                        if (dependents.has(wokenKey) || inBatch.has(wokenKey)) continue;
-                        const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
-                        if (commit !== undefined) dependents.set(wokenKey, { event: 'MODIFY', file_path, commit });
-                    }
-                }
             }
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
@@ -714,21 +678,126 @@ export class UpdatePipeline {
                 dependents.set(key, { event: 'MODIFY', file_path: edge.from_file, commit });
             }
         }
-        // A barrel that a thousand files pass through is not a reason to leave them as they were.
-        for (const file_path of [...this.filesWaitingFor(appeared), ...this.filesWaitingFor(through, false)]) {
-            const key = toCanonical(file_path);
-            if (dependents.has(key) || inBatch.has(key)) continue;
-            const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
-            if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+        const wake = (files: Iterable<string>) => {
+            for (const file_path of files) {
+                const key = toCanonical(file_path);
+                if (dependents.has(key) || inBatch.has(key)) continue;
+                const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
+                if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+            }
+        };
+        wake(this.filesWaitingFor(appeared));
+        wake(this.reexportUsers(results));
+        // What an unchanged file resolves to can move with these too, and a value followed through it.
+        for (const key of dependents.keys()) through.add(throughKey(importPathKey(key)));
+        // A factory that a thousand files call is not a reason to leave them as they were.
+        wake(this.filesWaitingFor(through, false));
+
+        // What an unchanged `__init__.py` exports can differ once it is resolved again (a module
+        // of it was created or deleted), which its importers see in turn: until no package is left.
+        const parsed: BatchResult[] = [];
+        let packages = results;
+        while (true) {
+            wake(this.packageUsers(packages, [...results, ...parsed]));
+            // One that is gone from disk gets its own DELETE event. The TypeScript
+            // parser would store it as an empty file until then.
+            const round = [...dependents.values()].filter(event => fs.existsSync(event.file_path));
+            if (round.length === 0) return parsed;
+            log.info(`Resolving ${round.length} unchanged file(s) again that refer to symbols added, changed or removed.`);
+            packages = (await this.parseEvents(round, version)).filter(r => r.status === 'success');
+            parsed.push(...packages);
+            for (const key of dependents.keys()) inBatch.add(key);
+            dependents.clear();
         }
-        // One that is gone from disk gets its own DELETE event. The TypeScript
-        // parser would store it as an empty file until then.
-        for (const [key, event] of dependents) {
-            if (!fs.existsSync(event.file_path)) dependents.delete(key);
+    }
+
+    /**
+     * The files whose calls can resolve differently because of what the packages
+     * (`__init__.py`) among `changed` export now. What a package imports is in its
+     * importers' scope (withPackageExports), though they do not change. `batch`: all
+     * files parsed or deleted so far.
+     */
+    private packageUsers(changed: BatchResult[], batch: BatchResult[]): string[] {
+        const inits = changed.filter(r => r.status === 'success' && PACKAGE_INIT.test(toCanonical(r.event.file_path)));
+        if (inits.length === 0) return [];
+        const present = new Set<string>(), deleted = new Set<string>();
+        for (const r of batch) if (r.status === 'success') (r.event.event === 'DELETE' ? deleted : present).add(toCanonical(r.event.file_path));
+        const exists = (f: string) => present.has(f) || (!deleted.has(f) && !!this.nodeRepo.getNodeByQualifiedName(f));
+        const sorted = (v: Record<string, string[]>) => JSON.stringify(Object.keys(v).sort().map(k => [k, v[k]]));
+        const have = new Set<string>();
+        for (const res of inits) {
+            const key = toCanonical(res.event.file_path);
+            const before = this.storedFact<Record<string, string[]>>(`pyexp:${key}`) ?? {};
+            const after = res.status !== 'success' || res.event.event === 'DELETE' ? {} : existingOf(reexportsOf(res.delta), exists);
+            if (sorted(before) !== sorted(after)) for (const user of this.packageImporters(key)) have.add(user);
         }
-        if (dependents.size === 0) return [];
-        log.info(`Resolving ${dependents.size} unchanged file(s) again that refer to symbols added, changed or removed.`);
-        return (await this.parseEvents([...dependents.values()], version)).filter(r => r.status === 'success');
+        // Files whose classes inherit from classes of those, through any chain: `self.on_change()`
+        // of a subclass of an importer's class resolves through the changed export too.
+        for (const file of have) for (const sub of this.subclassFiles(file)) have.add(sub);
+        // Whoever imports a file with a class may use it only as a type (`def go(b: Base): b.run()`),
+        // also through re-exporting packages. No cap: these can all be affected.
+        const queue = [...have].filter(file => this.definesClass(file));
+        const walked = new Set(queue);
+        for (const file of queue) {
+            for (const user of this.importersOfFile(file)) {
+                have.add(user);
+                if (PACKAGE_INIT.test(toCanonical(user)) && !walked.has(user)) { walked.add(user); queue.push(user); }
+            }
+        }
+        return [...have];
+    }
+
+    /**
+     * TypeScript and JavaScript: the unchanged files whose imports can lead somewhere
+     * else because of what the changed files pass on (`export * from`, `export { a } from`).
+     * They are found from the changed file upwards, over the stored imports: all files that
+     * import it, and through those that re-export themselves, theirs. That is more than
+     * the names concerned, and never less.
+     */
+    private reexportUsers(results: BatchResult[]): Set<string> {
+        const users = new Set<string>();
+        const isScript = (file: string) => TS_EXTENSIONS.some(e => file.endsWith(e));
+        const passesOn = (file: string) => (this.storedFact<string[]>(`tsreexp:${toCanonical(file)}`)?.length ?? 0) > 0;
+        const walked = new Set<string>();
+        const addUsersOf = (start: string, direct: boolean) => {
+            const queue = [start];
+            for (const file of queue) {
+                for (const user of this.importersOfFile(file)) {
+                    const goesOn = passesOn(user);
+                    if (goesOn || direct || file !== start) users.add(user);
+                    if (goesOn && !walked.has(user)) { walked.add(user); queue.push(user); }
+                }
+            }
+        };
+        for (const res of results) {
+            const file = res.event.file_path;
+            if (res.status !== 'success' || !isScript(file)) continue;
+            const stored = this.pathsOf(file).flatMap(f => this.nodeRepo.getNodesByFilePath(f));
+            const before = this.storedFact<string[]>(`tsreexp:${toCanonical(file)}`) ?? [];
+            const after = res.event.event === 'DELETE' ? [] : res.delta.reexports ?? [];
+            const barrel = before.length > 0 || after.length > 0;
+            if (before.join('\n') !== after.join('\n')) {
+                for (const f of this.pathsOf(file)) addUsersOf(f, true);
+            } else {
+                // A name that two files have can hide or be hidden: `export *` of both gives neither.
+                const now = topLevelNames(res.event.event === 'DELETE' ? [] : res.delta.nodes), old = topLevelNames(stored);
+                const moved = [...now].filter(n => !old.has(n)).concat([...old].filter(n => !now.has(n)));
+                if (moved.some(n => this.namedElsewhere(n.split('\0')[0], file))) for (const f of this.pathsOf(file)) addUsersOf(f, barrel);
+            }
+            // A new file: nobody has an import edge to it yet, but the ones that wait for it may re-export it.
+            if (stored.length === 0 && res.event.event !== 'DELETE') {
+                for (const user of this.filesWaitingFor(new Set(importNames(file).map(importKey)), false)) {
+                    if (passesOn(user)) addUsersOf(user, true);
+                }
+            }
+        }
+        return users;
+    }
+
+    /** Whether a TypeScript or JavaScript file other than `file` defines or passes on a top-level name. */
+    private namedElsewhere(name: string, file: string): boolean {
+        return !!this.db.prepare("SELECT 1 FROM nodes WHERE symbol_name = ? COLLATE NOCASE AND language = 'typescript' AND file_path != ? LIMIT 1").get(name, file)
+            || !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsreexp:%' AND instr(lower(value), ?) > 0 LIMIT 1").get(`"${name} = `);
     }
 
     /**
@@ -767,9 +836,8 @@ export class UpdatePipeline {
 
     /**
      * Whether the code of a TypeScript or JavaScript file differs from what it
-     * was when callers last resolved through it (tokens only: comments and
-     * spacing do not count). A deleted file, or one whose old code is not known,
-     * counts as changed. Remembers the new code.
+     * was when callers last resolved through it. A deleted file, or one whose
+     * old code is not known, counts as changed. Remembers the new code.
      */
     private passesOnChanged(event: FileChangeEvent, fingerprints: Map<string, string | null>): boolean {
         if (!TS_EXTENSIONS.some(e => event.file_path.endsWith(e))) return true;
@@ -805,22 +873,23 @@ export class UpdatePipeline {
     }
 
     /**
-     * What other files need of a Python file's imports, kept in index_metadata:
-     * `pyimp:<file>` the names it takes from each package `__init__.py`, and
+     * What other files need of a file's imports, kept in index_metadata:
+     * `tsreexp:<file>` what a script passes on (DeltaGraph.reexports), `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
      * files that exist). Rewritten with the file, dropped with it.
      */
-    private replacePythonFacts(filePath: string, delta: DeltaGraph | undefined): void {
+    private replaceImportFacts(filePath: string, delta: DeltaGraph | undefined): void {
         const file = toCanonical(filePath);
         const put = (key: string, value: unknown) => {
             if (value === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
             else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
         };
+        if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) put(`tsreexp:${file}`, delta?.reexports?.length ? delta.reexports : undefined);
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
         put(`pyimp:${file}`, names.size > 0 ? Object.fromEntries([...names].map(([k, v]) => [k, [...v].sort()])) : undefined);
         if (!PACKAGE_INIT.test(file)) return;
-        const exports = delta ? this.existingReexports(reexportsOf(delta)) : {};
+        const exports = delta ? this.existingReexports(delta) : {};
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
     }
 
@@ -840,14 +909,9 @@ export class UpdatePipeline {
         }
     }
 
-    private existingReexports(exports: Record<string, string[]>): Record<string, string[]> {
-        const exists = (f: string) => !!this.nodeRepo.getNodeByQualifiedName(f);
-        const kept: Record<string, string[]> = {};
-        for (const [name, files] of Object.entries(exports)) {
-            const found = files.filter(exists);
-            if (found.length > 0) kept[name] = found;
-        }
-        return kept;
+    /** What an `__init__.py` exports, of the files that are stored (pass 1 of the batch is done). */
+    private existingReexports(delta: DeltaGraph): Record<string, string[]> {
+        return existingOf(reexportsOf(delta), f => !!this.nodeRepo.getNodeByQualifiedName(f));
     }
 
     private storedFact<T>(key: string): T | undefined {
@@ -968,7 +1032,7 @@ export class UpdatePipeline {
                         if (oldPath !== res.event.file_path) {
                             this.db.prepare('DELETE FROM test_specs WHERE file_path = ?').run(oldPath);
                             this.db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?').run(oldPath);
-                            this.replacePythonFacts(oldPath, undefined);
+                            this.replaceImportFacts(oldPath, undefined);
                         }
                     }
                     this.replaceTestSpecs(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta.testSpecs);
@@ -997,11 +1061,14 @@ export class UpdatePipeline {
             this.batchPackageNames = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PYTHON_FILE.test(r.event.file_path)
                 ? [[toCanonical(r.event.file_path), namesFromPackages(r.delta)] as [string, Map<string, Set<string>>]] : []));
             this.batchReexports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))
-                ? [[toCanonical(r.event.file_path), reexportsOf(r.delta)] as [string, Record<string, string[]>]] : []));
+                ? [[toCanonical(r.event.file_path), this.existingReexports(r.delta)] as [string, Record<string, string[]>]] : []));
             // A deleted __init__.py exports nothing from the start of this pass,
             // whatever order the batch lists its importers in.
             for (const r of results) {
-                if (r.status === 'success' && r.event.event === 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))) this.batchReexports.set(toCanonical(r.event.file_path), {});
+                if (r.status !== 'success' || r.event.event !== 'DELETE' || !PYTHON_FILE.test(r.event.file_path)) continue;
+                const file = toCanonical(r.event.file_path);
+                if (PACKAGE_INIT.test(file)) this.batchReexports.set(file, {});
+                this.dropFromExports(file);
             }
             this.storedImportsCache = new Map();
             for (const res of results) {
@@ -1029,8 +1096,7 @@ export class UpdatePipeline {
                     }
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
-                this.replacePythonFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
-                if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path) && !PACKAGE_INIT.test(toCanonical(res.event.file_path))) this.dropFromExports(toCanonical(res.event.file_path));
+                this.replaceImportFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
             }
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
@@ -1082,7 +1148,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'tsreexp:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1145,7 +1211,7 @@ export class UpdatePipeline {
             this.recomputeFanMetrics(changedNodeIds);
 
             this.replaceTestSpecs(filePath, delta.testSpecs);
-            this.replacePythonFacts(filePath, delta);
+            this.replaceImportFacts(filePath, delta);
 
             this.db.prepare('COMMIT').run();
             this.graphEngine?.invalidateCache();
@@ -1179,7 +1245,7 @@ export class UpdatePipeline {
             this.nodeRepo.deleteNodesByFilePath(filePath);
             // P7: drop any test specs captured from the deleted file.
             this.db.prepare('DELETE FROM test_specs WHERE file_path = ?').run(filePath);
-            this.replacePythonFacts(filePath, undefined);
+            this.replaceImportFacts(filePath, undefined);
             this.db.prepare('COMMIT').run();
         } catch (e) {
             if (this.db.inTransaction) this.db.prepare('ROLLBACK').run();
@@ -1679,9 +1745,8 @@ export class UpdatePipeline {
         return imports;
     }
 
-    private definesSubclass(file: string): boolean {
-        return !!this.db.prepare(`
-            SELECT 1 FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.edge_type = 'inherits' AND f.file_path = ? LIMIT 1`).get(file);
+    private definesClass(file: string): boolean {
+        return !!this.db.prepare("SELECT 1 FROM nodes WHERE symbol_type = 'class' AND file_path = ? LIMIT 1").get(file);
     }
 
     /** Files with an `import` edge to `file`. */
