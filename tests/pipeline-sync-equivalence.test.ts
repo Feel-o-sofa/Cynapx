@@ -853,4 +853,20 @@ describe('Python packages: deletions in the same batch as a change', () => {
         expect(calls(db)).toBe(0);
         expect(graph(db)).toEqual(await fresh());
     });
+
+    it('a deleted submodule leaves no export behind, so it does not come back from a stale fact', async () => {
+        write({
+            'pkg/sub.py': 'def helper():\n    return 1\n', 'pkg/__init__.py': 'from .sub import helper\n',
+            'app.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'pkg/sub.py')); commit('two');
+        await pipeline.syncWithGit(dir);
+        const row = db.prepare("SELECT value FROM index_metadata WHERE key LIKE 'pyexp:%pkg/__init__.py'").get() as { value: string } | undefined;
+        expect(row).toBeUndefined();
+        write({ 'pkg/sub.py': 'def other():\n    return 2\n', 'pkg/__init__.py': 'from .sub import helper\n# touched\n' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
 });

@@ -659,7 +659,8 @@ export class UpdatePipeline {
                 const key = toCanonical(res.event.file_path);
                 const before = this.storedFact<Record<string, string[]>>(`pyexp:${key}`) ?? {};
                 const batchFiles = new Set(results.filter(r => r.status === 'success' && r.event.event !== 'DELETE').map(r => toCanonical(r.event.file_path)));
-                const exists = (f: string) => batchFiles.has(f) || !!this.nodeRepo.getNodeByQualifiedName(f);
+                const deletedFiles = new Set(results.filter(r => r.event.event === 'DELETE').map(r => toCanonical(r.event.file_path)));
+                const exists = (f: string) => batchFiles.has(f) || (!deletedFiles.has(f) && !!this.nodeRepo.getNodeByQualifiedName(f));
                 const after: Record<string, string[]> = {};
                 if (res.event.event !== 'DELETE') {
                     for (const [name, files] of Object.entries(reexportsOf(res.delta))) {
@@ -826,6 +827,22 @@ export class UpdatePipeline {
         if (!PACKAGE_INIT.test(file)) return;
         const exports = delta ? this.existingReexports(reexportsOf(delta)) : {};
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
+    }
+
+    /** A deleted module no longer stands behind any name an __init__.py exports. */
+    private dropFromExports(file: string): void {
+        const rows = this.db.prepare("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' AND instr(value, ?) > 0").all(JSON.stringify(file).slice(1, -1)) as { key: string; value: string }[];
+        for (const row of rows) {
+            let exports: Record<string, string[]>;
+            try { exports = JSON.parse(row.value); } catch { continue; }
+            const kept: Record<string, string[]> = {};
+            for (const [name, files] of Object.entries(exports)) {
+                const rest = files.filter(f => f !== file);
+                if (rest.length > 0) kept[name] = rest;
+            }
+            if (Object.keys(kept).length > 0) this.db.prepare('UPDATE index_metadata SET value = ? WHERE key = ?').run(JSON.stringify(kept), row.key);
+            else this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(row.key);
+        }
     }
 
     private existingReexports(exports: Record<string, string[]>): Record<string, string[]> {
@@ -1018,6 +1035,7 @@ export class UpdatePipeline {
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replacePythonFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
+                if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path) && !PACKAGE_INIT.test(toCanonical(res.event.file_path))) this.dropFromExports(toCanonical(res.event.file_path));
             }
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
