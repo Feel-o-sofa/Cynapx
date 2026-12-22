@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import { toCanonical } from '../../utils/paths.js';
+import { isTestFilePath } from '../../indexer/languages/test-spec-helpers.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine } from './_utils.js';
@@ -42,10 +43,30 @@ export const getRelatedTestsHandler: ToolHandler = {
         }
 
         const allTests = [...new Set([...directTests, ...fileTests])];
+        const testsEdgeSet = new Set(allTests);
+
+        const db = graphEngine.nodeRepo.getDb();
+
+        // 3. Test callers: functions/methods in test files that directly call this symbol,
+        // kept separate from `tests`-edge links so callers know how each test was found.
+        const testSpecFiles = new Set(
+            (db.prepare('SELECT DISTINCT file_path FROM test_specs').all() as { file_path: string }[])
+                .map(r => r.file_path)
+        );
+        const callingTests = [...new Set(
+            graphEngine.getIncomingEdges(node.id!)
+                .filter(e => e.edge_type === 'calls' || e.edge_type === 'dynamic_calls')
+                .map(e => graphEngine.getNodeById(e.from_id))
+                .filter((caller): caller is NonNullable<typeof caller> =>
+                    caller != null
+                    && !testsEdgeSet.has(caller.qualified_name)
+                    && (isTestFilePath(caller.file_path) || testSpecFiles.has(caller.file_path))
+                )
+                .map(caller => caller.qualified_name)
+        )].sort();
 
         // P7: behavioral contracts — the captured it()/test() specs and their
         // expect() assertions linked to this symbol (and to its file-level qname).
-        const db = graphEngine.nodeRepo.getDb();
         const specs = db.prepare(
             'SELECT title, assertions, file_path, start_line FROM test_specs WHERE target_qname = ?'
         ).all(node.qualified_name) as { title: string; assertions: string; file_path: string; start_line: number }[];
@@ -63,6 +84,6 @@ export const getRelatedTestsHandler: ToolHandler = {
             location: `${s.file_path}:${s.start_line}`
         }));
 
-        return { content: [{ type: "text", text: JSON.stringify({ tests: allTests, specs: allSpecs }, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify({ tests: allTests, calling_tests: callingTests, specs: allSpecs }, null, 2) }] };
     }
 };
