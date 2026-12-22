@@ -440,4 +440,22 @@ describe('review 3 of phase 56: relative aliases and closures', () => {
         });
         expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
     });
+
+    it('markers, include-group, setup.cfg and a literal setup.py are read as they should be', async () => {
+        const lib = { 'backend/app/services/llm.py': 'def ask():\n    return 1\n', 'src/yaml2/x.py': 'def f():\n    return 1\n' };
+        const caller = 'import sys\nsys.path.insert(0, "backend")\nfrom app.services import llm\n\ndef t():\n    return llm.ask()\n';
+        const out = await calls({
+            ...lib,
+            'pyproject.toml': '[project]\nname = "x"\ndependencies = ["uvicorn>=0.20; python_version >= \'3.10\' and extra == \'app\'"]\n[dependency-groups]\ndev = [{ include-group = "app" }]\n',
+            'tests/test_x.py': caller,
+        });
+        expect(out).toContain('tests/test_x.py#t -> backend/app/services/llm.py#ask');
+        const declared = await calls({
+            'setup.cfg': '[options]\ninstall_requires =\n    requests>=2\n    pytest\n',
+            'setup.py': 'from setuptools import setup\nsetup(install_requires=["numpy", \'rich\'])\n',
+            'src/pytest/plugin.py': 'def hook():\n    return 1\n', 'src/rich/t.py': 'def p():\n    return 1\n',
+            'main.py': 'import pytest.plugin\nimport rich.t\n\ndef go():\n    pytest.plugin.hook()\n    return rich.t.p()\n',
+        });
+        expect(declared.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
 });
