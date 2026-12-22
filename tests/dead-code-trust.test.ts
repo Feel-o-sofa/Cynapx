@@ -148,6 +148,15 @@ describe('find_dead_code: members of a typed object literal', () => {
         expect(reported).toContain('src/descriptors.ts#frozen.orphanofconstliteral');
     });
 
+    it('keeps typed plain data out of the index', async () => {
+        const file = path.join(root, 'src/settings.ts');
+        fs.writeFileSync(file, 'interface S { port: number }\nexport const settings: S = { port: 1 };\nexport const hooks: { S: S } & S = { S: settings, port: 2 };\n');
+        const delta = await createDefaultParser().parse(file, 'c', 1);
+        expect(delta.nodes.filter(n => n.symbol_type === 'class')).toEqual([]);
+        expect(delta.edges.filter(e => e.edge_type === 'implements')).toEqual([]);
+        fs.rmSync(file);
+    });
+
     it('lets callers of the interface method reach the literal member', () => {
         const db = manager.getDb();
         const repo = new NodeRepository(db);
