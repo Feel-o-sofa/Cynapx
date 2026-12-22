@@ -1088,6 +1088,18 @@ export class TreeSitterParser implements CodeParser {
                 for (const id of left ? boundIdentifiers(left) : []) moduleBound.add(id.text);
             }
         }
+        /** Names of the defs and classes a function itself defines: what it calls by those names is its own. */
+        const ownDefsOf = (defNode: Parser.SyntaxNode): Set<string> => {
+            const names = new Set<string>();
+            for (const d of defNode.descendantsOfType(['function_definition', 'class_definition'])) {
+                if (d.id === defNode.id) continue;
+                let p = d.parent;
+                while (p && p.type !== 'function_definition' && p.type !== 'class_definition') p = p.parent;
+                const id = d.childForFieldName('name');
+                if (p?.id === defNode.id && id) names.add(id.text);
+            }
+            return names;
+        };
         const boundNamesCache = new Map<number, Set<string>>();
         const boundNamesOf = (defNode: Parser.SyntaxNode): Set<string> => {
             let names = boundNamesCache.get(defNode.id);
@@ -1176,7 +1188,7 @@ export class TreeSitterParser implements CodeParser {
                             // it holds; a nested def has its own node and was found above.
                             // A function of the file that a parameter or local of the caller hides is not what is called.
                             if (provider.languageName === 'python') {
-                                const ownDef = localTarget !== undefined && localTarget.startsWith(`${fromQName}.`);
+                                const ownDef = localTarget !== undefined && (localTarget.startsWith(`${fromQName}.`) || (callerNode !== null && ownDefsOf(callerNode).has(callee.name)));
                                 if (callerNode && boundNamesOf(callerNode).has(callee.name) && !ownDef) continue;
                                 if (!localTarget && moduleBound.has(callee.name)) continue;
                             }

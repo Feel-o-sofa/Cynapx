@@ -279,6 +279,11 @@ describe('review of phase 56: names bound in the caller', () => {
         expect(out).toEqual(['main.py#run3 -> main.py#helper']);
     });
 
+    it('a class defined inside the caller is still called by its name', async () => {
+        const out = await calls({ 'main.py': 'def run():\n    class Engine:\n        pass\n    return Engine()\n' });
+        expect(out.some(e => e.startsWith('main.py#run -> ') && e.includes('engine'))).toBe(true);
+    });
+
     it('a nested def of that name is still the caller\'s own function', async () => {
         const out = await calls({ 'main.py': 'def helper():\n    return 1\n\ndef run():\n    def helper():\n        return 2\n    return helper()\n' });
         expect(out).toContain('main.py#run -> main.py#run.helper');
