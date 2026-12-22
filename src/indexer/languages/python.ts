@@ -106,6 +106,75 @@ function pySourceRoots(absFilePath: string): string[] {
     return top === fileDir ? [fileDir] : [top, fileDir];
 }
 
+/** Directories that hold installed or generated code, never the project's own modules. */
+const SKIPPED_DIRS = new Set(['node_modules', 'venv', 'env', '__pycache__', 'site-packages', 'dist', 'build', 'target']);
+const MAX_PROJECT_PY_FILES = 20000;
+const PROJECT_FILES_TTL_MS = 30_000;
+const projectFileCache = new Map<string, { at: number; files: Map<string, string[]> }>();
+
+/** The project's `.py` files by module name (`llm` for `llm.py` and for `llm/__init__.py`), found under the nearest ancestor with a `.git`. */
+function projectModules(absFilePath: string): { root: string; files: Map<string, string[]> } | undefined {
+    let root = path.dirname(absFilePath);
+    while (!fs.existsSync(path.join(root, '.git'))) {
+        const up = path.dirname(root);
+        if (up === root) return undefined;
+        root = up;
+    }
+    const cached = projectFileCache.get(root);
+    if (cached && Date.now() - cached.at < PROJECT_FILES_TTL_MS) return { root, files: cached.files };
+    const files = new Map<string, string[]>();
+    let count = 0;
+    const walk = (dir: string): void => {
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries) {
+            if (count >= MAX_PROJECT_PY_FILES) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
+            } else if (entry.isFile() && entry.name.endsWith('.py')) {
+                count++;
+                const stem = entry.name.slice(0, -3);
+                const module = stem === '__init__' ? path.basename(dir) : stem;
+                const list = files.get(module);
+                if (list) list.push(full); else files.set(module, [full]);
+            }
+        }
+    };
+    walk(root);
+    projectFileCache.set(root, { at: Date.now(), files });
+    return { root, files };
+}
+
+/**
+ * An import that no source root explains (`from app.services import llm` in a
+ * test run with the server directory on sys.path, or `import analyze` after a
+ * `sys.path.insert`): the project's own file when exactly one file has that
+ * module path. A dotted name must match its whole path; a plain name is taken
+ * only in a file that edits sys.path. Two candidates mean no edge.
+ */
+function resolvePyImportBySuffix(moduleName: string, importedNames: string[], root: Parser.SyntaxNode, absFilePath: string): string[] {
+    const segments = moduleName.split('.');
+    if (segments.length === 1 && !/\bsys\.path\b/.test(root.text)) return [];
+    const project = projectModules(absFilePath);
+    if (!project) return [];
+    const suffix = (names: string[]) => names.join('/');
+    const matches = (names: string[]): string[] => (project.files.get(names[names.length - 1]) ?? [])
+        .filter(f => {
+            const rel = path.relative(project.root, f).replace(/\\/g, '/').replace(/\/__init__\.py$|\.py$/, '');
+            return rel === suffix(names) || rel.endsWith('/' + suffix(names));
+        });
+    const own = matches(segments);
+    const found: string[] = [];
+    if (own.length === 1) found.push(own[0]);
+    // `from app.services import llm`: the name may itself be a module.
+    for (const name of importedNames) {
+        const sub = matches([...segments, name]);
+        if (sub.length === 1) found.push(sub[0]);
+    }
+    return found;
+}
+
 /**
  * Resolves an absolute import of the project's own code (`from pkg.util
  * import x`, `from pkg import util`, `import pkg.util`) to the files that
@@ -117,7 +186,8 @@ function resolvePyAbsoluteImport(
     importedNames: string[],
     fromQName: string,
     edges: RawCodeEdge[],
-    absFilePath?: string
+    absFilePath?: string,
+    tree?: Parser.SyntaxNode
 ): boolean {
     if (!absFilePath) return false;
     const found: string[] = [];
@@ -131,6 +201,7 @@ function resolvePyAbsoluteImport(
         for (const name of importedNames) found.push(...moduleFiles(path.join(target, name)));
         break;
     }
+    if (found.length === 0 && tree) found.push(...resolvePyImportBySuffix(moduleName, importedNames, tree, absFilePath));
     for (const file of found) {
         edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false });
     }
@@ -163,7 +234,7 @@ export const pythonDescriptor: LanguageDescriptor = {
                 const child = node.child(i)!;
                 const dotted = child.type === 'aliased_import' ? child.childForFieldName('name')
                     : child.type === 'dotted_name' ? child : null;
-                if (dotted && !resolvePyAbsoluteImport(dotted.text, [], fromQName, edges, absFilePath)) {
+                if (dotted && !resolvePyAbsoluteImport(dotted.text, [], fromQName, edges, absFilePath, node.tree.rootNode)) {
                     edges.push({ from_qname: fromQName, to_qname: `pypi:${dotted.text.split('.')[0]}`, edge_type: 'depends_on', dynamic: false });
                 }
             }
@@ -182,7 +253,7 @@ export const pythonDescriptor: LanguageDescriptor = {
                     const nameNode = child.type === 'aliased_import' ? child.childForFieldName('name') : child;
                     if (nameNode) importedNames.push(nameNode.text);
                 }
-                if (!resolvePyAbsoluteImport(moduleNode.text, importedNames, fromQName, edges, absFilePath)) {
+                if (!resolvePyAbsoluteImport(moduleNode.text, importedNames, fromQName, edges, absFilePath, node.tree.rootNode)) {
                     edges.push({ from_qname: fromQName, to_qname: `pypi:${moduleNode.text.split('.')[0]}`, edge_type: 'depends_on', dynamic: false });
                 }
             }

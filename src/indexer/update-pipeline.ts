@@ -57,10 +57,16 @@ const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
  * Picks the candidate in the caller's scope: its file, then a file it imports,
  * then its directory (a Go or Java package). Otherwise only a unique match.
  */
+const PYTHON_FILE = /\.pyw?$/;
+const PACKAGE_INIT = /\/__init__\.py$/;
+
 function pickInScope(candidates: CodeNode[], callerFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
     if (candidates.length === 0) return undefined;
     const fileOf = (n: CodeNode) => toCanonical(n.file_path);
     const callerDir = path.posix.dirname(callerFile);
+    // Python has no package scope: a name is the file's own or imported. A same-named
+    // function elsewhere is a different thing (`w = ln.append` is not `def w` of another script).
+    if (PYTHON_FILE.test(callerFile)) return candidates.find(n => fileOf(n) === callerFile) ?? candidates.find(n => imports.has(fileOf(n)));
     // C/C++: the definitions behind an included `util.h` are in `util.c` / `util.cpp`.
     const headerStems = new Set([...imports].filter(f => HEADER_FILE.test(f)).map(f => path.posix.basename(f).replace(HEADER_FILE, '')));
     return candidates.find(n => fileOf(n) === callerFile)
@@ -768,7 +774,7 @@ export class UpdatePipeline {
                 const unresolved = new Set<string>();
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
-                    const imports = importedFiles(res.delta);
+                    const imports = this.withPackageExports(importedFiles(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -879,7 +885,7 @@ export class UpdatePipeline {
 
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
-            const imports = importedFiles(delta);
+            const imports = this.withPackageExports(importedFiles(delta));
             for (const edge of delta.edges) {
                 const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                 const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -1389,12 +1395,39 @@ export class UpdatePipeline {
 
     /** Files a file imports: from this batch's parse results, else stored depends_on edges. */
     private importsOf(file: string): ReadonlySet<string> {
+        return this.withPackageExports(this.ownImportsOf(file));
+    }
+
+    private ownImportsOf(file: string): ReadonlySet<string> {
         const fromBatch = this.batchImports.get(file);
         if (fromBatch) return fromBatch;
         return new Set((this.db.prepare(`
             SELECT t.qualified_name AS q FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
+    }
+
+    /**
+     * Python `from ui.mixins import ProcessingMixin` imports the package, whose
+     * `__init__.py` re-exports the name from a module of its own: what a package
+     * imports is in the importer's scope too (up to three packages deep).
+     */
+    private withPackageExports(imports: ReadonlySet<string>): ReadonlySet<string> {
+        if (![...imports].some(f => PACKAGE_INIT.test(f))) return imports;
+        const scope = new Set(imports);
+        let frontier = [...imports].filter(f => PACKAGE_INIT.test(f));
+        for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+            const next: string[] = [];
+            for (const init of frontier) {
+                for (const file of this.ownImportsOf(init)) {
+                    if (scope.has(file)) continue;
+                    scope.add(file);
+                    if (PACKAGE_INIT.test(file)) next.push(file);
+                }
+            }
+            frontier = next;
+        }
+        return scope;
     }
 
     private baseNamesOf(type: CodeNode): string[] {
