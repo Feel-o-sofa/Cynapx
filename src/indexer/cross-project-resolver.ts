@@ -76,6 +76,10 @@ export class CrossProjectResolver {
     // reused across resolve() calls instead of being opened/closed per symbol.
     private batchDbCache: Map<string, SQLiteDatabase.Database> | null = null;
 
+    // The registry as it was when the batch's first lookup read it: every
+    // unresolved absolute name asks, and each read is a file read and a parse.
+    private batchRegistry?: ReturnType<typeof readRegistry>;
+
     // Remote DBs that failed the trust check during the batch: not opened (or
     // warned about) again until the next batch.
     private rejectedInBatch = new Set<string>();
@@ -95,6 +99,7 @@ export class CrossProjectResolver {
     public beginBatch(): void {
         this.endBatch(); // a batch left open closes its connections first
         this.batchDbCache = new Map();
+        this.batchRegistry = undefined;
         this.rejectedInBatch.clear();
     }
 
@@ -108,6 +113,7 @@ export class CrossProjectResolver {
             try { db.close(); } catch { /* ignore */ }
         }
         this.batchDbCache = null;
+        this.batchRegistry = undefined;
         this.rejectedInBatch.clear();
     }
 
@@ -203,7 +209,8 @@ export class CrossProjectResolver {
         // The projects whose root holds the file, deepest first: when roots nest,
         // the inner project owns the file, and the outer one indexes it too.
         // A project inside this one holds only this project's files.
-        const holders = readRegistry()
+        const registry = this.batchDbCache ? (this.batchRegistry ??= readRegistry()) : readRegistry();
+        const holders = registry
             .map(p => ({ p, root: toCanonical(p.path) }))
             .filter(({ root }) => root && !isUnder(root, localRoot) && isUnder(file, root))
             .sort((a, b) => b.root.length - a.root.length)
