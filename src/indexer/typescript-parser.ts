@@ -71,6 +71,27 @@ function retainingRegistry(): ts.DocumentRegistry {
     return { ...registry, releaseDocument: () => {}, releaseDocumentWithKey: () => {} };
 }
 
+/** Whether a function has a single `return <value>` (or is an arrow with an expression body). */
+function returnsOneValue(fn: ts.FunctionLikeDeclaration): boolean {
+    if (!fn.body) return false;
+    if (!ts.isBlock(fn.body)) return true;
+    let returns = 0;
+    const count = (n: ts.Node): void => {
+        if (ts.isFunctionLike(n)) return;
+        if (ts.isReturnStatement(n) && n.expression) returns++;
+        ts.forEachChild(n, count);
+    };
+    ts.forEachChild(fn.body, count);
+    return returns === 1;
+}
+
+/** Whether a declaration is one the graph has a node for. */
+function isSymbolDeclaration(declaration: ts.Node): boolean {
+    return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
+        || ts.isMethodSignature(declaration) || ts.isFunctionDeclaration(declaration) || !!definedFunction(declaration)
+        || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
+}
+
 export class TypeScriptParser implements CodeParser {
     private program: ts.Program | null = null;
     private typeChecker: ts.TypeChecker | null = null;
@@ -919,8 +940,12 @@ export class TypeScriptParser implements CodeParser {
     private resolveCall(node: ts.Node, callee: ts.Node, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
         const found = this.typeChecker?.getSymbolAtLocation(callee);
         const symbol = found && this.resolveAlias(found);
+        const callSiteLine = sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+        let namesNode = false;
+        let constantValue = false;
         if (symbol) {
             const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
+            constantValue = !!declaration && this.holdsOneKnownValue(declaration);
             if (declaration && !isLocalValue(declaration)) {
                 const targetFile = declaration.getSourceFile().fileName;
                 const targetQName = toCanonical(this.getName(symbol));
@@ -930,11 +955,66 @@ export class TypeScriptParser implements CodeParser {
                     to_qname: targetQName,
                     edge_type: 'calls',
                     dynamic: false,
-                    call_site_line: sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+                    call_site_line: callSiteLine,
                     target_file_hint: targetFile
                 });
+                namesNode = isSymbolDeclaration(declaration);
             }
         }
+        // What the name stands for is not a symbol (`const { run } = await import('./x.mjs')`,
+        // `const log = makeLogger()`), but the compiler knows which function it is.
+        const target = namesNode || !constantValue || !ts.isCallExpression(node) ? undefined : this.calledFunction(callee);
+        if (target) {
+            edges.push({
+                from_qname: fromQName,
+                to_qname: toCanonical(this.nameOf(target)),
+                edge_type: 'calls',
+                dynamic: false,
+                call_site_line: callSiteLine,
+                target_file_hint: target.getSourceFile().fileName
+            });
+        }
+    }
+
+    /**
+     * Whether a name's type tells which function it holds, with no other
+     * possibility behind the type (a union of functions can be reduced to one of
+     * them): a `const`, or a name destructured from one, that is initialized by
+     * `import()` / `require()` (a module's own export), or by a call of a
+     * function that returns one value. A `let`, a parameter, a conditional or
+     * anything else can hold another function of the same type.
+     */
+    private holdsOneKnownValue(declaration: ts.Node): boolean {
+        let node: ts.Node = declaration;
+        while (ts.isBindingElement(node) || ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) node = node.parent;
+        if (!ts.isVariableDeclaration(node) || !(ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const)) return false;
+        let init: ts.Node | undefined = node.initializer;
+        while (init && (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init) || ts.isNonNullExpression(init))) init = init.expression;
+        if (!init || !ts.isCallExpression(init)) return false;
+        if (init.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(init.expression) && init.expression.text === 'require')) return true;
+        const factory = this.typeChecker?.getResolvedSignature(init)?.declaration;
+        return !!factory && ts.isFunctionLike(factory) && returnsOneValue(factory as ts.FunctionLikeDeclaration);
+    }
+
+    /**
+     * The one function an expression is, by its type: a single call signature
+     * (no overloads, no union) whose declaration is a function that is a symbol
+     * of the graph. A callee of another kind (a parameter typed by a function
+     * type, `any`) gives none.
+     */
+    private calledFunction(callee: ts.Node): ts.Node | undefined {
+        if (!this.typeChecker) return undefined;
+        const type = this.typeChecker.getTypeAtLocation(callee);
+        if (type.isUnion()) return undefined;
+        const signatures = type.getCallSignatures();
+        const declaration = signatures.length === 1 ? signatures[0].declaration : undefined;
+        if (!declaration) return undefined;
+        if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) return declaration;
+        if (ts.isArrowFunction(declaration) || ts.isFunctionExpression(declaration)) {
+            const owner = functionOwner(declaration);
+            return owner && definedFunction(owner) === declaration ? owner : undefined;
+        }
+        return undefined;
     }
 
     private createNode(

@@ -128,6 +128,46 @@ function isModuleObject(literal: ts.Node): boolean {
         && (ts.isSourceFile(node.parent.parent.parent) || ts.isModuleBlock(node.parent.parent.parent));
 }
 
+/** The function a literal is the returned value of (`return { ... }` or `() => ({ ... })`), if it is the only literal that function returns. */
+function returnedBy(literal: ts.ObjectLiteralExpression): ts.SignatureDeclaration | undefined {
+    let node: ts.Node = literal.parent;
+    while (isTransparent(node)) node = node.parent;
+    let fn: ts.Node | undefined;
+    if (ts.isReturnStatement(node)) {
+        for (fn = node.parent; fn && !ts.isFunctionLike(fn); fn = fn.parent);
+    } else if (ts.isArrowFunction(node)) {
+        fn = node;
+    }
+    const body = fn && ts.isFunctionLike(fn) ? (fn as ts.FunctionLikeDeclaration).body : undefined;
+    if (!fn || !ts.isFunctionLike(fn) || !body) return undefined;
+    // Two different literals returned (`return a ? { run() {} } : { run() {} }`) would share their members' names.
+    let literals = 0;
+    const count = (n: ts.Node): void => {
+        if (n !== fn && ts.isFunctionLike(n)) return;
+        if (ts.isReturnStatement(n) && n.expression) {
+            let value: ts.Node = n.expression;
+            while (isTransparent(value)) value = (value as ts.ParenthesizedExpression).expression;
+            if (ts.isObjectLiteralExpression(value)) literals++;
+        }
+        ts.forEachChild(n, count);
+    };
+    if (ts.isBlock(body)) ts.forEachChild(body, count);
+    return literals <= 1 ? fn : undefined;
+}
+
+/**
+ * Whether a literal is what a named function returns: `function createView() { return { show: () => ... } }`.
+ * Its members are used through the returned value (`view.show()`), and are
+ * named after the function.
+ */
+function isReturnedObject(literal: ts.ObjectLiteralExpression): boolean {
+    const fn = returnedBy(literal);
+    if (!fn) return false;
+    if (ts.isFunctionDeclaration(fn)) return !!fn.name;
+    if (ts.isMethodDeclaration(fn)) return true;
+    return (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) && !!functionOwner(fn);
+}
+
 /**
  * The declaration that gives a function value its name: `const run = () => ...`,
  * a class property, a member of a module-level object, `export default () => ...`,
@@ -140,7 +180,7 @@ export function functionOwner(fn: FunctionValue): ts.Node | undefined {
     while (isTransparent(owner) || isComponentWrapper(owner)) owner = owner.parent;
     const named = (ts.isVariableDeclaration(owner) && ts.isIdentifier(owner.name))
         || ts.isPropertyDeclaration(owner)
-        || (ts.isPropertyAssignment(owner) && isModuleObject(owner.parent))
+        || (ts.isPropertyAssignment(owner) && (isModuleObject(owner.parent) || (ts.isObjectLiteralExpression(owner.parent) && isReturnedObject(owner.parent))))
         || (ts.isExportAssignment(owner) && !owner.isExportEquals)
         || assignedMember(owner) !== undefined;
     if (!named || inAnonymousFunction(owner)) return undefined;
