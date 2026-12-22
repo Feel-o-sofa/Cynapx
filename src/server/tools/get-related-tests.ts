@@ -7,7 +7,7 @@ import { toCanonical } from '../../utils/paths.js';
 import { isTestFilePath } from '../../indexer/languages/test-spec-helpers.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { requireEngine } from './_utils.js';
+import { requireEngine, symbolNotFoundResult } from './_utils.js';
 
 export const getRelatedTestsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -20,7 +20,7 @@ export const getRelatedTestsHandler: ToolHandler = {
         }
         const graphEngine = requireEngine(ctx, 'graphEngine');
         const node = graphEngine.getNodeByQualifiedName(args.qualified_name);
-        if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
+        if (!node) return symbolNotFoundResult(args.qualified_name, graphEngine);
 
         // 1. Direct tests edges pointing to this node
         const directTests = graphEngine.getIncomingEdges(node.id!)

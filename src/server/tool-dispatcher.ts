@@ -96,7 +96,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 limit: { type: "number", default: 10 }
             },
             required: ["qualified_name"]
@@ -108,7 +108,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 include_source: { type: "boolean", default: true },
                 summary_only: { type: "boolean", default: false }
             },
@@ -121,7 +121,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 max_depth: { type: "number", default: 5, description: "BFS depth, at most 20" },
                 use_cache: { type: "boolean", default: true },
                 limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
@@ -135,7 +135,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
             },
             required: ["qualified_name"]
@@ -147,7 +147,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 limit: { type: "number", default: 100, description: "Results to return, at most 1000. A note says when more match." }
             },
             required: ["qualified_name"]
@@ -156,7 +156,7 @@ export const TOOL_DEFINITIONS = [
     {
         name: "get_related_tests",
         description: "Find associated test symbols for a production symbol.",
-        inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
+        inputSchema: { type: "object", properties: { qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." } }, required: ["qualified_name"] }
     },
     {
         name: "check_architecture_violations",
@@ -177,12 +177,12 @@ export const TOOL_DEFINITIONS = [
     {
         name: "propose_refactor",
         description: "Get a risk-aware refactoring proposal.",
-        inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
+        inputSchema: { type: "object", properties: { qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." } }, required: ["qualified_name"] }
     },
     {
         name: "get_risk_profile",
         description: "Calculate risk profile based on CC, churn and coupling.",
-        inputSchema: { type: "object", properties: { qualified_name: { type: "string" } }, required: ["qualified_name"] }
+        inputSchema: { type: "object", properties: { qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." } }, required: ["qualified_name"] }
     },
     {
         name: "get_hotspots",
@@ -276,7 +276,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" }
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." }
             },
             required: ["qualified_name"]
         }
@@ -287,7 +287,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 kind: { type: "string", enum: ["decision", "gotcha", "todo", "rationale"] },
                 body: { type: "string" },
                 author: { type: "string", default: "agent" }
@@ -301,7 +301,7 @@ export const TOOL_DEFINITIONS = [
         inputSchema: {
             type: "object",
             properties: {
-                qualified_name: { type: "string" },
+                qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." },
                 kind: { type: "string", enum: ["decision", "gotcha", "todo", "rationale"] },
                 limit: { type: "number", default: 20 }
             }

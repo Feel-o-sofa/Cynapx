@@ -6,6 +6,7 @@
 import * as fs from 'fs';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 import { legacyAsciiHeadingSlug } from '../../indexer/markdown-parser.js';
 import { toCanonical } from '../../utils/paths.js';
 
@@ -21,7 +22,7 @@ export const getSymbolDetailsHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
-        if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
+        if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
 
         if (args.summary_only) return { content: [{ type: "text", text: JSON.stringify({ qname: node.qualified_name, type: node.symbol_type, metrics: { loc: node.loc, cyclomatic: node.cyclomatic, fan_in: node.fan_in, fan_out: node.fan_out } }, null, 2) }] };
 

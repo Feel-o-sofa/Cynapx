@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 
 export const getSymbolHistoryHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -19,7 +20,7 @@ export const getSymbolHistoryHandler: ToolHandler = {
 
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node) {
-            return { isError: true, content: [{ type: 'text', text: `Symbol not found: ${args.qualified_name}` }] };
+            return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         }
 
         const history = node.history;

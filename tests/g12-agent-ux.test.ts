@@ -237,3 +237,37 @@ describe('G12 Item 3: check_architecture_violations returns compact nodes compat
         expect(recipe.strategy).toContain('SRP');
     });
 });
+
+describe('G12 Item 4: Symbol not found returns up to 5 candidates without auto-selecting', () => {
+    let h: ReturnType<typeof makeHarness>;
+    beforeEach(() => { h = makeHarness(); });
+    afterEach(() => { h.dispose(); });
+
+    it('does not auto-select when exactly 1 candidate matches; returns error with candidate', async () => {
+        const file = path.join(h.dir, 'server', 'llm.py');
+        const qname = `${toCanonical(file)}#llmservice.translate`;
+        h.addNode(qname, file);
+
+        const res = await executeTool('get_symbol_details', { qualified_name: 'LLMService.translate' }, h.deps);
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toContain('Symbol not found: LLMService.translate.');
+        expect(res.content[0].text).toContain(`- ${qname}`);
+    });
+
+    it('caps suggested candidates at 5 and suggests search_symbols when none match', async () => {
+        const file = path.join(h.dir, 'server', 'handlers.py');
+        const canon = toCanonical(file);
+        for (let i = 0; i < 8; i++) {
+            h.addNode(`${canon}#handle_request_${i}`, file);
+        }
+
+        const many = await executeTool('get_callers', { qualified_name: 'handle_request' }, h.deps);
+        expect(many.isError).toBe(true);
+        const bullets = many.content[0].text.split('\n').filter(l => l.startsWith('- '));
+        expect(bullets.length).toBe(5);
+
+        const none = await executeTool('analyze_impact', { qualified_name: 'completely_missing_xyz_999' }, h.deps);
+        expect(none.isError).toBe(true);
+        expect(none.content[0].text).toContain('search_symbols');
+    });
+});
