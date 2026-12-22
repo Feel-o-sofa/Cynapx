@@ -7,6 +7,39 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { isTestFilePath } from '../../indexer/languages/test-spec-helpers.js';
+
+const MAX_DIR_BUCKETS = 8;
+const MAX_DOC_SECTIONS = 8;
+const MAX_DOC_SNIPPET = 180;
+
+/** Truncates text at a word boundary up to `maxLen` characters, appending `…` when cut. */
+function truncateSnippet(text: string, maxLen: number): string {
+    const trimmed = text.trim();
+    if (trimmed.length <= maxLen) return trimmed;
+    const cut = trimmed.slice(0, maxLen);
+    const lastSpace = cut.search(/\s+\S*$/);
+    const body = lastSpace > maxLen * 0.5 ? cut.slice(0, lastSpace) : cut;
+    return `${body.trimEnd()}…`;
+}
+
+/** Relative forward-slash path from `projectRoot` (or basename if outside/unset). */
+function relativeDisplayPath(filePath: string, projectRoot?: string): string {
+    if (projectRoot) {
+        const rel = path.relative(projectRoot, filePath).replace(/\\/g, '/');
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+    }
+    return path.basename(filePath);
+}
+
+/** Directory bucket up to depth 2 relative to `projectRoot` (`.` for root files). */
+function dirBucket(filePath: string, projectRoot?: string): string {
+    const rel = relativeDisplayPath(filePath, projectRoot);
+    const dir = path.posix.dirname(rel);
+    if (!dir || dir === '.') return '.';
+    const parts = dir.split('/').filter(Boolean);
+    return `${parts.slice(0, 2).join('/')}/`;
+}
 
 /**
  * get_project_overview — the "front door" for an AI agent entering an unfamiliar
@@ -48,6 +81,22 @@ export const getProjectOverviewHandler: ToolHandler = {
         const totalFiles = (db.prepare("SELECT COUNT(*) as n FROM nodes WHERE symbol_type = 'file'").get() as { n: number }).n;
         const totalEdges = (db.prepare("SELECT COUNT(*) as n FROM edges").get() as { n: number }).n;
 
+        // 3b. Directory layout (always shown, top 8 buckets up to depth 2)
+        const layoutRows = db.prepare(
+            "SELECT file_path, symbol_type FROM nodes WHERE symbol_type != 'section'"
+        ).all() as { file_path: string; symbol_type: string }[];
+        const dirStats = new Map<string, { files: number; symbols: number }>();
+        for (const row of layoutRows) {
+            const bucket = dirBucket(row.file_path, ctx.projectPath);
+            const stat = dirStats.get(bucket) ?? { files: 0, symbols: 0 };
+            if (row.symbol_type === 'file') stat.files++;
+            else stat.symbols++;
+            dirStats.set(bucket, stat);
+        }
+        const topDirs = Array.from(dirStats.entries())
+            .sort((a, b) => (b[1].symbols - a[1].symbols) || (b[1].files - a[1].files) || a[0].localeCompare(b[0]))
+            .slice(0, MAX_DIR_BUCKETS);
+
         // 4. Architecture layers from tags (tags are a JSON-array column on nodes)
         const layerRows = db.prepare(
             "SELECT COUNT(*) as count FROM nodes WHERE tags LIKE '%layer:%'"
@@ -70,10 +119,11 @@ export const getProjectOverviewHandler: ToolHandler = {
             "SELECT qualified_name, symbol_type FROM nodes WHERE tags LIKE '%trait:entrypoint%' LIMIT 10"
         ).all() as { qualified_name: string; symbol_type: string }[];
 
-        // 6. Top hotspots (highest fan_in)
-        const hotspots = db.prepare(
-            "SELECT qualified_name, symbol_type, fan_in FROM nodes WHERE fan_in > 0 AND symbol_type NOT IN ('file','section') ORDER BY fan_in DESC LIMIT 8"
-        ).all() as { qualified_name: string; symbol_type: string; fan_in: number }[];
+        // 6. Top hotspots (highest fan_in, excluding test files)
+        const hotspotCandidates = db.prepare(
+            "SELECT qualified_name, symbol_type, file_path, fan_in FROM nodes WHERE fan_in > 0 AND symbol_type NOT IN ('file','section') ORDER BY fan_in DESC LIMIT 32"
+        ).all() as { qualified_name: string; symbol_type: string; file_path: string; fan_in: number }[];
+        const hotspots = hotspotCandidates.filter(r => !isTestFilePath(r.file_path)).slice(0, 8);
 
         // 7. Clusters
         let clusterInfo = '';
@@ -88,10 +138,15 @@ export const getProjectOverviewHandler: ToolHandler = {
             }
         }
 
-        // 8. Documentation sections from markdown
-        const docSections = db.prepare(
-            "SELECT signature, docstring FROM nodes WHERE symbol_type = 'section' AND language = 'markdown' AND signature IS NOT NULL ORDER BY qualified_name LIMIT 20"
-        ).all() as { signature: string; docstring: string | null }[];
+        // 8. Documentation sections from markdown (README* prioritized, with file source)
+        const rawDocSections = db.prepare(
+            "SELECT file_path, signature, docstring FROM nodes WHERE symbol_type = 'section' AND language = 'markdown' AND signature IS NOT NULL ORDER BY qualified_name"
+        ).all() as { file_path: string; signature: string; docstring: string | null }[];
+        const isReadme = (fp: string) => /^readme(\b|[._-])/i.test(path.basename(fp));
+        const docSections = [
+            ...rawDocSections.filter(s => isReadme(s.file_path)),
+            ...rawDocSections.filter(s => !isReadme(s.file_path)),
+        ].slice(0, MAX_DOC_SECTIONS);
 
         // Compose the briefing
         const lines: string[] = ['# Project Overview\n'];
@@ -105,7 +160,7 @@ export const getProjectOverviewHandler: ToolHandler = {
         }
 
         // Prefer the project's declared architecture intent (P6) when present, so the
-        // overview reflects the intended design rather than only tag-derived counts.
+        // overview leads with the intended design before directory layout / inferred tags.
         const declaredIntent = ctx.archEngine ? ctx.archEngine.getIntent() : null;
         if (declaredIntent && declaredIntent.layers.length > 0) {
             lines.push('\n## Architecture Layers (declared)');
@@ -120,11 +175,21 @@ export const getProjectOverviewHandler: ToolHandler = {
                     lines.push(`- **${key}**: ${declaredIntent.responsibilities[key]}`);
                 }
             }
-        } else if (layerCounts.size > 0) {
-            const sorted = Array.from(layerCounts.entries()).sort((a, b) => b[1] - a[1]);
-            lines.push('\n## Architecture Layers\n' + sorted.map(([tag, count]) => `- ${tag} (${count} symbols)`).join('\n'));
-        } else if (layerRows.count > 0) {
-            lines.push(`\n## Architecture Layers\n- ${layerRows.count} symbols carry layer tags`);
+        }
+
+        if (topDirs.length > 0) {
+            lines.push('\n## Directory Layout\n' + topDirs.map(([dir, s]) =>
+                `- \`${dir}\` — ${s.files} files, ${s.symbols} symbols`
+            ).join('\n'));
+        }
+
+        if (!(declaredIntent && declaredIntent.layers.length > 0)) {
+            if (layerCounts.size > 0) {
+                const sorted = Array.from(layerCounts.entries()).sort((a, b) => b[1] - a[1]);
+                lines.push('\n## Architecture Layers (inferred)\n' + sorted.map(([tag, count]) => `- ${tag} (${count} symbols)`).join('\n'));
+            } else if (layerRows.count > 0) {
+                lines.push(`\n## Architecture Layers (inferred)\n- ${layerRows.count} symbols carry layer tags`);
+            }
         }
 
         if (entryRows.length > 0) {
@@ -140,8 +205,9 @@ export const getProjectOverviewHandler: ToolHandler = {
         if (docSections.length > 0) {
             lines.push('\n## Documentation Sections');
             for (const sec of docSections) {
-                lines.push(`\n### ${sec.signature}`);
-                if (sec.docstring) lines.push(sec.docstring.slice(0, 300));
+                const rel = relativeDisplayPath(sec.file_path, ctx.projectPath);
+                lines.push(`\n### ${sec.signature} (\`${rel}\`)`);
+                if (sec.docstring) lines.push(truncateSnippet(sec.docstring, MAX_DOC_SNIPPET));
             }
         }
 
