@@ -8,6 +8,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
 import { MarkdownParser } from '../src/indexer/markdown-parser';
+import { RemediationEngine } from '../src/graph/remediation-engine';
 import { toCanonical } from '../src/utils/paths';
 
 function makeHarness() {
@@ -155,5 +156,84 @@ describe('G12 Item 2: get_recent_changes cap and non-ASCII Markdown slugs with a
         const detRes = await executeTool('get_symbol_details', { qualified_name: newQname, include_source: false }, h.deps);
         expect(detRes.isError).toBeUndefined();
         expect(detRes.content[0].text).toContain('Keep gemma as default');
+    });
+});
+
+describe('G12 Item 3: check_architecture_violations returns compact nodes compatible with get_remediation_strategy', () => {
+    it('omits history/checksum/version from violation nodes while preserving fields needed by RemediationEngine', async () => {
+        const fakeViolation = {
+            source: {
+                id: 1,
+                qualified_name: 'c:/p/src/big.ts#god',
+                symbol_type: 'class',
+                language: 'typescript',
+                file_path: 'c:/p/src/big.ts',
+                start_line: 10,
+                end_line: 700,
+                visibility: 'public',
+                is_generated: false,
+                last_updated_commit: 'abc1234',
+                version: 12345,
+                checksum: 'deadbeef',
+                loc: 690,
+                cyclomatic: 42,
+                tags: ['layer:core'],
+                history: [{ hash: 'abc', message: 'm', author: 'a', date: '2026-01-01' }],
+            },
+            target: {
+                id: 2,
+                qualified_name: 'c:/p/src/other.ts#helper',
+                symbol_type: 'function',
+                language: 'typescript',
+                file_path: 'c:/p/src/other.ts',
+                start_line: 1,
+                end_line: 20,
+                visibility: 'public',
+                is_generated: false,
+                last_updated_commit: 'abc1234',
+                version: 12345,
+                checksum: 'cafebabe',
+                loc: 20,
+                cyclomatic: 2,
+                tags: ['layer:util'],
+                history: [{ hash: 'abc', message: 'm', author: 'a', date: '2026-01-01' }],
+            },
+            edge: { from_id: 1, to_id: 2, edge_type: 'calls', dynamic: false },
+            policyId: 'custom:no-util',
+            description: 'Custom violation',
+        };
+        const deps: ToolDeps = {
+            getContext: () => ({
+                archEngine: {
+                    getIntent: () => ({ layers: [], rules: [], responsibilities: {} }),
+                    hasCustomRules: true,
+                    checkViolations: async () => [fakeViolation],
+                },
+            }) as any,
+            remediationEngine: new RemediationEngine(),
+            initializeProject: async () => {},
+            purgeIndex: async () => {},
+            reTagProject: async () => ({ nodesTagged: 0, totalTags: 0 }),
+            waitUntilReady: async () => {},
+            isTerminal: () => false,
+            getTerminalCoordinator: () => null,
+        } as any;
+
+        const res = await executeTool('check_architecture_violations', {}, deps);
+        expect(res.isError).toBeUndefined();
+        const parsed = JSON.parse(res.content[0].text);
+        const v = parsed.violations[0];
+        expect(v.source.history).toBeUndefined();
+        expect(v.source.checksum).toBeUndefined();
+        expect(v.source.version).toBeUndefined();
+        expect(v.source.qualified_name).toBe('c:/p/src/big.ts#god');
+        expect(v.source.cyclomatic).toBe(42);
+        expect(v.source.loc).toBe(690);
+
+        // Passing the compact violation directly to get_remediation_strategy still triggers God Object SRP rule
+        const rem = await executeTool('get_remediation_strategy', { violation: v }, deps);
+        expect(rem.isError).toBeUndefined();
+        const recipe = JSON.parse(rem.content[0].text);
+        expect(recipe.strategy).toContain('SRP');
     });
 });
