@@ -1245,6 +1245,11 @@ export class TypeScriptParser implements CodeParser {
                 if (ts.isIdentifier(expr.expression) && expr.expression.text === 'require') {
                     return this.exportOf(this.typeChecker.getTypeAtLocation(expr).getSymbol(), path, depth, active);
                 }
+                // Object.freeze(x) is x itself.
+                if (ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === 'freeze' && expr.arguments.length === 1
+                    && ts.isIdentifier(expr.expression.expression) && expr.expression.expression.text === 'Object') {
+                    return this.follow(expr.arguments[0], path, depth + 1, active, false);
+                }
                 const factory = this.follow(expr.expression, [], depth + 1, active, false);
                 if (factory) this.passThrough(factory.getSourceFile().fileName);
                 if (!factory || !factory.body || factory.asteriskToken) return undefined;

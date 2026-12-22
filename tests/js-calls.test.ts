@@ -217,4 +217,9 @@ describe('a call through a property of an object that may hold another function'
         expect(await callsOf('const hooks = { run: fnA, other: fnB };\nconst copy = hooks.other;\nexport function f() { const { run } = hooks; return run() + hooks.run(); }\n')).toEqual(['main.ts#f -> main.ts#fna', 'main.ts#f -> main.ts#fna']);
         expect(await callsOf('function make() { const svc = { run: fnA }; return svc; }\nexport function f() { const { run } = make(); return run(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
     });
+
+    it('a frozen object is the object, and a loop variable over an array of objects is not one of them', async () => {
+        expect(await callsOf('const makers = Object.freeze({ one: fnA, two: fnB });\nexport function f() { return makers.one(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
+        expect(await callsOf('const list = [{ check: fnA }, { check: fnB }];\nexport function f() { for (const m of list) m.check(); }\n')).toEqual([]);
+    });
 });
