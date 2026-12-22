@@ -8,6 +8,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
 import { MarkdownParser } from '../src/indexer/markdown-parser';
+import { DependencyParser } from '../src/indexer/dependency-parser';
 import { TreeSitterParser } from '../src/indexer/tree-sitter-parser';
 import { RemediationEngine } from '../src/graph/remediation-engine';
 import { toCanonical } from '../src/utils/paths';
@@ -313,5 +314,32 @@ describe('G12 Item 5: Python PEP 257 docstring extraction', () => {
         const delta = await parser.parse(goPath, 'abc', 1);
         const fn = delta.nodes.find(n => n.qualified_name.toLowerCase().endsWith('#greet'));
         expect(fn?.docstring).toBe('Greet returns a greeting.');
+    });
+});
+
+describe('G12 Item 8: consistency fixes (canonical package.json qname, get_hotspots allowed metrics)', () => {
+    let h: ReturnType<typeof makeHarness>;
+    beforeEach(() => { h = makeHarness(); });
+    afterEach(() => { h.dispose(); });
+
+    it('normalizes package.json and requirements.txt file qnames and edge from_qnames with toCanonical', async () => {
+        const pkgPath = path.join(h.dir, 'package.json');
+        fs.writeFileSync(pkgPath, JSON.stringify({ dependencies: { express: '^4.0.0' } }), 'utf8');
+        const parser = new DependencyParser();
+        const delta = await parser.parse(pkgPath, 'abc', 1);
+        const canon = toCanonical(pkgPath);
+        const fileNode = delta.nodes.find(n => n.symbol_type === 'file');
+        expect(fileNode?.qualified_name).toBe(canon);
+        expect(delta.edges[0]?.from_qname).toBe(canon);
+        expect(delta.edges[0]?.to_qname).toBe('package:express');
+    });
+
+    it('lists allowed metric values when get_hotspots is called without metric', async () => {
+        const res = await executeTool('get_hotspots', {}, h.deps);
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toContain('cyclomatic');
+        expect(res.content[0].text).toContain('fan_in');
+        expect(res.content[0].text).toContain('fan_out');
+        expect(res.content[0].text).toContain('loc');
     });
 });

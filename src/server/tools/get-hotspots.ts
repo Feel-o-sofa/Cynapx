@@ -15,7 +15,7 @@ export const getHotspotsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         // M-4: validate metric type and threshold type
         if (typeof args.metric !== 'string') {
-            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: metric must be a string.' }] };
+            return { isError: true, content: [{ type: 'text', text: `Invalid argument: metric must be a string. Allowed values: ${ALLOWED_METRICS.join(', ')}` }] };
         }
         if (!ALLOWED_METRICS.includes(args.metric as AllowedMetric)) {
             return { isError: true, content: [{ type: 'text', text: `Invalid metric '${args.metric}'. Allowed values: ${ALLOWED_METRICS.join(', ')}` }] };

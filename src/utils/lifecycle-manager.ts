@@ -26,7 +26,7 @@ export class LifecycleManager {
      * Dispose of all tracked resources in reverse order of registration.
      */
     public async disposeAll(): Promise<void> {
-        log.error(`[Lifecycle] Disposing ${this.disposables.length} resources...`);
+        log.info(`[Lifecycle] Disposing ${this.disposables.length} resources...`);
         // Reverse order is important (e.g., stop watcher before closing DB)
         const toDispose = [...this.disposables].reverse();
         this.disposables = [];
@@ -44,7 +44,7 @@ export class LifecycleManager {
                 log.error(`[Lifecycle] Error during disposal: ${err}`);
             }
         }
-        log.error(`[Lifecycle] All resources disposed.`);
+        log.info(`[Lifecycle] All resources disposed.`);
     }
 
     /**

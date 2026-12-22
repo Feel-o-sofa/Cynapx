@@ -7,6 +7,7 @@ import { CodeParser, DeltaGraph, RawCodeEdge } from './types';
 import { CodeNode } from '../types';
 import * as fs from 'fs';
 import { calculateChecksum } from '../utils/checksum';
+import { toCanonical } from '../utils/paths';
 import { Logger } from '../utils/logger';
 
 
@@ -20,10 +21,11 @@ export class DependencyParser implements CodeParser {
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
         const content = fs.readFileSync(filePath, 'utf8');
+        const canonicalFilePath = toCanonical(filePath);
 
         // File Node
         nodes.push({
-            qualified_name: filePath,
+            qualified_name: canonicalFilePath,
             symbol_type: 'file',
             language: 'config',
             file_path: filePath,
@@ -62,7 +64,7 @@ export class DependencyParser implements CodeParser {
 
                     // Edge: File -> Package (depends_on)
                     edges.push({
-                        from_qname: filePath,
+                        from_qname: canonicalFilePath,
                         to_qname: pkgNodeQName,
                         edge_type: 'depends_on',
                         dynamic: false
@@ -100,7 +102,7 @@ export class DependencyParser implements CodeParser {
                     });
 
                     edges.push({
-                        from_qname: filePath,
+                        from_qname: canonicalFilePath,
                         to_qname: pkgNodeQName,
                         edge_type: 'depends_on',
                         dynamic: false
