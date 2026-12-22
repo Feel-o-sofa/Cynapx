@@ -1062,10 +1062,20 @@ export class TreeSitterParser implements CodeParser {
                 if (!name || !alias || alias === name || !statement) continue;
                 const written = statement.type === 'import_from_statement' ? statement.childForFieldName('module_name')?.text.replace(/^\.+/, '') ?? '' : '';
                 let scope: Parser.SyntaxNode | null = null;
-                for (let p: Parser.SyntaxNode | null = aliased.parent; p; p = p.parent) if (p.type === 'function_definition') { scope = p; break; }
+                let inClass = false;
+                for (let p: Parser.SyntaxNode | null = aliased.parent; p; p = p.parent) {
+                    if (p.type === 'function_definition') { scope = p; break; }
+                    if (p.type === 'class_definition') { inClass = true; break; }
+                }
+                // A class body's name is the class's attribute, not a name of the module or of its methods.
+                if (inClass) continue;
                 importAliases.push({ alias, module: written ? `${written}.${name}` : name, scope });
             }
         }
+        const enclosingFunction = (n: Parser.SyntaxNode | null): Parser.SyntaxNode | null => {
+            for (let p = n; p; p = p.parent) if (p.type === 'function_definition') return p;
+            return null;
+        };
         /** The module an alias names for a call in `caller`, or undefined when it names none or is ambiguous. */
         const aliasedModule = (alias: string, caller: Parser.SyntaxNode | null): string | undefined => {
             const candidates = importAliases.filter(a => a.alias === alias && (a.scope === null || (caller !== null && (a.scope.id === caller.id
@@ -1073,7 +1083,12 @@ export class TreeSitterParser implements CodeParser {
             if (candidates.length === 0) return undefined;
             const innermost = candidates.some(c => c.scope !== null) ? candidates.filter(c => c.scope !== null) : candidates;
             if (new Set(innermost.map(c => c.module)).size !== 1) return undefined;
-            if (innermost[0].scope === null && (moduleBound.has(alias) || (caller && boundNamesOf(caller).has(alias)))) return undefined;
+            // The module or any function from the caller up to the alias's own scope rebinds the name.
+            if (innermost[0].scope === null && moduleBound.has(alias)) return undefined;
+            for (let fn: Parser.SyntaxNode | null = caller; fn; fn = enclosingFunction(fn.parent)) {
+                if (boundNamesOf(fn).has(alias)) return undefined;
+                if (innermost[0].scope !== null && fn.id === innermost[0].scope.id) break;
+            }
             return innermost[0].module;
         };
         // Python names the file binds to a value outside any function or class (`ok = lambda b: ...`,
@@ -1190,6 +1205,12 @@ export class TreeSitterParser implements CodeParser {
                             if (provider.languageName === 'python') {
                                 const ownDef = localTarget !== undefined && (localTarget.startsWith(`${fromQName}.`) || (callerNode !== null && ownDefsOf(callerNode).has(callee.name)));
                                 if (callerNode && boundNamesOf(callerNode).has(callee.name) && !ownDef) continue;
+                                // A closure sees the parameters and locals of the functions around it.
+                                let hidden = false;
+                                for (let fn = callerNode ? enclosingFunction(callerNode.parent) : null; fn; fn = enclosingFunction(fn.parent)) {
+                                    if (boundNamesOf(fn).has(callee.name) && !ownDefsOf(fn).has(callee.name)) { hidden = true; break; }
+                                }
+                                if (hidden) continue;
                                 if (!localTarget && moduleBound.has(callee.name)) continue;
                             }
                             // Java `shared()` in a subclass: an inherited member.

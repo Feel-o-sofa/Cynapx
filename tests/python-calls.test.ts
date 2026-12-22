@@ -340,3 +340,28 @@ describe('review of phase 56: smaller things', () => {
         expect(out).toContain('pkg/main.py#run -> pkg/config.py#load');
     });
 });
+
+describe('review 2 of phase 56: aliases and the names around them', () => {
+    const a = { 'a.py': 'def run():\n    return 1\n' };
+
+    it('an alias that its own function rebinds is not followed', async () => {
+        const out = await calls({ ...a, 'main.py': 'def f():\n    import a as mod\n    mod = Fake()\n    mod.run()\n\nclass Fake:\n    pass\n' });
+        expect(out.filter(e => e.startsWith('main.py#f ') && e.includes('a.py'))).toEqual([]);
+    });
+
+    it('a parameter of a nested function hides the outer function\'s alias', async () => {
+        const out = await calls({ ...a, 'main.py': 'def outer():\n    import a as mod\n    def inner(mod):\n        mod.run()\n    return mod.run()\n' });
+        expect(out).toContain('main.py#outer -> a.py#run');
+        expect(out.filter(e => e.startsWith('main.py#outer.inner'))).toEqual([]);
+    });
+
+    it('an alias made in a class body is not the module\'s', async () => {
+        const out = await calls({ ...a, 'main.py': 'class Box:\n    import a as mod\n\ndef other():\n    mod.run()\n' });
+        expect(out.filter(e => e.startsWith('main.py#other'))).toEqual([]);
+    });
+
+    it('a closure sees the outer function\'s parameter, not the module function of that name', async () => {
+        const out = await calls({ 'main.py': 'def helper():\n    return 1\n\ndef outer(helper):\n    def inner():\n        return helper()\n    return inner\n' });
+        expect(out.filter(e => e.includes('#helper'))).toEqual([]);
+    });
+});
