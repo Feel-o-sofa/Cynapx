@@ -21,6 +21,7 @@ import { GitService } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
 import { ConsistencyChecker } from '../src/indexer/consistency-checker';
+import { toCanonical } from '../src/utils/paths';
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -432,6 +433,70 @@ describe('a tsconfig change resolves the files under it again', () => {
     });
 });
 
+describe('a call through a factory result follows the factory', () => {
+    const F = 'export function one() { return 1; }\nexport function two() { return 2; }\n';
+    const factory = (returned: string) => `import { one, two } from './fns';\nexport function make() { return ${returned}; }\n`;
+    const CALLER = "import { make } from './factory';\nexport function use() { const h = make(); return h(); }\n";
+
+    it('the factory in another file returns another function: the unchanged caller moves its edge', async () => {
+        write({ 'fns.ts': F, 'factory.ts': factory('one'), 'caller.ts': CALLER }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const callsFromUse = (g: ReturnType<typeof graph>) => g.edges.filter(e => e.includes('caller.ts#use') && e.includes('"edge_type":"calls"')).map(e => JSON.parse(e).t);
+        expect(callsFromUse(graph(db))).toContain(`${toCanonical(dir)}/fns.ts#one`);
+        write({ 'factory.ts': factory('two') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsFromUse(g)).not.toContain(`${toCanonical(dir)}/fns.ts#one`);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a factory in the same file as its results: the return changes, the caller does not', async () => {
+        const text = (returned: string) => `export function one() { return 1; }\nexport function two() { return 2; }\nexport function make() { return ${returned}; }\n`;
+        write({ 'factory.ts': text('one'), 'caller.ts': CALLER });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'factory.ts': text('two') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#use') && e.includes('factory.ts#two'))).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a factory that is deleted: the caller loses the edge', async () => {
+        write({ 'fns.ts': F, 'factory.ts': factory('one'), 'caller.ts': CALLER }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'factory.ts'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
+describe('a call through a re-export follows the re-export', () => {
+    const X = 'export function a() { return 1; }\nexport function b() { return 2; }\nexport default function d() { return 3; }\n';
+    const Y = 'export function a() { return 10; }\nexport function b() { return 20; }\nexport default function d() { return 30; }\n';
+    const caller = (names: string, call: string) => `${names}\nexport function use() { return ${call}(); }\n`;
+    const cases: Array<[string, string, string, string, string]> = [
+        ['a named re-export', "export { a } from './x';\n", "export { a } from './y';\n", "import { a } from './index';", 'a'],
+        ['export * from', "export * from './x';\n", "export * from './y';\n", "import { a } from './index';", 'a'],
+        ['a renamed re-export', "export { b as a } from './x';\n", "export { a } from './x';\n", "import { a } from './index';", 'a'],
+        ['a default re-export', "export { default } from './x';\n", "export { default } from './y';\n", "import a from './index';", 'a'],
+    ];
+    for (const [name, before, after, importLine, call] of cases) {
+        it(`${name}: the unchanged caller follows the changed index`, async () => {
+            write({ 'x.ts': X, 'y.ts': Y, 'index.ts': before, 'caller.ts': caller(importLine, call) }); commit('one');
+            const { db, pipeline } = open();
+            await pipeline.syncWithGit(dir);
+            expect(graph(db).edges.some(e => e.includes('caller.ts#use') && e.includes('x.ts#'))).toBe(true);
+            write({ 'index.ts': after }); commit('two');
+            await pipeline.syncWithGit(dir);
+            expect(graph(db)).toEqual(await fresh());
+        });
+    }
+});
+
 describe('Python imports found by path or through a package', () => {
     const importer = { 'tests/test_llm.py': 'from app.services import llm\n\ndef test_make():\n    return llm.make()\n' };
     const llm = 'server/app/services/llm.py';
@@ -522,6 +587,49 @@ describe('Python imports found by path or through a package', () => {
         write({ 'pkg/sub/__init__.py': '' }); commit('three');
         await pipeline.syncWithGit(dir);
         expect(callEdges(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
+describe('config bookkeeping equals a fresh index', () => {
+    const APP = "import { helper } from '@/lib/x';\nexport const x = helper();\n";
+    const LIB = 'export function helper() { return 1; }\n';
+    const config = (target: string, extra = '') => `{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["${target}"] } }${extra} }\n`;
+    const TREE = { 'src/lib/x.ts': LIB, 'gen/lib/x.ts': LIB, 'src/app.ts': APP };
+    const callsInto = (g: ReturnType<typeof graph>, file: string) => g.edges.some(e => e.includes('"edge_type":"calls"') && e.includes(file));
+
+    it('a config next to the sources that is not a nearest one (tsconfig.build.json) does not hide the folder', async () => {
+        write({ ...TREE, 'tsconfig.json': config('src/*'), 'src/tsconfig.build.json': '{}\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'tsconfig.json': config('gen/*') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsInto(g, 'gen/lib/x.ts#helper')).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a config two links away from tsconfig.json, in files not named tsconfig*', async () => {
+        write({ ...TREE, 'tsconfig.json': '{ "extends": "./base.json" }\n', 'base.json': '{ "extends": "./grandbase.json" }\n', 'grandbase.json': config('src/*') });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'grandbase.json': config('gen/*') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsInto(g, 'gen/lib/x.ts#helper')).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a config deleted before a full rebuild leaves no record that hides its folder later', async () => {
+        write({ ...TREE, 'tsconfig.json': config('src/*'), 'packages/sub/tsconfig.json': '{}\n', 'packages/sub/app.ts': APP }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'packages/sub/tsconfig.json'); commit('two');
+        await pipeline.syncWithGit(dir, { full: true });
+        expect(db.prepare("SELECT key FROM index_metadata WHERE key LIKE 'tsconfig:%'").all().map((r: any) => r.key)).toEqual([`tsconfig:${toCanonical(dir)}/tsconfig.json`]);
+        write({ 'tsconfig.json': config('gen/*') }); commit('three');
+        await pipeline.syncWithGit(dir);
         expect(graph(db)).toEqual(await fresh());
     });
 });

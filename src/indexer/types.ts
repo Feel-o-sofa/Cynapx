@@ -57,6 +57,14 @@ export interface DeltaGraph {
      * of this one are resolved again.
      */
     importWords?: string[];
+    /**
+     * Other project files (importPathKey() form) that a resolution of this
+     * file went through, and that hold neither this file nor only the final
+     * target: the module an import or a re-export passed through, the factory
+     * whose result was called, the constant a value was read from. A change of
+     * one of them can move an edge of this file, though this file is unchanged.
+     */
+    resolvedThrough?: string[];
 }
 
 /**

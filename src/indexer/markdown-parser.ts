@@ -41,6 +41,15 @@ export function legacyHeadingQname(
     return sharing.length === 1 ? legacy : undefined;
 }
 
+/**
+ * Whether the index was built after headings kept non-ASCII letters in their
+ * slugs (a rebuild of the whole index records it). From then on an annotation
+ * under the old slug is left alone: it may belong to a heading that was deleted.
+ */
+export function headingSlugsUpgraded(db: { prepare(sql: string): { get(...args: unknown[]): unknown } }): boolean {
+    return !!db.prepare("SELECT 1 FROM index_metadata WHERE key = 'heading_slug_rule'").get();
+}
+
 export class MarkdownParser implements CodeParser {
     public supports(filePath: string): boolean {
         return filePath.endsWith('.md') || filePath.endsWith('.mdx');

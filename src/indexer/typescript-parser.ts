@@ -66,30 +66,57 @@ function diskStamp(fileName: string): string | undefined {
  * what a parse sees is what it saw without the keeping. The price is memory:
  * one SourceFile per file ever imported.
  */
-function retainingRegistry(): ts.DocumentRegistry {
+function retainingRegistry(): { registry: ts.DocumentRegistry; retained: () => number } {
     const registry = ts.createDocumentRegistry();
-    return { ...registry, releaseDocument: () => {}, releaseDocumentWithKey: () => {} };
+    const files = new Set<string>();
+    const keep = <A extends unknown[], R>(fn: (fileName: string, ...rest: A) => R) => (fileName: string, ...rest: A): R => {
+        files.add(fileName);
+        return fn(fileName, ...rest);
+    };
+    return {
+        registry: {
+            ...registry,
+            acquireDocument: keep(registry.acquireDocument.bind(registry) as (f: string, ...r: any[]) => ts.SourceFile) as ts.DocumentRegistry['acquireDocument'],
+            acquireDocumentWithKey: keep(registry.acquireDocumentWithKey.bind(registry) as (f: string, ...r: any[]) => ts.SourceFile) as ts.DocumentRegistry['acquireDocumentWithKey'],
+            updateDocument: keep(registry.updateDocument.bind(registry) as (f: string, ...r: any[]) => ts.SourceFile) as ts.DocumentRegistry['updateDocument'],
+            updateDocumentWithKey: keep(registry.updateDocumentWithKey.bind(registry) as (f: string, ...r: any[]) => ts.SourceFile) as ts.DocumentRegistry['updateDocumentWithKey'],
+            releaseDocument: () => {},
+            releaseDocumentWithKey: () => {},
+        },
+        retained: () => files.size,
+    };
 }
 
-/** Whether a function has a single `return <value>` (or is an arrow with an expression body). */
-function returnsOneValue(fn: ts.FunctionLikeDeclaration): boolean {
-    if (!fn.body) return false;
-    if (!ts.isBlock(fn.body)) return true;
-    let returns = 0;
-    const count = (n: ts.Node): void => {
-        if (ts.isFunctionLike(n)) return;
-        if (ts.isReturnStatement(n) && n.expression) returns++;
-        ts.forEachChild(n, count);
-    };
-    ts.forEachChild(fn.body, count);
-    return returns === 1;
-}
+/**
+ * Files the retaining registry may hold at the start of a batch. About 83 KB of
+ * heap per file was measured, so a long-running server would otherwise grow
+ * with every file it ever resolved; past this the next batch starts over with
+ * a new service (its first parses read the shared files again).
+ */
+const MAX_RETAINED_FILES = 2000;
 
 /** Whether a declaration is one the graph has a node for. */
 function isSymbolDeclaration(declaration: ts.Node): boolean {
     return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
         || ts.isMethodSignature(declaration) || ts.isFunctionDeclaration(declaration) || !!definedFunction(declaration)
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
+}
+
+/** How many steps a value is followed before giving up. */
+const MAX_FOLLOW_DEPTH = 24;
+
+/** The one value a function returns, or undefined when it returns none or several. */
+function singleReturn(fn: ts.FunctionLikeDeclaration): ts.Expression | undefined {
+    if (!fn.body) return undefined;
+    if (!ts.isBlock(fn.body)) return fn.body;
+    const returns: ts.ReturnStatement[] = [];
+    const collect = (n: ts.Node): void => {
+        if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+        if (ts.isReturnStatement(n)) returns.push(n);
+        ts.forEachChild(n, collect);
+    };
+    ts.forEachChild(fn.body, collect);
+    return returns.length === 1 ? returns[0].expression : undefined;
 }
 
 export class TypeScriptParser implements CodeParser {
@@ -105,6 +132,13 @@ export class TypeScriptParser implements CodeParser {
     // so getProgram() yields a program with the same source-file set as the old
     // single-root createProgram() — parse/type-check output is unchanged.
     private languageService: ts.LanguageService | null = null;
+    private retained: () => number = () => 0;
+    // Files the resolutions of the file being parsed went through (see DeltaGraph.resolvedThrough).
+    private throughFiles = new Set<string>();
+    /** Files held before a new batch starts a new service; a test lowers it. */
+    public maxRetainedFiles = MAX_RETAINED_FILES;
+    /** How many times the service was started over (see maxRetainedFiles). */
+    public serviceResets = 0;
     // Current root file (the one being parsed); the only entry in getScriptFileNames().
     private currentFile: string | null = null;
     // Per-file script version, bumped whenever a file's on-disk content changes so
@@ -202,7 +236,9 @@ export class TypeScriptParser implements CodeParser {
             getDirectories: ts.sys.getDirectories,
         };
 
-        this.languageService = ts.createLanguageService(host, retainingRegistry());
+        const { registry, retained } = retainingRegistry();
+        this.retained = retained;
+        this.languageService = ts.createLanguageService(host, registry);
         return this.languageService;
     }
 
@@ -243,6 +279,19 @@ export class TypeScriptParser implements CodeParser {
         this.scriptVersions.set(key, version);
     }
 
+    /** Drops the service, its registry and what was read for them; the next call builds new ones. */
+    private startServiceOver(): void {
+        this.languageService?.dispose();
+        this.languageService = null;
+        this.program = null;
+        this.typeChecker = null;
+        this.scriptSnapshots.clear();
+        this.scriptVersions.clear();
+        this.scriptStamps.clear();
+        this.checkedScripts.clear();
+        this.serviceResets++;
+    }
+
     /**
      * O-4: points the persistent LanguageService at `filePath` as its single root
      * script and refreshes the cached Program/TypeChecker. The script version is
@@ -250,6 +299,7 @@ export class TypeScriptParser implements CodeParser {
      * incremental program re-parses only what actually changed.
      */
     private refreshProgram(filePath: string, version: number): void {
+        if (this.languageService && version !== this.checkedVersion && this.retained() > this.maxRetainedFiles) this.startServiceOver();
         const ls = this.ensureLanguageService();
         // TypeScript's own file-name form ('/' separators, case preserved).
         this.currentFile = filePath.replace(/\\/g, '/');
@@ -293,6 +343,7 @@ export class TypeScriptParser implements CodeParser {
         const sourceFile = this.program!.getSourceFile(filePath);
         if (!sourceFile) throw new Error(`Source file not found: ${filePath}`);
 
+        this.throughFiles = new Set();
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
         const sourceCode = sourceFile.getFullText();
@@ -505,6 +556,8 @@ export class TypeScriptParser implements CodeParser {
             } else if (specifier) {
                 // An alias of `paths` or `baseUrl`: every path it could stand for.
                 for (const candidate of this.resolution.candidates(specifier.text)) importWords.add(importPathKey(candidate));
+                const linked = this.linkedPackagePath(specifier.text, path.dirname(filePath));
+                if (linked) importWords.add(importPathKey(linked));
             }
             const imported = specifier && this.projectFileOf(specifier, sourceFile);
             if (imported && !importedFiles.has(imported)) {
@@ -524,7 +577,9 @@ export class TypeScriptParser implements CodeParser {
             this.emitTestEdges(sourceFile, filePath, canonicalFilePath, edges, testSpecs);
         }
 
-        return { nodes, edges, testSpecs, importWords: [...importWords] };
+        const own = importPathKey(filePath);
+        const resolvedThrough = [...new Set([...this.throughFiles].map(f => importPathKey(f)))].filter(k => k !== own).sort();
+        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough };
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
@@ -549,12 +604,42 @@ export class TypeScriptParser implements CodeParser {
         // A workspace package that node_modules links to a folder of the project counts as the project's own file.
         if (this.program!.isSourceFileFromExternalLibrary(declaration)) {
             const root = this.repositoryRoot(path.dirname(from.fileName));
-            if (!root || !isInside(root, declaration.fileName)) return undefined;
+            // The files are known by their real paths, the folder maybe by a link to it.
+            if (!root || !(isInside(root, declaration.fileName) || isInside(this.realPath(root), declaration.fileName))) return undefined;
         }
         return declaration.fileName;
     }
 
     /** The nearest folder above a file that holds a `.git`; undefined when there is none. */
+    private realPath(p: string): string {
+        try { return fs.realpathSync(p); } catch { return p; }
+    }
+
+    /**
+     * Where an import of a package linked into node_modules (a workspace
+     * package) would find the file, when the link points into the repository:
+     * `@app/core/sub` is `<real folder of @app/core>/sub`. A file added there
+     * later is then found through importWords like any other.
+     */
+    private linkedPackagePath(specifier: string, fromDir: string): string | undefined {
+        const parts = specifier.split('/');
+        const name = specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+        if (!name || name.startsWith('.')) return undefined;
+        const rest = parts.slice(name.split('/').length).join('/');
+        for (let dir = fromDir; ; dir = path.dirname(dir)) {
+            const link = path.join(dir, 'node_modules', name);
+            const stat = fs.lstatSync(link, { throwIfNoEntry: false });
+            if (stat) {
+                if (!stat.isSymbolicLink()) return undefined;
+                const real = this.realPath(link);
+                const root = this.repositoryRoot(fromDir);
+                if (!root || !(isInside(root, real) || isInside(this.realPath(root), real))) return undefined;
+                return path.join(real, rest);
+            }
+            if (path.dirname(dir) === dir) return undefined;
+        }
+    }
+
     private repositoryRoot(dir: string): string | undefined {
         const known = this.rootByDir.get(dir);
         if (known !== undefined) return known ?? undefined;
@@ -934,7 +1019,29 @@ export class TypeScriptParser implements CodeParser {
     private resolveAlias(symbol: ts.Symbol): ts.Symbol {
         if (!(symbol.flags & ts.SymbolFlags.Alias) || !this.typeChecker) return symbol;
         const target = this.typeChecker.getAliasedSymbol(symbol);
-        return target.declarations?.length ? target : symbol;
+        if (!target.declarations?.length) return symbol;
+        // The modules the name was imported or re-exported through (an `index`
+        // that says `export * from './x'`) are why it reached this file.
+        const final = target.declarations[0].getSourceFile().fileName;
+        const seen = new Set<ts.Symbol>();
+        for (let step: ts.Symbol | undefined = symbol; step && step.flags & ts.SymbolFlags.Alias && !seen.has(step);
+            step = this.typeChecker.getImmediateAliasedSymbol(step)) {
+            seen.add(step);
+            for (const declaration of step.declarations ?? []) {
+                const from = ts.findAncestor(declaration, n => ts.isImportDeclaration(n) || ts.isExportDeclaration(n));
+                const specifier = from && (from as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier;
+                const module = specifier && this.typeChecker.getSymbolAtLocation(specifier)?.declarations?.[0];
+                if (module && ts.isSourceFile(module) && module.fileName !== final) this.passThrough(module.fileName);
+            }
+        }
+        return target;
+    }
+
+    /** Notes a file, other than the one being parsed and the final target, that a resolution went through. */
+    private passThrough(fileName: string): void {
+        const file = this.program?.getSourceFile(fileName);
+        if (/(^|\/)node_modules\//.test(fileName) || (file && this.program!.isSourceFileDefaultLibrary(file))) return;
+        this.throughFiles.add(fileName);
     }
 
     private resolveCall(node: ts.Node, callee: ts.Node, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
@@ -942,10 +1049,8 @@ export class TypeScriptParser implements CodeParser {
         const symbol = found && this.resolveAlias(found);
         const callSiteLine = sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1;
         let namesNode = false;
-        let constantValue = false;
         if (symbol) {
             const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
-            constantValue = !!declaration && this.holdsOneKnownValue(declaration);
             if (declaration && !isLocalValue(declaration)) {
                 const targetFile = declaration.getSourceFile().fileName;
                 const targetQName = toCanonical(this.getName(symbol));
@@ -963,7 +1068,8 @@ export class TypeScriptParser implements CodeParser {
         }
         // What the name stands for is not a symbol (`const { run } = await import('./x.mjs')`,
         // `const log = makeLogger()`), but the compiler knows which function it is.
-        const target = namesNode || !constantValue || !ts.isCallExpression(node) ? undefined : this.calledFunction(callee);
+        const found2 = symbol && (symbol.valueDeclaration || symbol.declarations?.[0]);
+        const target = namesNode || !found2 || !ts.isCallExpression(node) ? undefined : this.followedFunction(found2);
         if (target) {
             edges.push({
                 from_qname: fromQName,
@@ -977,44 +1083,145 @@ export class TypeScriptParser implements CodeParser {
     }
 
     /**
-     * Whether a name's type tells which function it holds, with no other
-     * possibility behind the type (a union of functions can be reduced to one of
-     * them): a `const`, or a name destructured from one, that is initialized by
-     * `import()` / `require()` (a module's own export), or by a call of a
-     * function that returns one value. A `let`, a parameter, a conditional or
-     * anything else can hold another function of the same type.
+     * The function a name stands for, found by following the value through the
+     * syntax tree rather than by its type (a union of two functions of one type
+     * is reduced to one of them, so the type names a function the value may not
+     * be). The steps are: a `const` to its initializer, a destructured name to
+     * its property of the initializer, a call to the one value its function
+     * returns, an object literal to the property, an identifier to its `const`
+     * or function declaration, and `import()` / `require()` to the module's
+     * export. Anything that could supply another value ends the walk with no
+     * answer: a conditional, a logical operator, a `let`, a parameter, a spread
+     * or computed key after the property, a default value, a function with
+     * several returns.
      */
-    private holdsOneKnownValue(declaration: ts.Node): boolean {
-        let node: ts.Node = declaration;
-        while (ts.isBindingElement(node) || ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) node = node.parent;
-        if (!ts.isVariableDeclaration(node) || !(ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const)) return false;
-        let init: ts.Node | undefined = node.initializer;
-        while (init && (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init) || ts.isNonNullExpression(init))) init = init.expression;
-        if (!init || !ts.isCallExpression(init)) return false;
-        if (init.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(init.expression) && init.expression.text === 'require')) return true;
-        const factory = this.typeChecker?.getResolvedSignature(init)?.declaration;
-        return !!factory && ts.isFunctionLike(factory) && returnsOneValue(factory as ts.FunctionLikeDeclaration);
+    private followedFunction(declaration: ts.Node): ts.Node | undefined {
+        const raw = this.followDeclaration(declaration, [], 0, new Set());
+        if (!raw) return undefined;
+        if (ts.isFunctionDeclaration(raw)) return raw.name ? raw : undefined;
+        if (ts.isMethodDeclaration(raw)) return ts.isClassLike(raw.parent) ? raw : undefined;
+        if (!ts.isArrowFunction(raw) && !ts.isFunctionExpression(raw)) return undefined;
+        const owner = functionOwner(raw);
+        return owner && definedFunction(owner) === raw ? owner : undefined;
     }
 
-    /**
-     * The one function an expression is, by its type: a single call signature
-     * (no overloads, no union) whose declaration is a function that is a symbol
-     * of the graph. A callee of another kind (a parameter typed by a function
-     * type, `any`) gives none.
-     */
-    private calledFunction(callee: ts.Node): ts.Node | undefined {
-        if (!this.typeChecker) return undefined;
-        const type = this.typeChecker.getTypeAtLocation(callee);
-        if (type.isUnion()) return undefined;
-        const signatures = type.getCallSignatures();
-        const declaration = signatures.length === 1 ? signatures[0].declaration : undefined;
-        if (!declaration) return undefined;
-        if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) return declaration;
-        if (ts.isArrowFunction(declaration) || ts.isFunctionExpression(declaration)) {
-            const owner = functionOwner(declaration);
-            return owner && definedFunction(owner) === declaration ? owner : undefined;
+    private followDeclaration(declaration: ts.Node, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {
+        if (depth > MAX_FOLLOW_DEPTH || active.has(declaration)) return undefined;
+        active.add(declaration);
+        try {
+            if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) {
+                return path.length === 0 && declaration.body ? declaration : undefined;
+            }
+            this.passThrough(declaration.getSourceFile().fileName);
+            if (ts.isVariableDeclaration(declaration)) {
+                if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
+                return this.follow(declaration.initializer, path, depth + 1, active, false);
+            }
+            if (ts.isBindingElement(declaration)) {
+                const segments: string[] = [];
+                let element: ts.Node = declaration;
+                while (ts.isBindingElement(element)) {
+                    const key = element.propertyName ?? element.name;
+                    if (element.dotDotDotToken || element.initializer || !ts.isObjectBindingPattern(element.parent)) return undefined;
+                    if (!ts.isIdentifier(key) && !ts.isStringLiteral(key)) return undefined;
+                    segments.unshift(key.text);
+                    element = element.parent.parent;
+                }
+                if (!ts.isVariableDeclaration(element)) return undefined;
+                if (!(ts.getCombinedNodeFlags(element) & ts.NodeFlags.Const) || !element.initializer) return undefined;
+                return this.follow(element.initializer, [...segments, ...path], depth + 1, active, false);
+            }
+            if (ts.isPropertyAssignment(declaration)) return this.follow(declaration.initializer, path, depth + 1, active, false);
+            if (ts.isShorthandPropertyAssignment(declaration)) {
+                const value = this.typeChecker?.getShorthandAssignmentValueSymbol(declaration);
+                const target = value && this.resolveAlias(value).declarations;
+                return target?.length === 1 ? this.followDeclaration(target[0], path, depth + 1, active) : undefined;
+            }
+            return undefined;
+        } finally {
+            active.delete(declaration);
         }
-        return undefined;
+    }
+
+    private follow(expr: ts.Expression, path: string[], depth: number, active: Set<ts.Node>, awaited: boolean): ts.FunctionLikeDeclaration | undefined {
+        if (depth > MAX_FOLLOW_DEPTH || active.has(expr) || !this.typeChecker) return undefined;
+        active.add(expr);
+        try {
+            if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAsExpression(expr)
+                || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) {
+                return this.follow(expr.expression, path, depth + 1, active, awaited);
+            }
+            if (ts.isAwaitExpression(expr)) {
+                let inner: ts.Expression = expr.expression;
+                while (ts.isParenthesizedExpression(inner) || ts.isNonNullExpression(inner)) inner = inner.expression;
+                if (ts.isCallExpression(inner) && inner.expression.kind === ts.SyntaxKind.ImportKeyword) {
+                    return this.exportOf(this.typeChecker.getTypeAtLocation(expr).getSymbol(), path, depth, active);
+                }
+                return this.follow(expr.expression, path, depth + 1, active, true);
+            }
+            if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return path.length === 0 ? expr : undefined;
+            if (ts.isIdentifier(expr)) {
+                const found = this.typeChecker.getSymbolAtLocation(expr);
+                const symbol = found && this.resolveAlias(found);
+                if (!symbol) return undefined;
+                if (symbol.flags & ts.SymbolFlags.ValueModule) return this.exportOf(symbol, path, depth, active);
+                const declarations = symbol.declarations;
+                if (!declarations?.length) return undefined;
+                // Overloads are several function declarations; any other name with
+                // several declarations (merged, reassigned) is not one value.
+                const one = declarations.length === 1 ? declarations[0] : declarations.every(ts.isFunctionDeclaration) ? declarations.find(d => (d as ts.FunctionDeclaration).body) : undefined;
+                return one ? this.followDeclaration(one, path, depth + 1, active) : undefined;
+            }
+            if (ts.isPropertyAccessExpression(expr)) {
+                if (!ts.isIdentifier(expr.name)) return undefined;
+                return this.follow(expr.expression, [expr.name.text, ...path], depth + 1, active, false);
+            }
+            if (ts.isObjectLiteralExpression(expr)) return this.followObject(expr, path, depth, active);
+            if (ts.isCallExpression(expr)) {
+                if (ts.isIdentifier(expr.expression) && expr.expression.text === 'require') {
+                    return this.exportOf(this.typeChecker.getTypeAtLocation(expr).getSymbol(), path, depth, active);
+                }
+                const factory = this.follow(expr.expression, [], depth + 1, active, false);
+                if (factory) this.passThrough(factory.getSourceFile().fileName);
+                if (!factory || !factory.body || factory.asteriskToken) return undefined;
+                const isAsync = !!ts.getModifiers(factory)?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
+                if (isAsync && !awaited) return undefined;
+                const returned = singleReturn(factory);
+                return returned ? this.follow(returned, path, depth + 1, active, false) : undefined;
+            }
+            return undefined;
+        } finally {
+            active.delete(expr);
+        }
+    }
+
+    private followObject(literal: ts.ObjectLiteralExpression, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {
+        if (path.length === 0) return undefined;
+        let found: ts.ObjectLiteralElementLike | undefined;
+        for (const property of literal.properties) {
+            // A later spread or computed key could replace the property.
+            if (ts.isSpreadAssignment(property) || (property.name && ts.isComputedPropertyName(property.name))) {
+                found = undefined;
+                continue;
+            }
+            const name = property.name;
+            if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name)) && name.text === path[0]) found = property;
+            else if (name && !ts.isIdentifier(name) && !ts.isStringLiteral(name) && !ts.isNumericLiteral(name)) found = undefined;
+        }
+        if (!found) return undefined;
+        return this.followDeclaration(found, path.slice(1), depth + 1, active);
+    }
+
+    private exportOf(moduleSymbol: ts.Symbol | undefined, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {
+        if (!moduleSymbol || !this.typeChecker || path.length === 0) return undefined;
+        const exported = this.typeChecker.getExportsOfModule(moduleSymbol).filter(s => s.name === path[0]);
+        if (exported.length !== 1) return undefined;
+        const symbol = this.resolveAlias(exported[0]);
+        const home = moduleSymbol.declarations?.[0]?.getSourceFile();
+        const terminal = symbol.declarations?.length === 1 && (ts.isFunctionDeclaration(symbol.declarations[0]) || ts.isMethodDeclaration(symbol.declarations[0]));
+        if (home && !terminal) this.passThrough(home.fileName);
+        if (symbol.flags & ts.SymbolFlags.ValueModule) return this.exportOf(symbol, path.slice(1), depth + 1, active);
+        return symbol.declarations?.length === 1 ? this.followDeclaration(symbol.declarations[0], path.slice(1), depth + 1, active) : undefined;
     }
 
     private createNode(

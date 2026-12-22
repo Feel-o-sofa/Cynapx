@@ -172,6 +172,9 @@ function importNames(file: string): string[] {
 /** The key under which unresolved_refs keeps a word of an import statement: no symbol has a slash in its name. */
 const importKey = (word: string) => `import/${word}`;
 
+/** The key for a file a resolution of another file went through (DeltaGraph.resolvedThrough). */
+const throughKey = (key: string) => `through/${key}`;
+
 type BatchResult =
     | { event: FileChangeEvent; delta: DeltaGraph; status: 'success' }
     | { event: FileChangeEvent; status: 'skipped' }
@@ -592,11 +595,15 @@ export class UpdatePipeline {
         for (const { file_path, commit } of configFiles) {
             if (!inBatch.has(toCanonical(file_path))) dependents.set(toCanonical(file_path), { event: 'MODIFY', file_path, commit });
         }
+        const through = new Set<string>();
         for (const res of results) {
             if (res.status !== 'success') continue;
             const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
             const paths = this.pathsOf(res.event.file_path);
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
+            // A file that was there and changed may hold another value now than the
+            // one a caller resolved through it, with every symbol still in place.
+            if (stored.length > 0) through.add(throughKey(importPathKey(res.event.file_path)));
             const storedKeys = new Set(stored.map(symbolKey));
             if (stored.length === 0 && res.event.event !== 'DELETE') {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
@@ -635,7 +642,7 @@ export class UpdatePipeline {
                 dependents.set(key, { event: 'MODIFY', file_path: edge.from_file, commit });
             }
         }
-        for (const file_path of this.filesWaitingFor(appeared)) {
+        for (const file_path of this.filesWaitingFor(new Set([...appeared, ...through]))) {
             const key = toCanonical(file_path);
             if (dependents.has(key) || inBatch.has(key)) continue;
             const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
@@ -801,7 +808,8 @@ export class UpdatePipeline {
                     }
                 }
             }
-            this.rekeyLegacyAnnotations(symbolCache.keys());
+            this.rekeyLegacyAnnotations(symbolCache.keys(), replaceAll);
+            if (replaceAll) this.db.prepare("INSERT OR REPLACE INTO index_metadata (key, value) VALUES ('heading_slug_rule', 'unicode')").run();
             recordConfigChanges(this.db, configChanges);
             this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
@@ -814,6 +822,7 @@ export class UpdatePipeline {
                 const unresolved = new Set<string>();
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
+                    for (const key of res.delta.resolvedThrough ?? []) unresolved.add(throughKey(key));
                     const imports = this.withPackageExports(importedFiles(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
@@ -881,7 +890,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1169,7 +1178,7 @@ export class UpdatePipeline {
      * exactly one new member claims it: when two types had a same-named member,
      * the old name was shared and which one was meant is unknown.
      */
-    private rekeyLegacyAnnotations(createdQNames: Iterable<string>): void {
+    private rekeyLegacyAnnotations(createdQNames: Iterable<string>, rebuilding = false): void {
         const annotated = this.db.prepare('SELECT 1 FROM annotations LIMIT 1').get();
         if (!annotated) return;
         createdQNames = [...createdQNames]; // read twice, and callers pass an iterator
@@ -1189,7 +1198,9 @@ export class UpdatePipeline {
             rekey.run(qnames[0], legacy);
         }
         this.rekeyDroppedScopes(createdQNames, rekey);
-        this.rekeyLegacyHeadings(createdQNames, rekey);
+        // Only when the whole index is built again, as the upgrade does: afterwards an
+        // annotation under a slug whose heading was deleted must not move to another one.
+        if (rebuilding) this.rekeyLegacyHeadings(createdQNames, rekey);
     }
 
     /**

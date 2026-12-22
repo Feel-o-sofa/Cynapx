@@ -22,9 +22,11 @@ const RESOLUTION_KEYS = ['baseUrl', 'paths', 'pathsBasePath', 'rootDirs', 'modul
 
 interface LoadedConfig {
     resolution: ResolutionConfig;
-    /** Directories (absolute, '/' separators) the config includes; an empty list means everything under its folder. */
-    includes: string[];
-    excludes: string[];
+    /** The config's own folder (absolute, '/' separators, in the form `matchable` gives). */
+    dir: string;
+    /** What the config's `include` patterns match; an empty list means everything under its folder. */
+    includes: RegExp[];
+    excludes: RegExp[];
     files: string[] | undefined;
     references: string[];
 }
@@ -41,14 +43,30 @@ const parseHost: ts.ParseConfigFileHost = {
 
 const slash = (p: string) => p.replace(/\\/g, '/');
 
+/** Modification time and size, like the parser's own check of a script: a rewrite within one clock tick still shows. */
 function stampOf(files: string[]): string {
-    return files.map(f => fs.statSync(f, { throwIfNoEntry: false })?.mtimeMs ?? 'missing').join(':');
+    return files.map(f => {
+        const stat = fs.statSync(f, { throwIfNoEntry: false });
+        return stat ? `${stat.mtimeMs}/${stat.size}` : 'missing';
+    }).join(':');
 }
 
-/** The directory part of a glob such as `src/**\/*.ts`: what comes before the first wildcard. */
-function globDirectory(configDir: string, pattern: string): string {
-    const literal = slash(pattern).split('/').filter((_, i, all) => !all.slice(0, i + 1).some(s => /[*?]/.test(s)));
-    return slash(path.resolve(configDir, ...literal));
+/** A path as compared with others: where the file system ignores case, so does the comparison. */
+const matchable = (p: string) => (process.platform === 'win32' ? slash(p).toLowerCase() : slash(p));
+
+/**
+ * What an `include` or `exclude` entry of a config matches, as TypeScript reads
+ * it: `*` is any run of characters within a folder name, `?` one character,
+ * `**\/` any number of folders, and an entry that names a folder (or a file)
+ * matches what is under it.
+ */
+function specMatcher(configDir: string, pattern: string): RegExp {
+    const full = slash(path.resolve(configDir, pattern));
+    const body = full.replace(/\/$/, '').split('/').map(part => {
+        if (part === '**') return '(?:[^/]+/)*';
+        return part.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '/';
+    }).join('').replace(/\/$/, '');
+    return new RegExp(`^${body}(?:/.*)?$`, process.platform === 'win32' ? 'i' : '');
 }
 
 /**
@@ -66,7 +84,7 @@ function aliasCandidates(specifier: string, baseUrl: string | undefined, pathsBa
         const matches = star < 0 ? specifier === pattern : specifier.length >= pattern.length - 1 && specifier.startsWith(prefix) && specifier.endsWith(suffix);
         if (!matches) continue;
         const captured = star < 0 ? '' : specifier.slice(prefix.length, specifier.length - suffix.length);
-        for (const target of targets) out.push(path.resolve(baseUrl ?? pathsBase, target.replace('*', captured)));
+        for (const target of targets) out.push(path.resolve(baseUrl ?? pathsBase, target.replace('*', () => captured)));
     }
     if (baseUrl !== undefined) out.push(path.resolve(baseUrl, specifier));
     return out;
@@ -105,13 +123,13 @@ export class TypeScriptConfigs {
 
     /** The settings for a file, or the fixed options when no config near it asks for anything. */
     forFile(filePath: string): ResolutionConfig {
-        const file = slash(path.resolve(filePath));
-        const nearest = this.nearestConfig(path.dirname(file));
+        const file = matchable(path.resolve(filePath));
+        const nearest = this.nearestConfig(path.dirname(path.resolve(filePath)));
         const loaded = nearest ? this.load(nearest) : null;
         if (!nearest || !loaded) return this.fixed;
         // A solution-style config (Vite's tsconfig.json with `files: []`) leaves the work to its references.
         for (const candidate of [loaded, ...loaded.references.map(r => this.load(r))]) {
-            if (candidate && this.covers(candidate, nearest, file)) return candidate.resolution;
+            if (candidate && this.covers(candidate, file)) return candidate.resolution;
         }
         return loaded.resolution;
     }
@@ -131,10 +149,11 @@ export class TypeScriptConfigs {
         return found;
     }
 
-    private covers(config: LoadedConfig, configFile: string, file: string): boolean {
-        if (config.files && config.includes.length === 0) return config.files.includes(file);
-        if (config.excludes.some(e => inside(e, file))) return false;
-        return config.includes.length === 0 ? inside(slash(path.dirname(configFile)), file) : config.includes.some(i => inside(i, file));
+    private covers(config: LoadedConfig, file: string): boolean {
+        if (config.files?.includes(file)) return true;
+        if (config.files && config.includes.length === 0) return false;
+        if (config.excludes.some(e => e.test(file))) return false;
+        return config.includes.length === 0 ? inside(config.dir, file) : config.includes.some(i => i.test(file));
     }
 
     private load(configFile: string): LoadedConfig | null {
@@ -154,8 +173,8 @@ export class TypeScriptConfigs {
         const options = parsed.options as unknown as Record<string, unknown>;
         const picked: Record<string, unknown> = {};
         for (const key of RESOLUTION_KEYS) if (options[key] !== undefined) picked[key] = options[key];
-        const hasResolution = picked.baseUrl !== undefined || picked.paths !== undefined || picked.rootDirs !== undefined;
-                const raw = (parsed.raw ?? {}) as { include?: string[]; exclude?: string[]; files?: string[]; references?: Array<{ path: string }> };
+        const hasResolution = picked.baseUrl !== undefined || picked.paths !== undefined || picked.rootDirs !== undefined || picked.moduleSuffixes !== undefined;
+        const raw = (parsed.raw ?? {}) as { include?: string[]; exclude?: string[]; files?: string[]; references?: Array<{ path: string }> };
         const extended = ((parsed.options.configFile as ts.TsConfigSourceFile | undefined)?.extendedSourceFiles ?? []).map((f: string) => path.resolve(f));
         const config: LoadedConfig = {
             resolution: hasResolution
@@ -166,9 +185,10 @@ export class TypeScriptConfigs {
                         (picked.pathsBasePath as string | undefined) ?? dir, picked.paths as Record<string, string[]> | undefined),
                 }
                 : this.fixed,
-            includes: (raw.include ?? []).map(p => globDirectory(dir, p)),
-            excludes: (raw.exclude ?? ['node_modules']).map(p => globDirectory(dir, p)),
-            files: raw.files?.map(f => slash(path.resolve(dir, f))),
+            dir: matchable(dir),
+            includes: (raw.include ?? []).map(p => specMatcher(dir, p)),
+            excludes: (raw.exclude ?? ['node_modules']).map(p => specMatcher(dir, p)),
+            files: raw.files?.map(f => matchable(path.resolve(dir, f))),
             references: (raw.references ?? []).map(r => {
                 const target = path.resolve(dir, r.path);
                 return fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() ? path.join(target, 'tsconfig.json') : target;
