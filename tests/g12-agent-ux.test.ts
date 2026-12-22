@@ -8,6 +8,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
 import { MarkdownParser } from '../src/indexer/markdown-parser';
+import { TreeSitterParser } from '../src/indexer/tree-sitter-parser';
 import { RemediationEngine } from '../src/graph/remediation-engine';
 import { toCanonical } from '../src/utils/paths';
 
@@ -269,5 +270,48 @@ describe('G12 Item 4: Symbol not found returns up to 5 candidates without auto-s
         const none = await executeTool('analyze_impact', { qualified_name: 'completely_missing_xyz_999' }, h.deps);
         expect(none.isError).toBe(true);
         expect(none.content[0].text).toContain('search_symbols');
+    });
+});
+
+describe('G12 Item 5: Python PEP 257 docstring extraction', () => {
+    let dir: string;
+    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-g12-py-')); });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+    it('extracts Python body docstring over preceding divider comment and ignores divider-only comments', async () => {
+        const pyPath = path.join(dir, 'llm.py');
+        fs.writeFileSync(pyPath, [
+            'class LLMService:',
+            '    # ------------------------------------------------------------------',
+            '    async def translate(self, text: str) -> str:',
+            '        """Translate a single text string."""',
+            '        return text',
+            '',
+            '    # ==================================================================',
+            '    def divider_only(self):',
+            '        return 1',
+            '',
+            '    # Helpful fallback comment',
+            '    def comment_only(self):',
+            '        return 2',
+            '',
+        ].join('\n'), 'utf8');
+
+        const parser = new TreeSitterParser();
+        const delta = await parser.parse(pyPath, 'abc', 1);
+        const byName = (suffix: string) => delta.nodes.find(n => n.qualified_name.toLowerCase().endsWith(suffix));
+
+        expect(byName('#llmservice.translate')?.docstring).toBe('Translate a single text string.');
+        expect(byName('#llmservice.divider_only')?.docstring).toBeUndefined();
+        expect(byName('#llmservice.comment_only')?.docstring).toBe('Helpful fallback comment');
+    });
+
+    it('leaves non-Python leading comment docstrings unchanged', async () => {
+        const goPath = path.join(dir, 'util.go');
+        fs.writeFileSync(goPath, 'package util\n\n// Greet returns a greeting.\nfunc Greet() string { return "hi" }\n', 'utf8');
+        const parser = new TreeSitterParser();
+        const delta = await parser.parse(goPath, 'abc', 1);
+        const fn = delta.nodes.find(n => n.qualified_name.toLowerCase().endsWith('#greet'));
+        expect(fn?.docstring).toBe('Greet returns a greeting.');
     });
 });

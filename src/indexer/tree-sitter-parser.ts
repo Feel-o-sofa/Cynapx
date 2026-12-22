@@ -715,6 +715,18 @@ export class TreeSitterParser implements CodeParser {
      * for a captured definition node. Captured as "intent" for the knowledge base (P1).
      */
     private extractTreeSitterDocstring(captureNode: Parser.SyntaxNode, provider?: LanguageProvider): string | undefined {
+        // Python (PEP 257): prefer the body's leading string literal over a preceding `#` comment.
+        if (provider?.languageName === 'python') {
+            const body = captureNode.childForFieldName('body');
+            const firstStmt = body?.firstNamedChild;
+            if (firstStmt?.type === 'expression_statement') {
+                const str = firstStmt.firstNamedChild;
+                if (str?.type === 'string') {
+                    const raw = str.text.replace(/^[rRuUfFbB]{0,2}(?:"""|'''|"|')|(?:"""|'''|"|')$/g, '').trim();
+                    if (raw) return raw;
+                }
+            }
+        }
         // Look for an immediately preceding comment node (sibling)
         const prev = captureNode.previousNamedSibling;
         if (prev && (prev.type === 'comment' || prev.type === 'block_comment'
@@ -727,6 +739,10 @@ export class TreeSitterParser implements CodeParser {
                 text = prev.text
                     .replace(/^\/\*\*?|\*\/$|^\/\/\/?|^#+\s?|^\s*\*\s?/gm, '')
                     .trim();
+            }
+            // Ignore section-divider comments (e.g. `# ------`) in Python.
+            if (provider?.languageName === 'python' && /^[-=_*#~─━]{3,}$/.test(text)) {
+                return undefined;
             }
             return text || undefined;
         }
