@@ -132,3 +132,53 @@ describe('package re-exports', () => {
         expect(out).toContain('ui/app.py#app.click -> ui/mixins/processing_mixin.py#processingmixin.on_change');
     });
 });
+
+describe('aliases next to other bindings', () => {
+    const mods = {
+        'pkg/__init__.py': '',
+        'pkg/config.py': 'def load():\n    return 1\n',
+        'pkg/a/__init__.py': '',
+        'pkg/a/b.py': 'def f():\n    return 2\n',
+    };
+
+    it('`import a.b as c` calls into b', async () => {
+        const out = await calls({ ...mods, 'main.py': 'import pkg.a.b as c\n\ndef run():\n    return c.f()\n' });
+        expect(out).toContain('main.py#run -> pkg/a/b.py#f');
+    });
+
+    it('a `global` alias that the function only reads is still the module', async () => {
+        const out = await calls({ ...mods, 'main.py': 'from pkg import config as cfg\n\ndef run():\n    global cfg\n    return cfg.load()\n' });
+        expect(out).toContain('main.py#run -> pkg/config.py#load');
+    });
+
+    it('a `global` alias that the function reassigns is not followed', async () => {
+        const out = await calls({ ...mods, 'main.py': 'from pkg import config as cfg\n\ndef run():\n    global cfg\n    cfg = object()\n    return cfg.load()\n' });
+        expect(out.filter(e => e.includes('config.py#load'))).toEqual([]);
+    });
+
+    it('a class attribute of the same name does not hide the module from a method', async () => {
+        const out = await calls({ ...mods, 'main.py': 'from pkg import config as cfg\n\nclass K:\n    cfg = 1\n\n    def run(self):\n        return cfg.load()\n' });
+        expect(out).toContain('main.py#k.run -> pkg/config.py#load');
+    });
+});
+
+describe('a bare call of a name the caller binds', () => {
+    const lib = { 'lib.py': 'def atom_names(tag):\n    return [tag]\n' };
+
+    it('a module-level lambda is not the imported function of that name', async () => {
+        const out = await calls({ ...lib, 'main.py': 'from lib import atom_names\n\natom_names = lambda tag: [tag, tag]\n\ndef run():\n    return atom_names("x")\n' });
+        expect(out.filter(e => e.includes('lib.py#atom_names'))).toEqual([]);
+    });
+
+    it('a parameter or local of that name is not the imported function', async () => {
+        const out = await calls({ ...lib, 'main.py': 'from lib import atom_names\n\ndef a(atom_names):\n    return atom_names("x")\n\ndef b():\n    atom_names = list\n    return atom_names("x")\n' });
+        expect(out.filter(e => e.includes('lib.py#atom_names'))).toEqual([]);
+    });
+
+    it('a nested def of that name is the caller\'s own function; an unshadowed call still reaches the import', async () => {
+        const out = await calls({ ...lib, 'main.py': 'from lib import atom_names\n\ndef a():\n    def atom_names(tag):\n        return tag\n    return atom_names("x")\n\ndef b():\n    return atom_names("x")\n' });
+        expect(out).toContain('main.py#a -> main.py#a.atom_names');
+        expect(out).toContain('main.py#b -> lib.py#atom_names');
+        expect(out).not.toContain('main.py#a -> lib.py#atom_names');
+    });
+});

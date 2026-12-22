@@ -431,3 +431,97 @@ describe('a tsconfig change resolves the files under it again', () => {
         expect(parsed).toContain('app.ts');
     });
 });
+
+describe('Python imports found by path or through a package', () => {
+    const importer = { 'tests/test_llm.py': 'from app.services import llm\n\ndef test_make():\n    return llm.make()\n' };
+    const llm = 'server/app/services/llm.py';
+    const llmText = 'def make():\n    return 1\n';
+    const callEdges = (db: any) => db.prepare(`SELECT f.qualified_name f, t.qualified_name t FROM edges e
+        JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'calls'`).all().length;
+
+    it('a file created right after the first sync is found', async () => {
+        write({ ...importer, 'server/app/services/other.py': 'x = 1\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ [llm]: llmText }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a second file with the same path takes the edge away; deleting it brings the edge back', async () => {
+        write({ ...importer, [llm]: llmText }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        write({ 'other/app/services/llm.py': llmText }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+        fs.rmSync(path.join(dir, 'other/app/services/llm.py')); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('with two files, deleting one makes the other the answer', async () => {
+        write({ ...importer, [llm]: llmText, 'other/app/services/llm.py': llmText }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(0);
+        fs.rmSync(path.join(dir, llm)); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a file moved to another folder is followed', async () => {
+        write({ ...importer, [llm]: llmText }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.mkdirSync(path.join(dir, 'srv/app/services'), { recursive: true });
+        git('mv', llm, 'srv/app/services/llm.py'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    const pkgFiles = {
+        'pkg/__init__.py': '',
+        'pkg/mod.py': 'def helper():\n    return 1\n',
+        'use.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+    };
+    it('a package that starts to export a name gives its importers the edge, and loses it again', async () => {
+        write(pkgFiles); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(0);
+        write({ 'pkg/__init__.py': 'from .mod import helper\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+        write({ 'pkg/__init__.py': '' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('the same through two levels of packages', async () => {
+        write({
+            'pkg/__init__.py': 'from .sub import helper\n',
+            'pkg/sub/__init__.py': '',
+            'pkg/sub/impl.py': 'def helper():\n    return 1\n',
+            'use.py': 'from pkg import helper\n\ndef run():\n    return helper()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'pkg/sub/__init__.py': 'from .impl import helper\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+        write({ 'pkg/sub/__init__.py': '' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(callEdges(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});

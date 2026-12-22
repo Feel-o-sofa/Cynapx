@@ -618,6 +618,13 @@ function hasAncestorOfType(node: Parser.SyntaxNode, types: ReadonlySet<string>):
     return false;
 }
 
+/** The names an assignment target binds: `a`, `a, b`, `(a, *b)`; not the `a` of `a.x = 1` or `f().x = 1`. */
+function boundIdentifiers(target: Parser.SyntaxNode): Parser.SyntaxNode[] {
+    if (target.type === 'identifier') return [target];
+    if (!['pattern_list', 'tuple_pattern', 'list_pattern', 'list_splat_pattern', 'parenthesized_expression'].includes(target.type)) return [];
+    return target.namedChildren.flatMap(boundIdentifiers);
+}
+
 function hasErrorAncestor(node: Parser.SyntaxNode): boolean {
     for (let p = node.parent; p; p = p.parent) if (p.type === 'ERROR') return true;
     return false;
@@ -1052,6 +1059,16 @@ export class TreeSitterParser implements CodeParser {
                 if (name && alias && alias !== name) importAliases.set(alias, name);
             }
         }
+        // Python names the file binds to a value outside any function or class (`ok = lambda b: ...`,
+        // `w = lines.append`): a call of one is a call of that value, not of a same-named function elsewhere.
+        const moduleBound = new Set<string>();
+        if (provider.languageName === 'python') {
+            for (const target of tree.rootNode.descendantsOfType(['assignment', 'for_statement', 'augmented_assignment'])) {
+                if (hasAncestorOfType(target, new Set(['function_definition', 'class_definition']))) continue;
+                const left = target.childForFieldName('left');
+                for (const id of left ? boundIdentifiers(left) : []) moduleBound.add(id.text);
+            }
+        }
         const boundNamesCache = new Map<number, Set<string>>();
         const boundNamesOf = (defNode: Parser.SyntaxNode): Set<string> => {
             let names = boundNamesCache.get(defNode.id);
@@ -1064,7 +1081,7 @@ export class TreeSitterParser implements CodeParser {
                 }
                 for (const target of defNode.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'augmented_assignment'])) {
                     const left = target.childForFieldName('left') ?? target.childForFieldName('name');
-                    for (const id of left ? (left.type === 'identifier' ? [left] : left.descendantsOfType('identifier')) : []) names.add(id.text);
+                    for (const id of left ? boundIdentifiers(left) : []) names.add(id.text);
                 }
                 // `import x as A` inside the function is the alias itself, not a rebinding.
                 for (const alias of defNode.descendantsOfType(['as_pattern_target', 'function_definition', 'class_definition'])) {
@@ -1133,6 +1150,10 @@ export class TreeSitterParser implements CodeParser {
                     if (callee.qualifier === undefined) {
                         if (!isReceiverQualifiedCall(targetNode)) {
                             localTarget = sameSpelling(resolveLocal(callee.name.toLowerCase(), fromQName), callee.name);
+                            // Python: a parameter, a local or a module variable of that name is the value
+                            // it holds; a nested def has its own node and was found above.
+                            if (!localTarget && provider.languageName === 'python'
+                                && ((callerNode && boundNamesOf(callerNode).has(callee.name)) || moduleBound.has(callee.name))) continue;
                             // Java `shared()` in a subclass: an inherited member.
                             const owner = callerNode ? ownerOf(callerNode) : undefined;
                             if (!localTarget && provider.implicitMemberCalls && owner?.name) {
@@ -1212,7 +1233,7 @@ export class TreeSitterParser implements CodeParser {
                         for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) { if (!IMPORT_KEYWORDS.has(word)) importWords.add(word); }
                     }
                     if (provider.resolveImport) {
-                        provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath);
+                        provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath, version);
                     }
                 }
             }

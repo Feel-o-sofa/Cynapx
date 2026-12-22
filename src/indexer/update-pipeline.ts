@@ -580,6 +580,25 @@ export class UpdatePipeline {
             if (stored.length === 0 && res.event.event !== 'DELETE') {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
             }
+            // Python picks a module by its path when exactly one file has it: one of two
+            // being deleted makes the other the answer, which no importer has seen.
+            if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path)) {
+                for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
+            }
+            // What a package `__init__.py` imports is in its importers' scope (withPackageExports):
+            // their calls resolve differently when it changes, though they do not.
+            if (PACKAGE_INIT.test(toCanonical(res.event.file_path))) {
+                const before = this.storedImportsOf(toCanonical(res.event.file_path));
+                const after = res.event.event === 'DELETE' ? new Set<string>() : importedFiles(res.delta);
+                if (before.size !== after.size || [...before].some(f => !after.has(f))) {
+                    for (const file_path of this.packageImporters(toCanonical(res.event.file_path))) {
+                        const key = toCanonical(file_path);
+                        if (dependents.has(key) || inBatch.has(key)) continue;
+                        const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
+                        if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+                    }
+                }
+            }
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
             }
@@ -1401,10 +1420,39 @@ export class UpdatePipeline {
     private ownImportsOf(file: string): ReadonlySet<string> {
         const fromBatch = this.batchImports.get(file);
         if (fromBatch) return fromBatch;
+        return this.storedImportsOf(file);
+    }
+
+    /** The files a file imports according to the stored `depends_on` edges. */
+    private storedImportsOf(file: string): Set<string> {
         return new Set((this.db.prepare(`
             SELECT t.qualified_name AS q FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
+    }
+
+    /**
+     * The files that import a package, and those that import them while they are
+     * packages themselves (a re-export through two levels), up to three deep.
+     */
+    private packageImporters(init: string): string[] {
+        const found = new Set<string>();
+        let frontier = [init];
+        for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+            const next: string[] = [];
+            for (const target of frontier) {
+                const rows = this.db.prepare(`
+                    SELECT f.file_path AS file_path FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+                    WHERE e.edge_type = 'depends_on' AND t.qualified_name = ?`).all(target) as { file_path: string }[];
+                for (const { file_path } of rows) {
+                    if (found.has(file_path)) continue;
+                    found.add(file_path);
+                    if (PACKAGE_INIT.test(toCanonical(file_path))) next.push(toCanonical(file_path));
+                }
+            }
+            frontier = next;
+        }
+        return [...found];
     }
 
     /**

@@ -109,11 +109,11 @@ function pySourceRoots(absFilePath: string): string[] {
 /** Directories that hold installed or generated code, never the project's own modules. */
 const SKIPPED_DIRS = new Set(['node_modules', 'venv', 'env', '__pycache__', 'site-packages', 'dist', 'build', 'target']);
 const MAX_PROJECT_PY_FILES = 20000;
-const PROJECT_FILES_TTL_MS = 30_000;
-const projectFileCache = new Map<string, { at: number; files: Map<string, string[]> }>();
+/** One walk per project and batch: `version` is new for every batch, so a file created since the last one is seen. */
+const projectFileCache = new Map<string, { version: number | undefined; files: Map<string, string[]> }>();
 
 /** The project's `.py` files by module name (`llm` for `llm.py` and for `llm/__init__.py`), found under the nearest ancestor with a `.git`. */
-function projectModules(absFilePath: string): { root: string; files: Map<string, string[]> } | undefined {
+function projectModules(absFilePath: string, version: number | undefined): { root: string; files: Map<string, string[]> } | undefined {
     let root = path.dirname(absFilePath);
     while (!fs.existsSync(path.join(root, '.git'))) {
         const up = path.dirname(root);
@@ -121,7 +121,7 @@ function projectModules(absFilePath: string): { root: string; files: Map<string,
         root = up;
     }
     const cached = projectFileCache.get(root);
-    if (cached && Date.now() - cached.at < PROJECT_FILES_TTL_MS) return { root, files: cached.files };
+    if (cached && version !== undefined && cached.version === version) return { root, files: cached.files };
     const files = new Map<string, string[]>();
     let count = 0;
     const walk = (dir: string): void => {
@@ -142,7 +142,7 @@ function projectModules(absFilePath: string): { root: string; files: Map<string,
         }
     };
     walk(root);
-    projectFileCache.set(root, { at: Date.now(), files });
+    projectFileCache.set(root, { version, files });
     return { root, files };
 }
 
@@ -153,10 +153,10 @@ function projectModules(absFilePath: string): { root: string; files: Map<string,
  * module path. A dotted name must match its whole path; a plain name is taken
  * only in a file that edits sys.path. Two candidates mean no edge.
  */
-function resolvePyImportBySuffix(moduleName: string, importedNames: string[], root: Parser.SyntaxNode, absFilePath: string): string[] {
+function resolvePyImportBySuffix(moduleName: string, importedNames: string[], root: Parser.SyntaxNode, absFilePath: string, version: number | undefined): string[] {
     const segments = moduleName.split('.');
     if (segments.length === 1 && !/\bsys\.path\b/.test(root.text)) return [];
-    const project = projectModules(absFilePath);
+    const project = projectModules(absFilePath, version);
     if (!project) return [];
     const suffix = (names: string[]) => names.join('/');
     const matches = (names: string[]): string[] => (project.files.get(names[names.length - 1]) ?? [])
@@ -187,7 +187,8 @@ function resolvePyAbsoluteImport(
     fromQName: string,
     edges: RawCodeEdge[],
     absFilePath?: string,
-    tree?: Parser.SyntaxNode
+    tree?: Parser.SyntaxNode,
+    version?: number
 ): boolean {
     if (!absFilePath) return false;
     const found: string[] = [];
@@ -201,7 +202,7 @@ function resolvePyAbsoluteImport(
         for (const name of importedNames) found.push(...moduleFiles(path.join(target, name)));
         break;
     }
-    if (found.length === 0 && tree) found.push(...resolvePyImportBySuffix(moduleName, importedNames, tree, absFilePath));
+    if (found.length === 0 && tree) found.push(...resolvePyImportBySuffix(moduleName, importedNames, tree, absFilePath, version));
     for (const file of found) {
         edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false });
     }
@@ -223,7 +224,7 @@ export const pythonDescriptor: LanguageDescriptor = {
         'if_statement', 'elif_clause', 'for_statement', 'while_statement',
         'case_clause', 'except_clause', 'conditional_expression', 'boolean_operator'
     ],
-    resolveImport(node, fromQName, edges, captureName, absFilePath) {
+    resolveImport(node, fromQName, edges, captureName, absFilePath, version) {
         if (captureName === 'relation.inherits') {
             edges.push({ from_qname: fromQName, to_qname: node.text, edge_type: 'inherits', dynamic: false });
             return;
@@ -234,7 +235,7 @@ export const pythonDescriptor: LanguageDescriptor = {
                 const child = node.child(i)!;
                 const dotted = child.type === 'aliased_import' ? child.childForFieldName('name')
                     : child.type === 'dotted_name' ? child : null;
-                if (dotted && !resolvePyAbsoluteImport(dotted.text, [], fromQName, edges, absFilePath, node.tree.rootNode)) {
+                if (dotted && !resolvePyAbsoluteImport(dotted.text, [], fromQName, edges, absFilePath, node.tree.rootNode, version)) {
                     edges.push({ from_qname: fromQName, to_qname: `pypi:${dotted.text.split('.')[0]}`, edge_type: 'depends_on', dynamic: false });
                 }
             }
@@ -253,7 +254,7 @@ export const pythonDescriptor: LanguageDescriptor = {
                     const nameNode = child.type === 'aliased_import' ? child.childForFieldName('name') : child;
                     if (nameNode) importedNames.push(nameNode.text);
                 }
-                if (!resolvePyAbsoluteImport(moduleNode.text, importedNames, fromQName, edges, absFilePath, node.tree.rootNode)) {
+                if (!resolvePyAbsoluteImport(moduleNode.text, importedNames, fromQName, edges, absFilePath, node.tree.rootNode, version)) {
                     edges.push({ from_qname: fromQName, to_qname: `pypi:${moduleNode.text.split('.')[0]}`, edge_type: 'depends_on', dynamic: false });
                 }
             }
