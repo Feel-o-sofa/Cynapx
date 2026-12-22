@@ -6,6 +6,24 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-22 — a day of fixes found by use (phases 42 to 52)
+
+What changed is in `CHANGELOG.md`; this lists decisions and what is left. Work went into integration branches
+(`batch/2026-12-22-a`, `-b`), each with one CI run, because every push to master is installed PC-wide and re-indexes.
+
+- **Imports wait for their file.** `DeltaGraph.importWords` goes to `unresolved_refs` as `import/<word>`; TypeScript and
+  JavaScript use the whole path (`importPathKey`), since words such as `types` pass the limit of 200 waiting files.
+- **Type-only import cycles stay violations** of the built-in cycle rule: they are compile-time dependencies.
+- **A typed object literal with a function in it is a `class` node** that implements its type, so interface dispatch and
+  `find_dead_code` see its members. Typed plain data is not a symbol.
+- **Markdown is not a reference** for `find_dead_code`: documentation describes code, it does not call it.
+- **Tools that list everything are limited** (100 results; 50 violations) with a note that gives the full count.
+- **The TypeScript parser keeps parsed files for the life of a worker** (phase 50). Memory grows with the number of files
+  ever imported; a bound is under measurement.
+- Left: annotations on a Markdown heading with a non-ASCII title are found under the old and the new slug, but their
+  rows are not rewritten (`rekeyLegacyAnnotations`); Java and Kotlin imports across build modules, Rust `#[path]` and
+  `impl` for a type of another file are not resolved; symbols with the same name hide each other in `find_dead_code`.
+
 ## 2026-12-21 — the sidecar pools by the last token, with instructions (phase 41)
 
 - Plan, measurements and limits: `agent_docs/phase41-sidecar-pooling-plan.md` (inbox #33).
