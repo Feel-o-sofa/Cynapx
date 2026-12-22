@@ -9,6 +9,19 @@ import * as fs from 'fs';
 import { calculateChecksum } from '../utils/checksum';
 import { toCanonical } from '../utils/paths';
 
+/**
+ * Unicode-preserving slug for Markdown headings (`## 다음 세션 — 목표` → `다음-세션-목표`).
+ * Purely ASCII headings produce the exact same slug as before.
+ */
+export function markdownHeadingSlug(title: string): string {
+    return title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/(^-|-$)/g, '');
+}
+
+/** Previous ASCII-only heading slug, used to keep annotations attached across slug upgrades. */
+export function legacyAsciiHeadingSlug(title: string): string {
+    return title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+}
+
 export class MarkdownParser implements CodeParser {
     public supports(filePath: string): boolean {
         return filePath.endsWith('.md') || filePath.endsWith('.mdx');
@@ -44,7 +57,7 @@ export class MarkdownParser implements CodeParser {
             const header = h1 || h2;
             if (!header) continue;
             const title = header[1].trim();
-            const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+            const slug = markdownHeadingSlug(title) || `section-${i + 1}`;
             const qname = `${fileQname}#${slug}`;
             // Capture the section body: all lines until the next H1/H2 or EOF.
             const bodyLines: string[] = [];

@@ -92,14 +92,22 @@ export const getRecentChangesHandler: ToolHandler = {
             return { content: [{ type: 'text', text: 'No recent changes found. Run `backfill_history` first to populate commit history.' }] };
         }
 
+        const MAX_NODES_PER_COMMIT = 20;
         let text = `## Recent Changes\n`;
         for (const c of sorted) {
             const shortHash = c.info.hash.substring(0, 7);
             const dateStr = (c.info.date || '').slice(0, 10);
             text += `\n### [${shortHash}] "${c.info.message}" — ${c.info.author} (${dateStr})\n`;
-            for (const n of c.nodes) {
+            const shown = c.nodes.slice(0, MAX_NODES_PER_COMMIT);
+            for (const n of shown) {
                 text += `- \`${n.qualified_name}\` (${n.symbol_type})\n`;
             }
+            if (c.nodes.length > shown.length) {
+                text += `- ... and ${c.nodes.length - shown.length} more (${c.nodes.length} total)\n`;
+            }
+        }
+        if (commits.size > sorted.length) {
+            text += `\nShowing ${sorted.length} of ${commits.size} commits. Raise limit (at most 50) to see more.\n`;
         }
 
         return { content: [{ type: 'text', text }] };

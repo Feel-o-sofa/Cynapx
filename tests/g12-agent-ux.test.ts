@@ -7,6 +7,7 @@ import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
+import { MarkdownParser } from '../src/indexer/markdown-parser';
 import { toCanonical } from '../src/utils/paths';
 
 function makeHarness() {
@@ -93,5 +94,66 @@ describe('G12 Item 1: get_related_tests includes test-file callers separately fr
         const parsed = JSON.parse(res.content[0].text);
         expect(parsed.tests).toEqual([directTestQname]);
         expect(parsed.calling_tests).toEqual([pyTestFnQname]);
+    });
+});
+
+describe('G12 Item 2: get_recent_changes cap and non-ASCII Markdown slugs with annotation continuity', () => {
+    let h: ReturnType<typeof makeHarness>;
+    beforeEach(() => { h = makeHarness(); });
+    afterEach(() => { h.dispose(); });
+
+    it('caps per-commit symbols in get_recent_changes and reports total count', async () => {
+        const file = path.join(h.dir, 'big.py');
+        const canon = toCanonical(file);
+        const history = [{ hash: '1234567890abcdef', message: 'big refactor', author: 'dev', date: new Date().toISOString() }];
+        for (let i = 0; i < 30; i++) {
+            h.addNode(`${canon}#fn_${i}`, file, 'function', { history });
+        }
+
+        const res = await executeTool('get_recent_changes', {}, h.deps);
+        expect(res.isError).toBeUndefined();
+        const text = res.content[0].text;
+        expect(text).toContain('... and 10 more (30 total)');
+        expect(text).toContain('#fn_0');
+        expect(text).toContain('#fn_19');
+        expect(text).not.toContain('#fn_20');
+    });
+
+    it('preserves non-ASCII characters in Markdown section slugs and falls back for punctuation-only headings', async () => {
+        const mdPath = path.join(h.dir, 'plan.md');
+        fs.writeFileSync(mdPath, '# 다음 세션 — 후보 작업\n내용\n\n## 번역 모델 A/B (2026-06-03)\n결과\n\n## ---\n구분선\n', 'utf8');
+        const parser = new MarkdownParser();
+        const delta = await parser.parse(mdPath, 'abc', 1);
+        const sections = delta.nodes.filter(n => n.symbol_type === 'section');
+        const canon = toCanonical(mdPath);
+        expect(sections.map(s => s.qualified_name)).toEqual([
+            `${canon}#다음-세션-후보-작업`,
+            `${canon}#번역-모델-a-b-2026-06-03`,
+            `${canon}#section-7`,
+        ]);
+    });
+
+    it('keeps legacy ASCII-slug annotations visible in get_annotations and get_symbol_details after Unicode slug upgrade', async () => {
+        const mdPath = path.join(h.dir, 'plan.md');
+        fs.writeFileSync(mdPath, '## 번역 모델 A/B (2026-06-03)\n결과\n', 'utf8');
+        const canon = toCanonical(mdPath);
+        const newQname = `${canon}#번역-모델-a-b-2026-06-03`;
+        const legacyQname = `${canon}#a-b-2026-06-03`;
+
+        h.addNode(newQname, mdPath, 'section', {
+            language: 'markdown',
+            signature: '번역 모델 A/B (2026-06-03)',
+        });
+        h.dbManager.getDb().prepare(
+            'INSERT INTO annotations (node_qname, kind, body, author, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).run(legacyQname, 'decision', 'Keep gemma as default', 'agent', Math.floor(Date.now() / 1000));
+
+        const annRes = await executeTool('get_annotations', { qualified_name: newQname }, h.deps);
+        expect(annRes.isError).toBeUndefined();
+        expect(annRes.content[0].text).toContain('Keep gemma as default');
+
+        const detRes = await executeTool('get_symbol_details', { qualified_name: newQname, include_source: false }, h.deps);
+        expect(detRes.isError).toBeUndefined();
+        expect(detRes.content[0].text).toContain('Keep gemma as default');
     });
 });
