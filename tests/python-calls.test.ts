@@ -170,6 +170,14 @@ describe('a bare call of a name the caller binds', () => {
         expect(out.filter(e => e.includes('lib.py#atom_names'))).toEqual([]);
     });
 
+    it('an optional import with a None fallback is still the imported function', async () => {
+        const out = await calls({
+            'fast.py': 'def speedup():\n    return 1\n',
+            'main.py': 'try:\n    from fast import speedup\nexcept ImportError:\n    speedup = None\n\ndef run():\n    return speedup()\n',
+        });
+        expect(out).toContain('main.py#run -> fast.py#speedup');
+    });
+
     it('a parameter or local of that name is not the imported function', async () => {
         const out = await calls({ ...lib, 'main.py': 'from lib import atom_names\n\ndef a(atom_names):\n    return atom_names("x")\n\ndef b():\n    atom_names = list\n    return atom_names("x")\n' });
         expect(out.filter(e => e.includes('lib.py#atom_names'))).toEqual([]);

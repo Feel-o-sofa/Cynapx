@@ -1065,6 +1065,8 @@ export class TreeSitterParser implements CodeParser {
         if (provider.languageName === 'python') {
             for (const target of tree.rootNode.descendantsOfType(['assignment', 'for_statement', 'augmented_assignment'])) {
                 if (hasAncestorOfType(target, new Set(['function_definition', 'class_definition']))) continue;
+                // `except ImportError: f = None` beside `from a import f`: a call of f is the import's.
+                if (target.childForFieldName('right')?.type === 'none') continue;
                 const left = target.childForFieldName('left');
                 for (const id of left ? boundIdentifiers(left) : []) moduleBound.add(id.text);
             }
