@@ -48,8 +48,9 @@ function storedConfigs(db: SQLiteDatabase.Database): Map<string, Record_> {
 }
 
 /** The configs among a batch's files, with whether their module resolution settings differ from what the index knew. */
-export function readConfigChanges(db: SQLiteDatabase.Database, events: FileChangeEvent[]): ConfigChange[] {
-    const stored = storedConfigs(db);
+export function readConfigChanges(db: SQLiteDatabase.Database, events: FileChangeEvent[], rebuilding = false): ConfigChange[] {
+    // A rebuild forgets what was stored (clearIndex), so nothing counts as known.
+    const stored = rebuilding ? new Map<string, Record_>() : storedConfigs(db);
     // A file some config extends or references (`base.json`) counts as a config too.
     const linked = new Set([...stored.values()].flatMap(r => r.links));
     const changes: ConfigChange[] = [];

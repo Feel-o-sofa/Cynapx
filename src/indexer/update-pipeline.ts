@@ -5,6 +5,9 @@
  */
 import SQLiteDatabase from 'better-sqlite3';
 import * as fs from 'fs';
+import * as ts from 'typescript';
+import { createHash } from 'crypto';
+import { TS_EXTENSIONS } from './typescript-names';
 import * as path from 'path';
 import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
@@ -193,6 +196,16 @@ function importNames(file: string): string[] {
 
 /** The key under which unresolved_refs keeps a word of an import statement: no symbol has a slash in its name. */
 const importKey = (word: string) => `import/${word}`;
+
+/** A hash of a script file's tokens, without comments and spacing; undefined when it cannot be read. */
+function codeFingerprint(file: string): string | undefined {
+    let text: string;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { return undefined; }
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, /\.[cm]?[jt]sx$/.test(file) ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard, text);
+    const hash = createHash('sha1');
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) hash.update(scanner.getTokenText()).update('\0');
+    return hash.digest('hex');
+}
 
 /** The key for a file a resolution of another file went through (DeltaGraph.resolvedThrough). */
 const throughKey = (key: string) => `through/${key}`;
@@ -613,7 +626,7 @@ export class UpdatePipeline {
      * parse is left alone; it is not a change of this batch and must not hold
      * back the watermark.
      */
-    private async reparseDependents(results: BatchResult[], version: number, configFiles: Array<{ file_path: string; commit: string }> = []): Promise<BatchResult[]> {
+    private async reparseDependents(results: BatchResult[], version: number, configFiles: Array<{ file_path: string; commit: string }> = [], fingerprints: Map<string, string | null> = new Map()): Promise<BatchResult[]> {
         const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
         const dependents = new Map<string, FileChangeEvent>();
         const appeared = new Set<string>();
@@ -628,7 +641,9 @@ export class UpdatePipeline {
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             // A file that was there and changed may hold another value now than the
             // one a caller resolved through it, with every symbol still in place.
-            if (stored.length > 0) through.add(throughKey(importPathKey(res.event.file_path)));
+            // Unless only its comments or spacing did: what a file passes on is in its code.
+            if (stored.length > 0 && this.passesOnChanged(res.event, fingerprints)) through.add(throughKey(importPathKey(res.event.file_path)));
+            else if (res.event.event !== 'DELETE') this.rememberCodeOf(res.event.file_path, fingerprints);
             const storedKeys = new Set(stored.map(symbolKey));
             if (stored.length === 0 && res.event.event !== 'DELETE') {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
@@ -683,7 +698,8 @@ export class UpdatePipeline {
                 dependents.set(key, { event: 'MODIFY', file_path: edge.from_file, commit });
             }
         }
-        for (const file_path of this.filesWaitingFor(new Set([...appeared, ...through]))) {
+        // A barrel that a thousand files pass through is not a reason to leave them as they were.
+        for (const file_path of [...this.filesWaitingFor(appeared), ...this.filesWaitingFor(through, false)]) {
             const key = toCanonical(file_path);
             if (dependents.has(key) || inBatch.has(key)) continue;
             const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
@@ -718,19 +734,51 @@ export class UpdatePipeline {
     }
 
     /** Files with an unresolved reference to one of these names, or an import (importKey) of a file named so. */
-    private filesWaitingFor(names: ReadonlySet<string>): Set<string> {
+    private filesWaitingFor(names: ReadonlySet<string>, capped = true): Set<string> {
         const files = new Set<string>();
         if (names.size === 0 || !this.db.prepare('SELECT 1 FROM unresolved_refs LIMIT 1').get()) return files;
         const waiting = this.db.prepare('SELECT file_path FROM unresolved_refs WHERE name = ? LIMIT ?');
         for (const name of names) {
-            const rows = waiting.all(name, MAX_WAITING_FILES + 1) as { file_path: string }[];
-            if (rows.length > MAX_WAITING_FILES) {
+            const rows = waiting.all(name, capped ? MAX_WAITING_FILES + 1 : -1) as { file_path: string }[];
+            if (capped && rows.length > MAX_WAITING_FILES) {
                 log.warn(`More than ${MAX_WAITING_FILES} files refer to the new name "${name}"; not resolving them again. Run check_consistency with repair and force to do so.`);
                 continue;
             }
             for (const row of rows) files.add(row.file_path);
         }
         return files;
+    }
+
+    /**
+     * Whether the code of a TypeScript or JavaScript file differs from what it
+     * was when callers last resolved through it (tokens only: comments and
+     * spacing do not count). A deleted file, or one whose old code is not known,
+     * counts as changed. Remembers the new code.
+     */
+    private passesOnChanged(event: FileChangeEvent, fingerprints: Map<string, string | null>): boolean {
+        if (!TS_EXTENSIONS.some(e => event.file_path.endsWith(e))) return true;
+        if (event.event === 'DELETE') return true;
+        const key = `codefp:${importPathKey(event.file_path)}`;
+        const now = codeFingerprint(event.file_path);
+        const before = (this.db.prepare('SELECT value FROM index_metadata WHERE key = ?').get(key) as { value: string } | undefined)?.value;
+        // Written with the batch (recordCodeFingerprints), not now: if the batch fails, the callers were not resolved again.
+        if (now !== undefined) fingerprints.set(key, now);
+        return now === undefined || now !== before;
+    }
+
+    private rememberCodeOf(filePath: string, fingerprints: Map<string, string | null>): void {
+        if (!TS_EXTENSIONS.some(e => filePath.endsWith(e))) return;
+        const now = codeFingerprint(filePath);
+        if (now !== undefined) fingerprints.set(`codefp:${importPathKey(filePath)}`, now);
+    }
+
+    /** Inside the batch's transaction: the new fingerprints, and none for a deleted file. */
+    private recordCodeFingerprints(fingerprints: Map<string, string | null>): void {
+        const set = this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)');
+        const drop = this.db.prepare('DELETE FROM index_metadata WHERE key = ?');
+        for (const [key, value] of fingerprints) {
+            if (value === null) drop.run(key); else set.run(key, value);
+        }
     }
 
     private replaceUnresolvedRefs(filePath: string, names: ReadonlySet<string>): void {
@@ -830,8 +878,16 @@ export class UpdatePipeline {
         if (skipped > 0) log.info(`Skipped ${skipped} file(s) with no parser.`);
         // A full replacement has every file in the batch already.
         // A tsconfig whose module resolution settings changed: the files under it resolve their imports again.
-        const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event));
-        if (!replaceAll) results.push(...await this.reparseDependents(results, version, filesAffectedByConfigs(this.db, configChanges)));
+        const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event), replaceAll);
+        const fingerprints = new Map<string, string | null>();
+        if (!replaceAll) results.push(...await this.reparseDependents(results, version, filesAffectedByConfigs(this.db, configChanges), fingerprints));
+        // Deleted files forget theirs; a full index records every script file's, so the first edit later can tell a comment from code.
+        for (const r of results) {
+            if (r.status !== 'success' || !TS_EXTENSIONS.some(e => r.event.file_path.endsWith(e))) continue;
+            const key = `codefp:${importPathKey(r.event.file_path)}`;
+            if (r.event.event === 'DELETE') fingerprints.set(key, null);
+            else if (replaceAll) { const now = codeFingerprint(r.event.file_path); if (now !== undefined) fingerprints.set(key, now); }
+        }
 
         // H-4: pre-fetch git history for every non-DELETE file BEFORE opening
         // the transaction, so the transaction body below contains zero `await`
@@ -899,6 +955,7 @@ export class UpdatePipeline {
             this.rekeyLegacyAnnotations(symbolCache.keys(), replaceAll);
             if (replaceAll) this.db.prepare("INSERT OR REPLACE INTO index_metadata (key, value) VALUES ('heading_slug_rule', 'unicode')").run();
             recordConfigChanges(this.db, configChanges);
+            this.recordCodeFingerprints(fingerprints);
             this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
             // Pass 2: Relations
@@ -987,7 +1044,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
