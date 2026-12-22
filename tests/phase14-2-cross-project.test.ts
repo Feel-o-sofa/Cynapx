@@ -326,6 +326,25 @@ describe('CrossProjectResolver within a batch', () => {
         localDb.close();
     });
 
+    it('reads the project registry once per batch, not for every name', async () => {
+        const pathsModule = await import('../src/utils/paths');
+        const read = vi.spyOn(pathsModule, 'readRegistry').mockReturnValue([]);
+        const { localDb, nodeRepo } = makeLocalRepo();
+        const resolver = new CrossProjectResolver(nodeRepo, '/local/project');
+        const ask = () => { for (const n of ['a', 'b', 'c']) resolver.resolve(q(`/x/y.ts#${n}`), q(`/x/y.ts#${n}`)); };
+        resolver.beginBatch();
+        ask();
+        expect(read).toHaveBeenCalledTimes(1);
+        resolver.endBatch();
+        resolver.beginBatch(); // a new batch sees a project registered meanwhile
+        ask();
+        resolver.endBatch();
+        expect(read).toHaveBeenCalledTimes(2);
+        ask(); // outside a batch every lookup reads, as before
+        expect(read).toHaveBeenCalledTimes(5);
+        localDb.close();
+    });
+
     it('does not retry a file that cannot be opened as a database in the same batch', async () => {
         const dir = tmp();
         // A directory where the DB file should be: SQLite cannot open it.

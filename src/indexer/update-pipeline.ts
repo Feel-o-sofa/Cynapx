@@ -57,10 +57,16 @@ const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
  * Picks the candidate in the caller's scope: its file, then a file it imports,
  * then its directory (a Go or Java package). Otherwise only a unique match.
  */
+const PYTHON_FILE = /\.pyw?$/;
+const PACKAGE_INIT = /\/__init__\.py$/;
+
 function pickInScope(candidates: CodeNode[], callerFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
     if (candidates.length === 0) return undefined;
     const fileOf = (n: CodeNode) => toCanonical(n.file_path);
     const callerDir = path.posix.dirname(callerFile);
+    // Python has no package scope: a name is the file's own or imported. A same-named
+    // function elsewhere is a different thing (`w = ln.append` is not `def w` of another script).
+    if (PYTHON_FILE.test(callerFile)) return candidates.find(n => fileOf(n) === callerFile) ?? candidates.find(n => imports.has(fileOf(n)));
     // C/C++: the definitions behind an included `util.h` are in `util.c` / `util.cpp`.
     const headerStems = new Set([...imports].filter(f => HEADER_FILE.test(f)).map(f => path.posix.basename(f).replace(HEADER_FILE, '')));
     return candidates.find(n => fileOf(n) === callerFile)
@@ -265,6 +271,9 @@ export class UpdatePipeline {
     private writeLock: Promise<void> = Promise.resolve();
     private crossProjectResolver?: CrossProjectResolver;
 
+    /** Histories by file, valid while HEAD is `historyHead` (see prefetchHistories). */
+    private historyCache = new Map<string, any[]>();
+    private historyHead: string | undefined;
     private embeddingRefreshRunning = false;
     private embeddingRefreshAgain = false;
 
@@ -462,11 +471,24 @@ export class UpdatePipeline {
         const result = new Map<string, any[]>();
         if (!this.gitService || filePaths.length === 0) return result;
 
+        // A file's history depends on the commits only, so it is what it was
+        // while HEAD is where it was (the watcher saves one file many times,
+        // and each `git log` is a process, most of an update's time). Tested
+        // before and after the fetch, so a HEAD that moved meanwhile caches nothing.
+        const headBefore = this.gitService.readHeadSync?.();
+        if (headBefore !== this.historyHead) { this.historyCache.clear(); this.historyHead = headBefore; }
+
         // De-duplicate so the same file isn't fetched twice within one batch.
         const unique = Array.from(new Set(filePaths));
+        const missing: string[] = [];
+        for (const fp of unique) {
+            const hit = headBefore ? this.historyCache.get(fp) : undefined;
+            if (hit) result.set(fp, hit); else missing.push(fp);
+        }
         const CHUNK_SIZE = 20;
-        for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
-            const chunk = unique.slice(i, i + CHUNK_SIZE);
+        const fetchedNow: [string, any[]][] = [];
+        for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
+            const chunk = missing.slice(i, i + CHUNK_SIZE);
             const fetched = await Promise.all(
                 chunk.map(fp =>
                     this.gitService!.getHistoryForFile(fp)
@@ -476,7 +498,12 @@ export class UpdatePipeline {
             );
             for (const { filePath, history } of fetched) {
                 result.set(filePath, history);
+                fetchedNow.push([filePath, history]);
             }
+        }
+        // An empty history may be a failed `git log`, which looks the same: not kept.
+        if (headBefore && this.gitService.readHeadSync?.() === headBefore) {
+            for (const [fp, history] of fetchedNow) if (history.length > 0) this.historyCache.set(fp, history);
         }
         return result;
     }
@@ -573,6 +600,25 @@ export class UpdatePipeline {
             const storedKeys = new Set(stored.map(symbolKey));
             if (stored.length === 0 && res.event.event !== 'DELETE') {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
+            }
+            // Python picks a module by its path when exactly one file has it: one of two
+            // being deleted makes the other the answer, which no importer has seen.
+            if (res.event.event === 'DELETE' && PYTHON_FILE.test(res.event.file_path)) {
+                for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
+            }
+            // What a package `__init__.py` imports is in its importers' scope (withPackageExports):
+            // their calls resolve differently when it changes, though they do not.
+            if (PACKAGE_INIT.test(toCanonical(res.event.file_path))) {
+                const before = this.storedImportsOf(toCanonical(res.event.file_path));
+                const after = res.event.event === 'DELETE' ? new Set<string>() : importedFiles(res.delta);
+                if (before.size !== after.size || [...before].some(f => !after.has(f))) {
+                    for (const file_path of this.packageImporters(toCanonical(res.event.file_path))) {
+                        const key = toCanonical(file_path);
+                        if (dependents.has(key) || inBatch.has(key)) continue;
+                        const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
+                        if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+                    }
+                }
             }
             for (const n of nodes) {
                 if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
@@ -768,7 +814,7 @@ export class UpdatePipeline {
                 const unresolved = new Set<string>();
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
-                    const imports = importedFiles(res.delta);
+                    const imports = this.withPackageExports(importedFiles(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -879,7 +925,7 @@ export class UpdatePipeline {
 
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
-            const imports = importedFiles(delta);
+            const imports = this.withPackageExports(importedFiles(delta));
             for (const edge of delta.edges) {
                 const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                 const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -1389,12 +1435,68 @@ export class UpdatePipeline {
 
     /** Files a file imports: from this batch's parse results, else stored depends_on edges. */
     private importsOf(file: string): ReadonlySet<string> {
+        return this.withPackageExports(this.ownImportsOf(file));
+    }
+
+    private ownImportsOf(file: string): ReadonlySet<string> {
         const fromBatch = this.batchImports.get(file);
         if (fromBatch) return fromBatch;
+        return this.storedImportsOf(file);
+    }
+
+    /** The files a file imports according to the stored `depends_on` edges. */
+    private storedImportsOf(file: string): Set<string> {
         return new Set((this.db.prepare(`
             SELECT t.qualified_name AS q FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
+    }
+
+    /**
+     * The files that import a package, and those that import them while they are
+     * packages themselves (a re-export through two levels), up to three deep.
+     */
+    private packageImporters(init: string): string[] {
+        const found = new Set<string>();
+        let frontier = [init];
+        for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+            const next: string[] = [];
+            for (const target of frontier) {
+                const rows = this.db.prepare(`
+                    SELECT f.file_path AS file_path FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+                    WHERE e.edge_type = 'depends_on' AND t.qualified_name = ?`).all(target) as { file_path: string }[];
+                for (const { file_path } of rows) {
+                    if (found.has(file_path)) continue;
+                    found.add(file_path);
+                    if (PACKAGE_INIT.test(toCanonical(file_path))) next.push(toCanonical(file_path));
+                }
+            }
+            frontier = next;
+        }
+        return [...found];
+    }
+
+    /**
+     * Python `from ui.mixins import ProcessingMixin` imports the package, whose
+     * `__init__.py` re-exports the name from a module of its own: what a package
+     * imports is in the importer's scope too (up to three packages deep).
+     */
+    private withPackageExports(imports: ReadonlySet<string>): ReadonlySet<string> {
+        if (![...imports].some(f => PACKAGE_INIT.test(f))) return imports;
+        const scope = new Set(imports);
+        let frontier = [...imports].filter(f => PACKAGE_INIT.test(f));
+        for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+            const next: string[] = [];
+            for (const init of frontier) {
+                for (const file of this.ownImportsOf(init)) {
+                    if (scope.has(file)) continue;
+                    scope.add(file);
+                    if (PACKAGE_INIT.test(file)) next.push(file);
+                }
+            }
+            frontier = next;
+        }
+        return scope;
     }
 
     private baseNamesOf(type: CodeNode): string[] {
