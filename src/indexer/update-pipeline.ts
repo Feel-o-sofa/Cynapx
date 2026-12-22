@@ -672,13 +672,29 @@ export class UpdatePipeline {
                     // Importers, and the files whose classes inherit from classes of those: `self.on_change()`
                     // of a subclass of an importer's class resolves through the changed export too.
                     const woken = this.packageImporters(key);
-                    for (let i = 0; i < woken.length && woken.length < MAX_WAITING_FILES; i++) {
-                        for (const sub of this.subclassFiles(woken[i])) if (!woken.includes(sub)) woken.push(sub);
+                    // Files whose classes inherit from classes of a woken file, through any chain; no cap,
+                    // since only files that can be affected are added.
+                    const have = new Set(woken);
+                    const subclasses: string[] = [];
+                    for (let i = 0; i < woken.length + subclasses.length; i++) {
+                        const from = i < woken.length ? woken[i] : subclasses[i - woken.length];
+                        for (const sub of this.subclassFiles(from)) if (!have.has(sub)) { have.add(sub); subclasses.push(sub); }
                     }
-                    // Whoever imports a woken file may use a class of it only as a type (`def go(b: Base): b.run()`).
-                    for (const sub of [...woken]) {
-                        for (const user of this.importersOfFile(sub)) if (woken.length < MAX_WAITING_FILES && !woken.includes(user)) woken.push(user);
+                    // Whoever imports a file with a base class may use it only as a type (`def go(b: Base): b.run()`),
+                    // also through re-exporting __init__.py files.
+                    const users = new Set<string>();
+                    for (const file of [...woken, ...subclasses]) {
+                        if (!this.definesSubclass(file)) continue;
+                        const seenInits = new Set<string>();
+                        const queue = [file];
+                        while (queue.length > 0) {
+                            for (const user of this.importersOfFile(queue.shift()!)) {
+                                if (!have.has(user)) { have.add(user); users.add(user); }
+                                if (PACKAGE_INIT.test(toCanonical(user)) && !seenInits.has(user)) { seenInits.add(user); queue.push(user); }
+                            }
+                        }
                     }
+                    woken.push(...subclasses, ...users);
                     for (const file_path of woken) {
                         const wokenKey = toCanonical(file_path);
                         if (dependents.has(wokenKey) || inBatch.has(wokenKey)) continue;
@@ -1648,6 +1664,11 @@ export class UpdatePipeline {
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
         this.storedImportsCache.set(file, imports);
         return imports;
+    }
+
+    private definesSubclass(file: string): boolean {
+        return !!this.db.prepare(`
+            SELECT 1 FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.edge_type = 'inherits' AND f.file_path = ? LIMIT 1`).get(file);
     }
 
     /** Files with an `import` edge to `file`. */
