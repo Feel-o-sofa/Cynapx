@@ -3,9 +3,27 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
+import { CodeNode } from '../../types/index.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine } from './_utils.js';
+
+/**
+ * Compact node projection for violation responses. Keeps every field read by
+ * `get_remediation_strategy` (qualified_name, tags, cyclomatic, loc) plus file
+ * location, while omitting bulky fields such as git history and checksums.
+ */
+function summarizeViolationNode(node: CodeNode) {
+    return {
+        qualified_name: node.qualified_name,
+        symbol_type: node.symbol_type,
+        file_path: node.file_path,
+        start_line: node.start_line,
+        tags: node.tags,
+        cyclomatic: node.cyclomatic,
+        loc: node.loc,
+    };
+}
 
 /**
  * Violations of the project's declared architecture (`cynapx.architecture.json`,
@@ -49,7 +67,11 @@ export const checkArchitectureViolationsHandler: ToolHandler = {
         const sorted = [...allViolations].sort((a, b) =>
             Number(b.policyId.startsWith('custom:')) - Number(a.policyId.startsWith('custom:'))
         );
-        const violations = sorted.slice(0, limit);
+        const violations = sorted.slice(0, limit).map(v => ({
+            ...v,
+            source: summarizeViolationNode(v.source),
+            target: summarizeViolationNode(v.target),
+        }));
         const payload: Record<string, unknown> = { declared, violations, customRulesLoaded: archEngine.hasCustomRules };
         if (!declared) {
             payload.heuristic = true;

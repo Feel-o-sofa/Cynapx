@@ -4,6 +4,33 @@
  * See LICENSE in the project root for license information.
  */
 import { EngineContext } from '../workspace-manager.js';
+import { ToolResult } from './_types.js';
+
+/**
+ * Returns a standardized `Symbol not found` error with up to 5 candidate
+ * qualified_names (never auto-selecting even when only one candidate matches).
+ */
+export function symbolNotFoundResult(
+    qualifiedName: string,
+    graphEngine?: { nodeRepo?: { searchSymbols?: (query: string, limit?: number) => { qualified_name: string }[] } },
+    extra?: string
+): ToolResult {
+    let candidates: string[] = [];
+    try {
+        const matches = graphEngine?.nodeRepo?.searchSymbols?.(qualifiedName, 5) ?? [];
+        candidates = matches.map(m => m.qualified_name).filter(Boolean).slice(0, 5);
+    } catch {
+        // Ignore search failures on partial/mock engines
+    }
+    let text = `Symbol not found: ${qualifiedName}.`;
+    if (extra) text += ` ${extra}`;
+    if (candidates.length > 0) {
+        text += `\nDid you mean one of:\n${candidates.map(c => `- ${c}`).join('\n')}`;
+    } else {
+        text += ' Use search_symbols to find the exact qualified_name.';
+    }
+    return { isError: true, content: [{ type: 'text', text }] };
+}
 
 /**
  * H-1: Thrown by requireEngine() when a tool handler is invoked before the

@@ -52,6 +52,18 @@ export function inferProdFilePath(testFilePath: string): string | undefined {
 }
 
 /**
+ * True when `filePath` follows a recognized test-file naming convention
+ * (`*.test.*`, `*.spec.*`, `__tests__/`, or any convention `inferProdFilePath`
+ * recognizes such as `test_*.py`, `*_test.go`, `*Test.java`).
+ */
+export function isTestFilePath(filePath: string): boolean {
+    const normalized = filePath.replace(/\\/g, '/');
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(normalized)) return true;
+    if (/\/__tests__\//.test(normalized)) return true;
+    return inferProdFilePath(filePath) !== undefined;
+}
+
+/**
  * Collapse whitespace and truncate an assertion expression to a single short
  * line suitable for storage as a behavioral contract string.
  */

@@ -287,7 +287,7 @@ export class IpcCoordinator extends EventEmitter {
             this.server.on('error', reject);
             this.server.listen(0, '127.0.0.1', () => {
                 const port = (this.server!.address() as net.AddressInfo).port;
-                log.error(`[IPC Host] Server listening on port ${port}`);
+                log.info(`[IPC Host] Server listening on port ${port}`);
                 resolve(port);
             });
         });

@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 import { toStructuredResult, StructuredSymbolResult } from './_utils.js';
 
 export const findSimilarSymbolsHandler: ToolHandler = {
@@ -30,7 +31,7 @@ export const findSimilarSymbolsHandler: ToolHandler = {
         // Look up the query node
         const node = ctx.graphEngine.nodeRepo.getNodeByQualifiedName(args.qualified_name);
         if (!node || node.id === undefined || node.id === null) {
-            return { isError: true, content: [{ type: 'text', text: `Symbol not found: ${args.qualified_name}` }] };
+            return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         }
         const nodeId: number = node.id;
 

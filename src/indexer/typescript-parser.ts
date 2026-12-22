@@ -10,7 +10,7 @@ import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
-import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue } from './typescript-names';
+import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue, typedObjectOwner, typedObjectType } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
 import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
@@ -299,6 +299,21 @@ export class TypeScriptParser implements CodeParser {
             // An interface's method signatures are nodes too: a call through an
             // interface-typed receiver resolves to them (its static target).
             // A function held by a variable or property is one as well.
+            // A typed object literal (`const d: T = { run() {} }`) stands for a
+            // value of T: a node that implements T, owning its members.
+            const objectType = ts.isVariableDeclaration(node) ? typedObjectType(node) : undefined;
+            if (objectType) {
+                const objectQName = toCanonical(this.nameOf(node));
+                nodes.push(this.createNode(node, sourceFile, objectQName, 'class', filePath, commit, version));
+                edges.push({ from_qname: canonicalFilePath, to_qname: objectQName, edge_type: 'defines', dynamic: false });
+                const typeSymbol = this.typeChecker?.getSymbolAtLocation(objectType.typeName);
+                edges.push({
+                    from_qname: objectQName,
+                    to_qname: typeSymbol ? toCanonical(this.getName(this.resolveAlias(typeSymbol))) : objectType.typeName.getText(),
+                    edge_type: 'implements',
+                    dynamic: false
+                });
+            }
             if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node) || definedFunction(node)) {
                 const qname = toCanonical(this.nameOf(node));
                 const type = this.getSymbolType(node);
@@ -311,6 +326,12 @@ export class TypeScriptParser implements CodeParser {
                     edge_type: 'defines',
                     dynamic: false
                 });
+
+                // Edge: typed object literal -> its member (contains)
+                const literalOwner = ts.isObjectLiteralExpression(node.parent) ? typedObjectOwner(node.parent) : undefined;
+                if (literalOwner) {
+                    edges.push({ from_qname: toCanonical(this.nameOf(literalOwner)), to_qname: qname, edge_type: 'contains', dynamic: false });
+                }
 
                 // Edge: class -> method/property (contains)
                 if ((ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node)) &&

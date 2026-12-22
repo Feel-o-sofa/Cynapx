@@ -5,6 +5,8 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { legacyAsciiHeadingSlug } from '../../indexer/markdown-parser.js';
+import { toCanonical } from '../../utils/paths.js';
 
 const VALID_KINDS = ['decision', 'gotcha', 'todo', 'rationale'];
 
@@ -43,9 +45,20 @@ export const getAnnotationsHandler: ToolHandler = {
         const conditions: string[] = [];
         const params: any[] = [];
         if (hasQname) {
-            conditions.push('node_qname = ?');
             // An annotation can outlive its symbol: then the name is used as given.
-            params.push(ctx.graphEngine.getNodeByQualifiedName(args.qualified_name)?.qualified_name ?? args.qualified_name);
+            const resolved = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
+            const targetQname = resolved?.qualified_name ?? args.qualified_name;
+            const legacySlug = resolved?.symbol_type === 'section' && resolved.language === 'markdown' && resolved.signature
+                ? legacyAsciiHeadingSlug(resolved.signature)
+                : '';
+            const legacyQname = legacySlug ? `${toCanonical(resolved!.file_path)}#${legacySlug}` : '';
+            if (legacyQname && legacyQname !== targetQname && !ctx.graphEngine.getNodeByQualifiedName(legacyQname)) {
+                conditions.push('node_qname IN (?, ?)');
+                params.push(targetQname, legacyQname);
+            } else {
+                conditions.push('node_qname = ?');
+                params.push(targetQname);
+            }
         }
         if (hasKind) {
             conditions.push('kind = ?');

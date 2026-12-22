@@ -6,6 +6,9 @@
 import * as fs from 'fs';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
+import { legacyAsciiHeadingSlug } from '../../indexer/markdown-parser.js';
+import { toCanonical } from '../../utils/paths.js';
 
 export const getSymbolDetailsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -19,7 +22,7 @@ export const getSymbolDetailsHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
-        if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
+        if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
 
         if (args.summary_only) return { content: [{ type: "text", text: JSON.stringify({ qname: node.qualified_name, type: node.symbol_type, metrics: { loc: node.loc, cyclomatic: node.cyclomatic, fan_in: node.fan_in, fan_out: node.fan_out } }, null, 2) }] };
 
@@ -41,18 +44,26 @@ export const getSymbolDetailsHandler: ToolHandler = {
             });
         }
 
-        // Surface annotations
+        // Surface annotations (also match legacy ASCII heading slug for Markdown sections)
         const db = ctx.graphEngine.nodeRepo.getDb();
+        const legacySlug = node.symbol_type === 'section' && node.language === 'markdown' && node.signature
+            ? legacyAsciiHeadingSlug(node.signature)
+            : '';
+        const legacyQname = legacySlug ? `${toCanonical(node.file_path)}#${legacySlug}` : '';
+        const annotationQnames = (legacyQname && legacyQname !== node.qualified_name && !ctx.graphEngine.getNodeByQualifiedName(legacyQname))
+            ? [node.qualified_name, legacyQname]
+            : [node.qualified_name];
+        const qPlaceholders = annotationQnames.map(() => '?').join(', ');
         const annotations = db.prepare(
-            'SELECT kind, body, author, created_at FROM annotations WHERE node_qname = ? ORDER BY created_at DESC LIMIT 5'
-        ).all(node.qualified_name) as { kind: string; body: string; author: string; created_at: number }[];
+            `SELECT kind, body, author, created_at FROM annotations WHERE node_qname IN (${qPlaceholders}) ORDER BY created_at DESC LIMIT 5`
+        ).all(...annotationQnames) as { kind: string; body: string; author: string; created_at: number }[];
         if (annotations.length > 0) {
             text += `\n#### Agent Annotations:\n`;
             for (const a of annotations) {
                 const date = new Date(a.created_at * 1000).toISOString().slice(0, 10);
                 text += `- **[${a.kind}]** ${a.body.slice(0, 200)} *(${a.author}, ${date})*\n`;
             }
-            const { total } = db.prepare('SELECT COUNT(*) AS total FROM annotations WHERE node_qname = ?').get(node.qualified_name) as { total: number };
+            const { total } = db.prepare(`SELECT COUNT(*) AS total FROM annotations WHERE node_qname IN (${qPlaceholders})`).get(...annotationQnames) as { total: number };
             if (total > annotations.length) text += `- (+${total - annotations.length} more: get_annotations)\n`;
         }
 

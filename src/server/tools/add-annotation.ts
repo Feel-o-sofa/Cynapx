@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 
 const VALID_KINDS = ['decision', 'gotcha', 'todo', 'rationale'];
 
@@ -36,7 +37,7 @@ export const addAnnotationHandler: ToolHandler = {
         // every reader finds it.
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node) {
-            return { isError: true, content: [{ type: 'text', text: `Symbol not found: ${args.qualified_name}. The annotation was not saved.` }] };
+            return symbolNotFoundResult(args.qualified_name, ctx.graphEngine, 'The annotation was not saved.');
         }
 
         db.prepare(

@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -28,7 +29,7 @@ export const analyzeImpactHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
-        if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
+        if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         const depth = Math.min(args.max_depth ?? 5, 20);
         // Dispatch: callers of the interface or base methods this implements
         // or overrides are affected too, since they may run this code.

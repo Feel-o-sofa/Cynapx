@@ -25,6 +25,24 @@ export function extractSymbolName(qualifiedName: string): string {
 const DEAD_CODE_SYMBOL_TYPES = ['function', 'method'];
 
 /**
+ * Languages of data and configuration files. Their parsers file entries such
+ * as a CI job under `function`, but nothing calls those, so call fan-in cannot
+ * judge them.
+ */
+const DEAD_CODE_DATA_LANGUAGES = ['yaml', 'json', 'markdown', 'config', 'toml', 'xml'];
+
+/**
+ * What find_dead_code can judge: a named function or method in a code file.
+ * An anonymous or `default` export is not judged: it is imported under any name,
+ * or used by file name from a config or a framework (a vitest globalSetup, a page).
+ */
+const DEAD_CODE_ANALYZABLE = `
+    n.symbol_type IN (${DEAD_CODE_SYMBOL_TYPES.map(t => `'${t}'`).join(', ')})
+    AND n.language NOT IN (${DEAD_CODE_DATA_LANGUAGES.map(l => `'${l}'`).join(', ')})
+    AND n.qualified_name NOT LIKE '%#'
+    AND n.qualified_name NOT LIKE '%#default'`;
+
+/**
  * Names a runtime calls implicitly: constructors (`constructor`, or named
  * after their class as in C++ `Writer::Writer` and Java), destructors
  * (`~Writer`), operators (`operator=`, run by `a = b`), Python dunders, Go
@@ -340,7 +358,7 @@ export class NodeRepository {
         const hasTag = (tag: string) => `EXISTS (SELECT 1 FROM node_tags nt WHERE nt.node_id = n.id AND nt.tag = '${tag}')`;
         const COMMON_FILTER = `
             WHERE n.fan_in = 0
-            AND n.symbol_type IN (${DEAD_CODE_SYMBOL_TYPES.map(t => `'${t}'`).join(', ')})
+            AND ${DEAD_CODE_ANALYZABLE}
             AND NOT ${hasTag('trait:entrypoint')}
             AND NOT ${hasTag('trait:abstract')}
             AND NOT ${hasTag('trait:decorated')}
@@ -390,7 +408,7 @@ export class NodeRepository {
     /** Number of symbols find_dead_code can judge (see findDeadCodeCandidates). */
     public countDeadCodeAnalyzable(): number {
         return (this.db.prepare(
-            `SELECT COUNT(*) AS c FROM nodes WHERE symbol_type IN (${DEAD_CODE_SYMBOL_TYPES.map(t => `'${t}'`).join(', ')})`
+            `SELECT COUNT(*) AS c FROM nodes n WHERE ${DEAD_CODE_ANALYZABLE}`
         ).get() as { c: number }).c;
     }
 

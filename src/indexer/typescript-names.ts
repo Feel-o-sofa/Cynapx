@@ -158,6 +158,45 @@ export function definedFunction(node: ts.Node): FunctionValue | undefined {
 }
 
 /**
+ * The declared type of a module-level object literal held by a variable:
+ * `const d: T = { run() {} }`, `{ ... } satisfies T`, `{ ... } as T`. Such an
+ * object is used through `T`, so its members implement `T`'s. Only a plain
+ * type name counts (`as const`, `unknown` and inline types do not), and only an
+ * object with a function in it: `const config: Config = { port: 1 }` is data.
+ */
+export function typedObjectType(declaration: ts.VariableDeclaration): ts.TypeReferenceNode | undefined {
+    if (!ts.isIdentifier(declaration.name) || !ts.isVariableStatement(declaration.parent.parent)) return undefined;
+    const container = declaration.parent.parent.parent;
+    if (!ts.isSourceFile(container) && !ts.isModuleBlock(container)) return undefined;
+    let node: ts.Node | undefined = declaration.initializer;
+    let asserted: ts.TypeNode | undefined;
+    while (node && isTransparent(node)) {
+        if (!asserted && (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isTypeAssertionExpression(node))) asserted = node.type;
+        node = (node as ts.ParenthesizedExpression).expression;
+    }
+    if (!node || !ts.isObjectLiteralExpression(node) || !node.properties.some(holdsFunction)) return undefined;
+    const type = declaration.type ?? asserted;
+    if (!type || !ts.isTypeReferenceNode(type)) return undefined;
+    const name = type.typeName.getText();
+    return name === 'const' || name === 'unknown' || name === 'any' || name === 'object' || name === 'Record' ? undefined : type;
+}
+
+function holdsFunction(member: ts.ObjectLiteralElementLike): boolean {
+    if (ts.isMethodDeclaration(member) || ts.isAccessor(member)) return true;
+    if (!ts.isPropertyAssignment(member)) return false;
+    let value: ts.Expression = member.initializer;
+    while (isTransparent(value)) value = (value as ts.ParenthesizedExpression).expression;
+    return ts.isArrowFunction(value) || ts.isFunctionExpression(value);
+}
+
+/** The variable that holds the typed object literal `literal` is a direct member of. */
+export function typedObjectOwner(literal: ts.ObjectLiteralExpression): ts.VariableDeclaration | undefined {
+    let node: ts.Node = literal.parent;
+    while (isTransparent(node)) node = node.parent;
+    return ts.isVariableDeclaration(node) && typedObjectType(node) ? node : undefined;
+}
+
+/**
  * Whether a declaration is a parameter or variable inside a function that is
  * not itself a symbol. What a call through it runs is not known, and its name
  * says nothing: a parameter `run` is not the file's function `run`.

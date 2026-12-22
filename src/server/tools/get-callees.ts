@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { symbolNotFoundResult } from './_utils.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -25,7 +26,7 @@ export const getCalleesHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
-        if (!node) return { isError: true, content: [{ type: "text", text: "Symbol not found" }] };
+        if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         // M-3: use JOIN query to avoid N+1 getNodeById calls
         const callees = ctx.graphEngine.getOutgoingEdgesWithCalleeNames(node.id!)
             .map(r => ({ qname: r.qualified_name, line: r.call_site_line }))

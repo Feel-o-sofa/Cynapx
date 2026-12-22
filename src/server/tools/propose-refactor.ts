@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { requireEngine } from './_utils.js';
+import { requireEngine, symbolNotFoundResult } from './_utils.js';
 
 export const proposeRefactorHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -17,7 +17,7 @@ export const proposeRefactorHandler: ToolHandler = {
             return { content: [{ type: 'text', text: 'Error: No active project. Run initialize_project first.' }], isError: true };
         }
         const proposal = await requireEngine(ctx, 'refactorEngine').proposeRefactor(args.qualified_name);
-        if (!proposal) return { isError: true, content: [{ type: 'text', text: 'Symbol not found' }] };
+        if (!proposal) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         return { content: [{ type: "text", text: JSON.stringify(proposal, null, 2) }] };
     }
 };
