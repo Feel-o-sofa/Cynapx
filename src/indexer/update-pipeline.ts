@@ -660,6 +660,10 @@ export class UpdatePipeline {
                     for (let i = 0; i < woken.length && woken.length < MAX_WAITING_FILES; i++) {
                         for (const sub of this.subclassFiles(woken[i])) if (!woken.includes(sub)) woken.push(sub);
                     }
+                    // Whoever imports a woken file may use a class of it only as a type (`def go(b: Base): b.run()`).
+                    for (const sub of [...woken]) {
+                        for (const user of this.importersOfFile(sub)) if (woken.length < MAX_WAITING_FILES && !woken.includes(user)) woken.push(user);
+                    }
                     for (const file_path of woken) {
                         const wokenKey = toCanonical(file_path);
                         if (dependents.has(wokenKey) || inBatch.has(wokenKey)) continue;
@@ -1429,7 +1433,14 @@ export class UpdatePipeline {
                 for (const file of imports) {
                     if (!moduleNames(file).includes(last.toLowerCase())) continue;
                     // Python `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
-                    if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
+                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)([^.]+)$/.exec(qualifier) : null;
+                    if (sibling) {
+                        // `from . import utils as u`: the module beside the caller (`..`: one level up).
+                        let dir = path.dirname(callerFile);
+                        for (let i = 1; i < sibling[1].length; i++) dir = path.dirname(dir);
+                        const base = toCanonical(path.join(dir, sibling[2].toLowerCase()));
+                        if (!(file === `${base}.py` || file === `${base}/__init__.py`)) continue;
+                    } else if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
                         const wanted = qualifier.toLowerCase().replace(/\./g, '/');
                         if (!(file.endsWith(`/${wanted}.py`) || file.endsWith(`/${wanted}/__init__.py`) || file === `${wanted}.py`)) continue;
                     }
@@ -1580,6 +1591,13 @@ export class UpdatePipeline {
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
         this.storedImportsCache.set(file, imports);
         return imports;
+    }
+
+    /** Files with an `import` edge to `file`. */
+    private importersOfFile(file: string): string[] {
+        return (this.db.prepare(`
+            SELECT DISTINCT f.file_path AS file_path FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+            WHERE e.edge_type = 'depends_on' AND t.file_path = ? AND f.file_path != ?`).all(file, file) as { file_path: string }[]).map(r => r.file_path);
     }
 
     /** Files with a class that inherits from a class defined in `file`. */

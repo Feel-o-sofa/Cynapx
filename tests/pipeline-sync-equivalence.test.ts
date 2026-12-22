@@ -705,4 +705,20 @@ describe('Python packages: deletions in the same batch as a change', () => {
         expect(calls(db)).toBe(0);
         expect(graph(db)).toEqual(await fresh());
     });
+
+    it('a file that uses a base only as a type follows a re-export change', async () => {
+        const base = {
+            'ui/mixins/m.py': 'class M:\n    def run(self):\n        return 1\n',
+            'ui/base.py': 'from ui.mixins import M\n\nclass Base(M):\n    pass\n',
+            'ui/app.py': 'from ui.base import Base\n\ndef go(b: Base):\n    return b.run()\n',
+        };
+        write({ ...base, 'ui/mixins/__init__.py': 'from .m import M\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(1);
+        write({ 'ui/mixins/__init__.py': '' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
 });

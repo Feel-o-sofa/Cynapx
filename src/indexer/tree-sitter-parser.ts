@@ -1069,7 +1069,9 @@ export class TreeSitterParser implements CodeParser {
                 }
                 // A class body's name is the class's attribute, not a name of the module or of its methods.
                 if (inClass) continue;
-                importAliases.push({ alias, module: written ? `${written}.${name}` : name, scope });
+                // `from . import utils as u` names a sibling: the dots stay, so the pipeline can tell it from `sub/utils.py`.
+                const dots = statement.type === 'import_from_statement' ? /^\.*/.exec(statement.childForFieldName('module_name')?.text ?? '')![0] : '';
+                importAliases.push({ alias, module: written ? `${written}.${name}` : `${dots}${name}`, scope });
             }
         }
         const enclosingFunction = (n: Parser.SyntaxNode | null): Parser.SyntaxNode | null => {

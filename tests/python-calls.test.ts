@@ -402,3 +402,15 @@ describe('review 2 of phase 56: what the project declares', () => {
         expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
     });
 });
+
+describe('review 2 of phase 56: relative module aliases', () => {
+    it('`from . import utils as a` and `from .sub import utils as b` stay apart', async () => {
+        const out = await calls({
+            'pkg/__init__.py': '', 'pkg/sub/__init__.py': '',
+            'pkg/utils.py': 'def run():\n    return 1\n', 'pkg/sub/utils.py': 'def run():\n    return 2\n',
+            'pkg/app.py': 'from .sub import utils as b_utils\nfrom . import utils as a_utils\n\ndef go():\n    a_utils.run()\n    return b_utils.run()\n',
+        });
+        expect(out).toContain('pkg/app.py#go -> pkg/utils.py#run');
+        expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
+    });
+});

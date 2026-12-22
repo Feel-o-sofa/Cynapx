@@ -102,7 +102,11 @@ function resolvePyRelativeImport(
     const moduleDottedName = relativeImport.descendantsOfType('dotted_name')[0];
     if (moduleDottedName) {
         // `from .utils import x` / `from ..pkg.sub import y`
-        emitModule(moduleDottedName.text.split('.'), importedNamesOf(stmt));
+        const segments = moduleDottedName.text.split('.');
+        const names = importedNamesOf(stmt);
+        emitModule(segments, names);
+        // `from .sub import utils`: a name may itself be a module of that package.
+        for (const name of names) if (name !== '*') emitModule([...segments, name], [name]);
     } else {
         // `from . import z, w as v` — each imported name is a sibling module (or a name of the package's `__init__.py`).
         for (let i = 0; i < stmt.childCount; i++) {
