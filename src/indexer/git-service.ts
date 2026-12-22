@@ -4,6 +4,8 @@
  * See LICENSE in the project root for license information.
  */
 import { simpleGit, SimpleGit } from 'simple-git';
+import * as fs from 'fs';
+import * as path from 'path';
 import { Logger } from '../utils/logger';
 
 
@@ -36,8 +38,60 @@ export class ListFilesFailedError extends Error {
 export class GitService {
     private git: SimpleGit;
 
-    constructor(basePath: string) {
+    constructor(private readonly basePath: string) {
         this.git = simpleGit(basePath);
+    }
+
+    /**
+     * The commit HEAD points at, read from the repository's files: no process
+     * is started, so it costs microseconds where `git rev-parse` costs a
+     * process. Undefined when it cannot be told this way (no repository above
+     * the project, a reference format other than loose files and packed-refs):
+     * callers then do without whatever they would have cached by it.
+     */
+    public readHeadSync(): string | undefined {
+        try {
+            let dir = path.resolve(this.basePath);
+            let gitDir: string | undefined;
+            for (;;) {
+                const dotGit = path.join(dir, '.git');
+                const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+                if (stat) {
+                    // A worktree or submodule has a `.git` file that names the directory.
+                    gitDir = stat.isDirectory() ? dotGit
+                        : /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(dotGit, 'utf8'))?.[1];
+                    if (gitDir) gitDir = path.resolve(dir, gitDir);
+                    break;
+                }
+                const parent = path.dirname(dir);
+                if (parent === dir) return undefined;
+                dir = parent;
+            }
+            if (!gitDir) return undefined;
+            const commonFile = path.join(gitDir, 'commondir');
+            const common = fs.existsSync(commonFile) ? path.resolve(gitDir, fs.readFileSync(commonFile, 'utf8').trim()) : gitDir;
+            const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+            const isHash = (text: string) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(text);
+            if (isHash(head)) return head;
+            const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
+            if (!ref) return undefined;
+            for (const base of new Set([gitDir, common])) {
+                const loose = path.join(base, ref);
+                if (fs.existsSync(loose)) {
+                    const value = fs.readFileSync(loose, 'utf8').trim();
+                    return isHash(value) ? value : undefined;
+                }
+            }
+            const packed = path.join(common, 'packed-refs');
+            if (!fs.existsSync(packed)) return undefined;
+            for (const line of fs.readFileSync(packed, 'utf8').split(/\r?\n/)) {
+                const [hash, name] = line.split(' ');
+                if (name === ref && isHash(hash)) return hash;
+            }
+            return undefined;
+        } catch {
+            return undefined;
+        }
     }
 
     /**
