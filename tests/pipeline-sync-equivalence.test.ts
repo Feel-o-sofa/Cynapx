@@ -438,11 +438,7 @@ describe('a call through a factory result follows the factory', () => {
     const factory = (returned: string) => `import { one, two } from './fns';\nexport function make() { return ${returned}; }\n`;
     const CALLER = "import { make } from './factory';\nexport function use() { const h = make(); return h(); }\n";
 
-    // Known gap, not yet fixed: reparseDependents re-resolves a caller only when a
-    // symbol it points at disappears or changes its key, and a factory that keeps
-    // its name while returning another function does neither. it.fails turns red
-    // when the gap closes, so the expectation below gets restored then.
-    it.fails('the factory in another file returns another function: the unchanged caller moves its edge', async () => {
+    it('the factory in another file returns another function: the unchanged caller moves its edge', async () => {
         write({ 'fns.ts': F, 'factory.ts': factory('one'), 'caller.ts': CALLER }); commit('one');
         const { db, pipeline } = open();
         await pipeline.syncWithGit(dir);
@@ -453,6 +449,53 @@ describe('a call through a factory result follows the factory', () => {
         const g = graph(db);
         expect(callsFromUse(g)).not.toContain(`${toCanonical(dir)}/fns.ts#one`);
         expect(g).toEqual(await fresh());
+    });
+
+    it('a factory in the same file as its results: the return changes, the caller does not', async () => {
+        const text = (returned: string) => `export function one() { return 1; }\nexport function two() { return 2; }\nexport function make() { return ${returned}; }\n`;
+        write({ 'factory.ts': text('one'), 'caller.ts': CALLER });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'factory.ts': text('two') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#use') && e.includes('factory.ts#two'))).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a factory that is deleted: the caller loses the edge', async () => {
+        write({ 'fns.ts': F, 'factory.ts': factory('one'), 'caller.ts': CALLER }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'factory.ts'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
+describe('a call through a re-export follows the re-export', () => {
+    const X = 'export function a() { return 1; }\nexport function b() { return 2; }\nexport default function d() { return 3; }\n';
+    const Y = 'export function a() { return 10; }\nexport function b() { return 20; }\nexport default function d() { return 30; }\n';
+    const caller = (names: string, call: string) => `${names}\nexport function use() { return ${call}(); }\n`;
+    const cases: Array<[string, string, string, string, string]> = [
+        ['a named re-export', "export { a } from './x';\n", "export { a } from './y';\n", "import { a } from './index';", 'a'],
+        ['export * from', "export * from './x';\n", "export * from './y';\n", "import { a } from './index';", 'a'],
+        ['a renamed re-export', "export { b as a } from './x';\n", "export { a } from './x';\n", "import { a } from './index';", 'a'],
+        ['a default re-export', "export { default } from './x';\n", "export { default } from './y';\n", "import a from './index';", 'a'],
+    ];
+    for (const [name, before, after, importLine, call] of cases) {
+        it(`${name}: the unchanged caller follows the changed index`, async () => {
+            write({ 'x.ts': X, 'y.ts': Y, 'index.ts': before, 'caller.ts': caller(importLine, call) }); commit('one');
+            const { db, pipeline } = open();
+            await pipeline.syncWithGit(dir);
+            expect(graph(db).edges.some(e => e.includes('caller.ts#use') && e.includes('x.ts#'))).toBe(true);
+            write({ 'index.ts': after }); commit('two');
+            await pipeline.syncWithGit(dir);
+            expect(graph(db)).toEqual(await fresh());
+        });
+    }
+});
 
 describe('Python imports found by path or through a package', () => {
     const importer = { 'tests/test_llm.py': 'from app.services import llm\n\ndef test_make():\n    return llm.make()\n' };

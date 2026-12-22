@@ -133,6 +133,8 @@ export class TypeScriptParser implements CodeParser {
     // single-root createProgram() — parse/type-check output is unchanged.
     private languageService: ts.LanguageService | null = null;
     private retained: () => number = () => 0;
+    // Files the resolutions of the file being parsed went through (see DeltaGraph.resolvedThrough).
+    private throughFiles = new Set<string>();
     /** Files held before a new batch starts a new service; a test lowers it. */
     public maxRetainedFiles = MAX_RETAINED_FILES;
     /** How many times the service was started over (see maxRetainedFiles). */
@@ -341,6 +343,7 @@ export class TypeScriptParser implements CodeParser {
         const sourceFile = this.program!.getSourceFile(filePath);
         if (!sourceFile) throw new Error(`Source file not found: ${filePath}`);
 
+        this.throughFiles = new Set();
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
         const sourceCode = sourceFile.getFullText();
@@ -572,7 +575,9 @@ export class TypeScriptParser implements CodeParser {
             this.emitTestEdges(sourceFile, filePath, canonicalFilePath, edges, testSpecs);
         }
 
-        return { nodes, edges, testSpecs, importWords: [...importWords] };
+        const own = importPathKey(filePath);
+        const resolvedThrough = [...new Set([...this.throughFiles].map(f => importPathKey(f)))].filter(k => k !== own).sort();
+        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough };
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
@@ -982,7 +987,29 @@ export class TypeScriptParser implements CodeParser {
     private resolveAlias(symbol: ts.Symbol): ts.Symbol {
         if (!(symbol.flags & ts.SymbolFlags.Alias) || !this.typeChecker) return symbol;
         const target = this.typeChecker.getAliasedSymbol(symbol);
-        return target.declarations?.length ? target : symbol;
+        if (!target.declarations?.length) return symbol;
+        // The modules the name was imported or re-exported through (an `index`
+        // that says `export * from './x'`) are why it reached this file.
+        const final = target.declarations[0].getSourceFile().fileName;
+        const seen = new Set<ts.Symbol>();
+        for (let step: ts.Symbol | undefined = symbol; step && step.flags & ts.SymbolFlags.Alias && !seen.has(step);
+            step = this.typeChecker.getImmediateAliasedSymbol(step)) {
+            seen.add(step);
+            for (const declaration of step.declarations ?? []) {
+                const from = ts.findAncestor(declaration, n => ts.isImportDeclaration(n) || ts.isExportDeclaration(n));
+                const specifier = from && (from as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier;
+                const module = specifier && this.typeChecker.getSymbolAtLocation(specifier)?.declarations?.[0];
+                if (module && ts.isSourceFile(module) && module.fileName !== final) this.passThrough(module.fileName);
+            }
+        }
+        return target;
+    }
+
+    /** Notes a file, other than the one being parsed and the final target, that a resolution went through. */
+    private passThrough(fileName: string): void {
+        const file = this.program?.getSourceFile(fileName);
+        if (/(^|\/)node_modules\//.test(fileName) || (file && this.program!.isSourceFileDefaultLibrary(file))) return;
+        this.throughFiles.add(fileName);
     }
 
     private resolveCall(node: ts.Node, callee: ts.Node, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
@@ -1053,6 +1080,7 @@ export class TypeScriptParser implements CodeParser {
             if (ts.isFunctionDeclaration(declaration) || ts.isMethodDeclaration(declaration)) {
                 return path.length === 0 && declaration.body ? declaration : undefined;
             }
+            this.passThrough(declaration.getSourceFile().fileName);
             if (ts.isVariableDeclaration(declaration)) {
                 if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
                 return this.follow(declaration.initializer, path, depth + 1, active, false);
@@ -1122,6 +1150,7 @@ export class TypeScriptParser implements CodeParser {
                     return this.exportOf(this.typeChecker.getTypeAtLocation(expr).getSymbol(), path, depth, active);
                 }
                 const factory = this.follow(expr.expression, [], depth + 1, active, false);
+                if (factory) this.passThrough(factory.getSourceFile().fileName);
                 if (!factory || !factory.body || factory.asteriskToken) return undefined;
                 const isAsync = !!ts.getModifiers(factory)?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword);
                 if (isAsync && !awaited) return undefined;
@@ -1156,6 +1185,9 @@ export class TypeScriptParser implements CodeParser {
         const exported = this.typeChecker.getExportsOfModule(moduleSymbol).filter(s => s.name === path[0]);
         if (exported.length !== 1) return undefined;
         const symbol = this.resolveAlias(exported[0]);
+        const home = moduleSymbol.declarations?.[0]?.getSourceFile();
+        const terminal = symbol.declarations?.length === 1 && (ts.isFunctionDeclaration(symbol.declarations[0]) || ts.isMethodDeclaration(symbol.declarations[0]));
+        if (home && !terminal) this.passThrough(home.fileName);
         if (symbol.flags & ts.SymbolFlags.ValueModule) return this.exportOf(symbol, path.slice(1), depth + 1, active);
         return symbol.declarations?.length === 1 ? this.followDeclaration(symbol.declarations[0], path.slice(1), depth + 1, active) : undefined;
     }
