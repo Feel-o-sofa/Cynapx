@@ -191,6 +191,25 @@ const IMPORT_NAMES: Record<string, string[]> = {
 };
 
 /**
+ * The strings of a literal Python list or dict of lists that starts at `at`, without the keys of a
+ * dict; undefined when anything but strings, comments and punctuation is in it.
+ */
+function literalStrings(text: string, at: number, close: ']' | '}'): string[] | undefined {
+    const token = /\s+|#[^\n]*|"([^"\n]*)"(\s*:)?|'([^'\n]*)'(\s*:)?|[,[\]}]/y;
+    const found: string[] = [];
+    let depth = 0;
+    for (token.lastIndex = at; ;) {
+        const m = token.exec(text);
+        if (!m) return undefined;
+        if (m[0] === close && depth === 0) return found;
+        if (m[0] === '[') depth++;
+        else if (m[0] === ']') depth--;
+        else if (m[1] !== undefined && !m[2]) found.push(m[1]);
+        else if (m[3] !== undefined && !m[4]) found.push(m[3]);
+    }
+}
+
+/**
  * Packages the project says it installs, as the names an `import` uses: the lines of every
  * requirements*.txt and the dependency tables of every pyproject.toml (not the project's own
  * name, nor tool settings such as `pythonpath = ["backend"]`). Normalized like `my-pkg` to `my_pkg`;
@@ -227,11 +246,11 @@ function declaredPackages(root: string, files: string[]): Set<string> {
         }
         if (file.endsWith('setup.py')) {
             // Only literal lists: install_requires=["a", "b[x]>=1"], extras_require={"dev": ["c"]}. Anything computed declares nothing.
-            const item = String.raw`(?:"[^"\n]*"|'[^'\n]*'|#[^\n]*|[\s,])`;
-            const strings = (list: string) => { for (const m of list.matchAll(/#[^\n]*|"([^"\n]*)"|'([^'\n]*)'/g)) add(m[1] ?? m[2] ?? ''); };
-            for (const m of text.matchAll(new RegExp(String.raw`\b(?:install_requires|setup_requires|tests_require)\s*=\s*\[(${item}*)\]`, 'g'))) strings(m[1]);
-            for (const m of text.matchAll(new RegExp(String.raw`\bextras_require\s*=\s*\{((?:${item}|:|\[${item}*\])*)\}`, 'g'))) {
-                for (const list of m[1].matchAll(new RegExp(String.raw`:\s*\[(${item}*)\]`, 'g'))) strings(list[1]);
+            for (const m of text.matchAll(/\b(?:install_requires|setup_requires|tests_require)\s*=\s*\[/g)) {
+                for (const one of literalStrings(text, m.index + m[0].length, ']') ?? []) add(one);
+            }
+            for (const m of text.matchAll(/\bextras_require\s*=\s*\{/g)) {
+                for (const one of literalStrings(text, m.index + m[0].length, '}') ?? []) add(one);
             }
             continue;
         }

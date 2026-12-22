@@ -582,6 +582,31 @@ describe('re-exports of mixed kinds, and a namespace import', () => {
     });
 });
 
+describe('a name that a module does not export yet', () => {
+    it.each([
+        ['b.fn()', "import * as b from './a';\nexport function go() { return b.fn(); }\n"],
+        ['const f = b.fn', "import * as b from './a';\nexport function go() { const f = b.fn; return f(); }\n"],
+        ['await import', "export async function go() { const m = await import('./a'); return m.fn(); }\n"],
+        ['destructured', "export async function go() { const { fn } = await import('./a'); return fn(); }\n"],
+    ])('%s: the caller, written first, gets its edge when the function is added or exported', async (_, caller) => {
+        write({ 'a.ts': 'export {};\n', 'caller.ts': caller }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const callsFn = () => graph(db).edges.some(e => e.includes('"edge_type":"calls"') && e.includes('a.ts#fn'));
+        write({ 'a.ts': 'export {};\nfunction fn() { return 1; }\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(callsFn()).toBe(false);
+        write({ 'a.ts': 'export function fn() { return 1; }\n' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(callsFn()).toBe(true);
+        expect(graph(db)).toEqual(await fresh());
+        write({ 'a.ts': 'export {};\nfunction fn() { return 1; }\n' }); commit('four');
+        await pipeline.syncWithGit(dir);
+        expect(callsFn()).toBe(false);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
 describe('a chain of two `export *`', () => {
     it('the middle barrel changes: the unchanged caller follows', async () => {
         write({

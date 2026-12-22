@@ -67,11 +67,17 @@ export interface DeltaGraph {
      */
     resolvedThrough?: string[];
     /**
-     * TypeScript and JavaScript: the names this file passes on from elsewhere
-     * (`export … from`), one line each. When they change, whoever imports the
-     * file, directly or through other files that re-export, is resolved again.
+     * TypeScript and JavaScript: every name this file exports and where it
+     * comes from (`run = here`, `run = run from './x'`), one line each. When
+     * they change, whoever imports the file, directly or through other files
+     * that pass names on, may have to be resolved again.
      */
-    reexports?: string[];
+    exports?: string[];
+    /**
+     * Names (lowercase) that this file takes from a module that does not export
+     * them, and that no edge stands for. When one appears, the file is resolved again.
+     */
+    awaitedNames?: string[];
 }
 
 /**

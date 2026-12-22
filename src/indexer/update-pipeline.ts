@@ -214,11 +214,15 @@ type BatchResult =
 const symbolKey = (n: CodeNode) =>
     [toCanonical(n.qualified_name), n.symbol_type, n.visibility, n.return_type ?? '', (n.modifiers ?? []).join(' ')].join('\0');
 
-/** The top-level names of a file, each with its visibility (`run\0public`). */
+/** The top-level names a file defines, lowercase. */
 const topLevelNames = (nodes: readonly CodeNode[]) => new Set(nodes.flatMap(n => {
     const name = n.symbol_type === 'file' ? '' : toCanonical(n.qualified_name).split('#')[1] ?? '';
-    return name && !name.includes('.') ? [`${name}\0${n.visibility}`] : [];
+    return name && !name.includes('.') ? [name] : [];
 }));
+
+/** Of DeltaGraph.exports, the names (lowercase), and the lines that do not end in the file itself. */
+const exportedNames = (lines: readonly string[]) => new Set(lines.map(l => l.slice(0, l.indexOf(' = ')).toLowerCase()));
+const passesOn = (lines: readonly string[]) => lines.filter(l => !l.endsWith(' = here'));
 
 /** Of what a package exports, the files that exist. */
 function existingOf(exports: Record<string, string[]>, exists: (file: string) => boolean): Record<string, string[]> {
@@ -687,7 +691,7 @@ export class UpdatePipeline {
             }
         };
         wake(this.filesWaitingFor(appeared));
-        wake(this.reexportUsers(results));
+        wake(this.exportUsers(results));
         // What an unchanged file resolves to can move with these too, and a value followed through it.
         for (const key of dependents.keys()) through.add(throughKey(importPathKey(key)));
         // A factory that a thousand files call is not a reason to leave them as they were.
@@ -749,21 +753,21 @@ export class UpdatePipeline {
 
     /**
      * TypeScript and JavaScript: the unchanged files whose imports can lead somewhere
-     * else because of what the changed files pass on (`export * from`, `export { a } from`).
+     * else because of what the changed files export (DeltaGraph.exports).
      * They are found from the changed file upwards, over the stored imports: all files that
-     * import it, and through those that re-export themselves, theirs. That is more than
+     * import it, and through those that pass names on themselves, theirs. That is more than
      * the names concerned, and never less.
      */
-    private reexportUsers(results: BatchResult[]): Set<string> {
+    private exportUsers(results: BatchResult[]): Set<string> {
         const users = new Set<string>();
         const isScript = (file: string) => TS_EXTENSIONS.some(e => file.endsWith(e));
-        const passesOn = (file: string) => (this.storedFact<string[]>(`tsreexp:${toCanonical(file)}`)?.length ?? 0) > 0;
+        const storedExports = (file: string) => this.storedFact<string[]>(`tsexp:${toCanonical(file)}`) ?? [];
         const walked = new Set<string>();
         const addUsersOf = (start: string, direct: boolean) => {
             const queue = [start];
             for (const file of queue) {
                 for (const user of this.importersOfFile(file)) {
-                    const goesOn = passesOn(user);
+                    const goesOn = passesOn(storedExports(user)).length > 0;
                     if (goesOn || direct || file !== start) users.add(user);
                     if (goesOn && !walked.has(user)) { walked.add(user); queue.push(user); }
                 }
@@ -772,32 +776,39 @@ export class UpdatePipeline {
         for (const res of results) {
             const file = res.event.file_path;
             if (res.status !== 'success' || !isScript(file)) continue;
-            const stored = this.pathsOf(file).flatMap(f => this.nodeRepo.getNodesByFilePath(f));
-            const before = this.storedFact<string[]>(`tsreexp:${toCanonical(file)}`) ?? [];
-            const after = res.event.event === 'DELETE' ? [] : res.delta.reexports ?? [];
-            const barrel = before.length > 0 || after.length > 0;
-            if (before.join('\n') !== after.join('\n')) {
-                for (const f of this.pathsOf(file)) addUsersOf(f, true);
-            } else {
-                // A name that two files have can hide or be hidden: `export *` of both gives neither.
-                const now = topLevelNames(res.event.event === 'DELETE' ? [] : res.delta.nodes), old = topLevelNames(stored);
-                const moved = [...now].filter(n => !old.has(n)).concat([...old].filter(n => !now.has(n)));
-                if (moved.some(n => this.namedElsewhere(n.split('\0')[0], file))) for (const f of this.pathsOf(file)) addUsersOf(f, barrel);
+            const deleted = res.event.event === 'DELETE';
+            const paths = this.pathsOf(file);
+            const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
+            const before = storedExports(file), after = deleted ? [] : res.delta.exports ?? [];
+            const old = topLevelNames(stored), now = topLevelNames(deleted ? [] : res.delta.nodes);
+            const had = exportedNames(before), has = exportedNames(after);
+            const gained = [...has].filter(n => !had.has(n));
+            const moved = gained.concat([...had].filter(n => !has.has(n)));
+            // Also a name that is no symbol, or was one but not exported.
+            for (const user of this.filesWaitingFor(new Set(gained))) users.add(user);
+            // A deleted file may have hidden another one (`b.ts` before `b/index.ts`). A symbol that is there
+            // before and after but is exported only once does not come or go, so nobody waits for it.
+            if (deleted || passesOn(before).join('\n') !== passesOn(after).join('\n') || moved.some(n => old.has(n) && now.has(n))) {
+                for (const f of paths) addUsersOf(f, true);
+            // A name that two files have can hide or be hidden: `export *` of both gives neither.
+            } else if (moved.some(n => this.exportedElsewhere(n, file))) {
+                for (const f of paths) addUsersOf(f, passesOn(after).length > 0);
             }
-            // A new file: nobody has an import edge to it yet, but the ones that wait for it may re-export it.
-            if (stored.length === 0 && res.event.event !== 'DELETE') {
+            // A new file: nobody has an import edge to it yet, but the ones that wait for it may pass it on.
+            if (stored.length === 0 && !deleted) {
                 for (const user of this.filesWaitingFor(new Set(importNames(file).map(importKey)), false)) {
-                    if (passesOn(user)) addUsersOf(user, true);
+                    users.add(user);
+                    if (passesOn(storedExports(user)).length > 0) addUsersOf(user, true);
                 }
             }
         }
         return users;
     }
 
-    /** Whether a TypeScript or JavaScript file other than `file` defines or passes on a top-level name. */
-    private namedElsewhere(name: string, file: string): boolean {
-        return !!this.db.prepare("SELECT 1 FROM nodes WHERE symbol_name = ? COLLATE NOCASE AND language = 'typescript' AND file_path != ? LIMIT 1").get(name, file)
-            || !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsreexp:%' AND instr(lower(value), ?) > 0 LIMIT 1").get(`"${name} = `);
+    /** Whether a script file other than `file` exports a name (lowercase). */
+    private exportedElsewhere(name: string, file: string): boolean {
+        return !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsexp:%' AND key != ? AND instr(lower(value), ?) > 0 LIMIT 1")
+            .get(`tsexp:${toCanonical(file)}`, `"${name} = `);
     }
 
     /**
@@ -874,7 +885,7 @@ export class UpdatePipeline {
 
     /**
      * What other files need of a file's imports, kept in index_metadata:
-     * `tsreexp:<file>` what a script passes on (DeltaGraph.reexports), `pyimp:<file>` the names it takes from each package `__init__.py`, and
+     * `tsexp:<file>` what a script exports (DeltaGraph.exports), `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
      * files that exist). Rewritten with the file, dropped with it.
      */
@@ -884,7 +895,7 @@ export class UpdatePipeline {
             if (value === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
             else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
         };
-        if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) put(`tsreexp:${file}`, delta?.reexports?.length ? delta.reexports : undefined);
+        if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) put(`tsexp:${file}`, delta?.exports?.length ? delta.exports : undefined);
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
         put(`pyimp:${file}`, names.size > 0 ? Object.fromEntries([...names].map(([k, v]) => [k, [...v].sort()])) : undefined);
@@ -1077,6 +1088,7 @@ export class UpdatePipeline {
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
                     for (const key of res.delta.resolvedThrough ?? []) unresolved.add(throughKey(key));
+                    for (const name of res.delta.awaitedNames ?? []) unresolved.add(name);
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
@@ -1148,7 +1160,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'tsreexp:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'tsexp:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1193,7 +1205,7 @@ export class UpdatePipeline {
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
             this.batchPackageNames = new Map([[toCanonical(filePath), namesFromPackages(delta)]]);
-            this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), reexportsOf(delta)]] : []);
+            this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), this.existingReexports(delta)]] : []);
             this.storedImportsCache = new Map();
             const imports = this.withPackageExports(importedFiles(delta), namesFromPackages(delta));
             for (const edge of delta.edges) {

@@ -467,6 +467,9 @@ describe('review 3 of phase 56: relative aliases and closures', () => {
         const setup = { 'setup.py': 'setup(\n  install_requires=["uvicorn[standard]>=0.20", "rich"],  # "app"\n  extras_require={"docs": ["sphinx[x]"], "app": ["numpy"]},\n)\n' };
         for (const name of ['uvicorn', 'rich', 'sphinx', 'numpy']) expect(await used(setup, name), name).toBe(false);
         for (const name of ['app', 'docs']) expect(await used(setup, name), name).toBe(true);
+        // A computed entry after many comments: read in no time, and declares nothing.
+        const computed = { 'setup.py': `setup(install_requires=[\n${'  # "pkg", ########\n'.repeat(200)}  "app", *more()])\n` };
+        expect(await used(computed, 'app')).toBe(true);
         const cfg = { 'setup.cfg': '[metadata]\nname = app\n[options]\ninstall_requires =\n    rich\n[options.extras_require]\ndev =\n    sphinx\ntest = numpy\n[tool]\nx =\n    docs\n' };
         for (const name of ['rich', 'sphinx', 'numpy']) expect(await used(cfg, name), name).toBe(false);
         for (const name of ['app', 'dev', 'docs']) expect(await used(cfg, name), name).toBe(true);

@@ -33,15 +33,22 @@ type Project = { names: string[]; text(name: string, r: Rng): string };
 
 const LEAVES = ['a', 'c'], BARRELS = ['b1', 'b2', 'b3', 'b4'];
 const typescript: Project = {
-    names: [...LEAVES, ...BARRELS, 'u1', 'u2', 'u3'].map(n => `${n}.ts`),
+    // `b1/index.ts` is what './b1' means when there is no `b1.ts`.
+    names: [...LEAVES, ...BARRELS, 'b1/index', 'u1', 'u2', 'u3'].map(n => `${n}.ts`),
     text(name, r) {
-        const own = name.slice(0, -3);
+        const folder = name.includes('/') ? '../' : './';
+        const own = name.slice(0, -3).split('/')[0];
         if (LEAVES.includes(own)) {
-            return ['fn', 'gn'].filter(() => r.chance(0.8)).map(f => `export function ${f}() { return ${r.int(9)}; }\n`).join('') || 'export {};\n';
+            // Exported, exported apart, not exported, or a value that is no symbol of the graph.
+            return ['fn', 'gn'].map(f => r.pick([
+                `export function ${f}() { return ${r.int(9)}; }\n`, `export function ${f}() { return ${r.int(9)}; }\n`, `export function ${f}() { return ${r.int(9)}; }\n`,
+                `function ${f}() { return 1; }\nexport { ${f} };\n`, `function ${f}() { return 1; }\n`, `export const ${f} = 1;\n`, '',
+            ])).join('') + 'export {};\n';
         }
-        const from = (barrelsOnly = false) => `'./${r.pick([...(barrelsOnly ? [] : LEAVES), ...BARRELS].filter(n => n !== own))}'`;
+        const from = (barrelsOnly = false) => `'${folder}${r.pick([...(barrelsOnly ? [] : LEAVES), ...BARRELS].filter(n => n !== own))}'`;
         if (BARRELS.includes(own)) {
             // Each exported name at most once: what a duplicate means is not defined.
+            if (r.chance(0.08)) return `export = require(${from()});\n`;
             const used = new Set<string>();
             let out = '';
             for (let i = 0, n = 1 + r.int(3); i < n; i++) {
@@ -53,6 +60,12 @@ const typescript: Project = {
                     ['fn', `import { fn } from ${from()};\nexport { fn };\n`],
                     ['sub', `import * as sub from ${from()};\nexport { sub };\n`],
                     ['own', 'export function own() { return 0; }\n'],
+                    ['fn', 'export function fn() { return 0; }\n'], ['fn', 'function fn() { return 0; }\n'],
+                    ['sub', `import * as ns${i} from ${from()};\nexport const sub = ns${i};\n`],
+                    ['sub', `import * as ns${i} from ${from()};\nconst sub = ns${i};\nexport { sub };\n`],
+                    ['fn', `import { gn as g${i} } from ${from()};\nexport const fn = g${i};\n`],
+                    ['default', `import * as ns${i} from ${from()};\nexport default { sub: ns${i} };\n`],
+                    ['default', `import * as ns${i} from ${from()};\nexport default (ns${i});\n`],
                 ]);
                 if (key !== '*' && used.has(key)) continue;
                 used.add(key);
@@ -66,6 +79,8 @@ const typescript: Project = {
             `import * as b from ${b};\nexport function go() { return b.fn(); }\n`,
             `import * as b from ${b};\nexport function go() { return b.sub.fn(); }\n`,
             `import { sub } from ${b};\nexport function go() { return sub.gn(); }\n`,
+            `import d from ${b};\nexport function go() { return d.sub.fn(); }\n`,
+            `import d from ${b};\nexport function go() { return d.fn(); }\n`,
             `import * as b from ${b};\nexport function go() { const f = b.fn; return f(); }\n`,
             `export async function go() { const m = await import(${b}); return m.fn(); }\n`,
             `export async function go() { const { fn } = await import(${b}); return fn(); }\n`,
@@ -123,7 +138,7 @@ function snapshot(db: any) {
         nodes: all('SELECT qualified_name, symbol_type, fan_in, fan_out FROM nodes'),
         edges: all('SELECT f.qualified_name f, t.qualified_name t, e.edge_type, e.call_site_line l FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id'),
         waiting: all('SELECT name, file_path FROM unresolved_refs'),
-        facts: all("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' OR key LIKE 'pyimp:%'"),
+        facts: all("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' OR key LIKE 'pyimp:%' OR key LIKE 'tsexp:%'"),
     };
 }
 

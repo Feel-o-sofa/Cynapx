@@ -117,60 +117,95 @@ function holdsFixedObject(init: ts.Expression, depth: number): boolean {
 }
 
 /**
- * What a file passes on under a name without defining it there: `export … from`, an
- * exported import, a renamed or default export of a local name, and in CommonJS what
- * `exports` gets from a `require`. One line per statement or name, free of formatting.
- * `export { run }` of the file's own `run` is not one: that is the symbol itself.
+ * Every name a file exports and where it comes from, one line each, sorted: `run = here` for
+ * a function, class or plain value of its own, otherwise the module or expression it is taken
+ * from, with whatever local names that goes through (`const sub = ns; export { sub }`). A star
+ * export is `* = * from './x'`. See DeltaGraph.exports.
  */
-function reexportsOf(sourceFile: ts.SourceFile): string[] {
-    const lines: string[] = [];
-    const imported = new Map<string, string>();
+function exportsOf(sourceFile: ts.SourceFile): string[] {
+    const lines = new Set<string>();
     const text = (n: ts.Node) => n.getText(sourceFile).replace(/\s+/g, ' ');
-    const required = (n: ts.Node): boolean => (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'require') || !!ts.forEachChild(n, c => required(c) || undefined);
+    const imported = new Map<string, string>();
+    const values = new Map<string, ts.VariableDeclaration>();
+    const namesIn = (name: ts.BindingName): string[] => ts.isIdentifier(name) ? [name.text]
+        : name.elements.flatMap(e => ts.isBindingElement(e) ? namesIn(e.name) : []);
     for (const statement of sourceFile.statements) {
         if (ts.isImportDeclaration(statement) && statement.importClause) {
             const from = text(statement.moduleSpecifier), { name, namedBindings } = statement.importClause;
-            if (name) imported.set(name.text, `default from ${from}`);
-            if (namedBindings && ts.isNamespaceImport(namedBindings)) imported.set(namedBindings.name.text, `* from ${from}`);
-            else if (namedBindings) for (const e of namedBindings.elements) imported.set(e.name.text, `${(e.propertyName ?? e.name).text} from ${from}`);
+            const type = statement.importClause.isTypeOnly ? 'type ' : '';
+            if (name) imported.set(name.text, `${type}default from ${from}`);
+            if (namedBindings && ts.isNamespaceImport(namedBindings)) imported.set(namedBindings.name.text, `${type}* from ${from}`);
+            else if (namedBindings) for (const e of namedBindings.elements) imported.set(e.name.text, `${type || e.isTypeOnly ? 'type ' : ''}${(e.propertyName ?? e.name).text} from ${from}`);
         } else if (ts.isImportEqualsDeclaration(statement)) {
             imported.set(statement.name.text, text(statement.moduleReference));
-            if (ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) lines.push(`${statement.name.text} = ${text(statement.moduleReference)}`);
         } else if (ts.isVariableStatement(statement)) {
-            for (const d of statement.declarationList.declarations) {
-                if (!d.initializer || ts.isFunctionLike(d.initializer) || !required(d.initializer)) continue;
-                const names = ts.isIdentifier(d.name) ? [d.name.text] : d.name.elements.flatMap(e => ts.isBindingElement(e) && ts.isIdentifier(e.name) ? [e.name.text] : []);
-                for (const name of names) imported.set(name, text(d));
-            }
+            for (const d of statement.declarationList.declarations) for (const name of namesIn(d.name)) values.set(name, d);
         }
     }
-    const local = (name: string) => imported.get(name) ?? 'here';
+    /** The sources an expression draws on; empty when all of it is written here. Function bodies are code of their own. */
+    const sourcesOf = (expr: ts.Node, seen: Set<string>): string[] => {
+        const found: string[] = [];
+        const visit = (n: ts.Node): void => {
+            if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+            if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) found.push(text(n));
+            if (ts.isIdentifier(n) && !seen.has(n.text)) {
+                const from = imported.get(n.text), value = values.get(n.text);
+                if (from) found.push(`${n.text}: ${from}`);
+                else if (value?.initializer) {
+                    seen.add(n.text);
+                    const inner = sourcesOf(value.initializer, seen);
+                    if (inner.length > 0) found.push(`${text(value)} (${inner.join('; ')})`);
+                }
+            }
+            ts.forEachChild(n, visit);
+        };
+        visit(expr);
+        return found;
+    };
+    const taken = (expr: ts.Node, seen: Set<string> = new Set()): string => {
+        const sources = sourcesOf(expr, seen);
+        return sources.length > 0 ? `${text(expr)} from ${sources.join('; ')}` : 'here';
+    };
+    const local = (name: string): string => {
+        const value = values.get(name);
+        return imported.get(name) ?? (value ? taken(value, new Set([name])) : 'here');
+    };
+    const has = (n: ts.Node, kind: ts.SyntaxKind) => ts.canHaveModifiers(n) && !!ts.getModifiers(n)?.some(m => m.kind === kind);
     for (const statement of sourceFile.statements) {
         if (ts.isExportDeclaration(statement)) {
             const from = statement.moduleSpecifier && text(statement.moduleSpecifier), clause = statement.exportClause;
-            if (!clause) { lines.push(`* from ${from}`); continue; }
-            if (ts.isNamespaceExport(clause)) { lines.push(`${clause.name.text} = * from ${from}`); continue; }
+            const type = statement.isTypeOnly ? 'type ' : '';
+            if (!clause) { lines.add(`* = ${type}* from ${from}`); continue; }
+            if (ts.isNamespaceExport(clause)) { lines.add(`${clause.name.text} = ${type}* from ${from}`); continue; }
             for (const e of clause.elements) {
-                const source = (e.propertyName ?? e.name).text;
-                if (!from && !imported.has(source) && source === e.name.text) continue;
-                lines.push(`${e.name.text} = ${source} from ${from ?? local(source)}`);
+                const source = (e.propertyName ?? e.name).text, kind = type || e.isTypeOnly ? 'type ' : '';
+                const origin = from ? `${source} from ${from}` : local(source);
+                // `export { run as go }`: which of the file's own symbols `go` is can change too.
+                lines.add(`${e.name.text} = ${kind}${origin === 'here' && source !== e.name.text ? `${source} of here` : origin}`);
             }
-        } else if (ts.isExportAssignment(statement) && (ts.isIdentifier(statement.expression) || ts.isPropertyAccessExpression(statement.expression))) {
-            const name = text(statement.expression);
-            lines.push(`default = ${name} from ${local(name.split('.')[0])}`);
-        } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) && /^(module\.)?exports\b/.test(text(statement.expression.left))) {
+        } else if (ts.isExportAssignment(statement)) {
+            const origin = taken(statement.expression);
+            lines.add(`default = ${origin === 'here' && ts.isIdentifier(statement.expression) ? `${statement.expression.text} of here` : origin}`);
+        } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) && /^(module ?\. ?)?exports\b/.test(text(statement.expression.left))) {
             // `module.exports = require('./x')`, `exports.run = lib.run`, `module.exports = { run }`
-            const used = new Set<string>();
-            const visit = (n: ts.Node): void => {
-                if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
-                if (ts.isIdentifier(n) && imported.has(n.text)) used.add(imported.get(n.text)!);
-                ts.forEachChild(n, visit);
-            };
-            visit(statement.expression.right);
-            if (used.size > 0 || required(statement.expression.right)) lines.push(`${text(statement.expression)} from ${[...used].sort().join(', ')}`);
+            const { left, right } = statement.expression;
+            const target = text(left).replace(/\s/g, '');
+            if (ts.isObjectLiteralExpression(right) && /^(module\.)?exports$/.test(target)) {
+                for (const property of right.properties) {
+                    if (ts.isSpreadAssignment(property)) lines.add(`* = ${taken(property)}`);
+                    else if (property.name) lines.add(`${text(property.name)} = ${taken(ts.isPropertyAssignment(property) ? property.initializer : property)}`);
+                }
+            } else lines.add(`${/^(?:module\.)?exports\.(\w+)$/.exec(target)?.[1] ?? '*'} = ${taken(right)}`);
+        } else if (has(statement, ts.SyntaxKind.ExportKeyword)) {
+            if (ts.isVariableStatement(statement)) {
+                for (const d of statement.declarationList.declarations) for (const name of namesIn(d.name)) lines.add(`${name} = ${local(name)}`);
+            } else if (ts.isImportEqualsDeclaration(statement)) lines.add(`${statement.name.text} = ${local(statement.name.text)}`);
+            else if (has(statement, ts.SyntaxKind.DefaultKeyword)) lines.add('default = here');
+            else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)
+                || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) && statement.name) lines.add(`${statement.name.text} = here`);
         }
     }
-    return lines.sort();
+    return [...lines].sort();
 }
 
 /** How many steps a value is followed before giving up. */
@@ -622,6 +657,9 @@ export class TypeScriptParser implements CodeParser {
                 }
             }
 
+            const missing = this.missingExport(node);
+            if (missing) awaitedNames.add(missing.toLowerCase());
+
             // 5. A module specifier that names a file of the project is a dependency on that file.
             const specifier = this.moduleSpecifierOf(node);
             if (specifier && /^\.{1,2}(\/|$)/.test(specifier.text)) {
@@ -644,6 +682,7 @@ export class TypeScriptParser implements CodeParser {
 
         const importedFiles = new Set<string>();
         const importWords = new Set<string>();
+        const awaitedNames = new Set<string>();
         visit(sourceFile);
 
         const testSpecs: TestSpec[] = [];
@@ -653,7 +692,28 @@ export class TypeScriptParser implements CodeParser {
 
         const own = importPathKey(filePath);
         const resolvedThrough = [...new Set([...this.throughFiles].map(f => importPathKey(f)))].filter(k => k !== own).sort();
-        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough, reexports: reexportsOf(sourceFile) };
+        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough, exports: exportsOf(sourceFile), awaitedNames: [...awaitedNames] };
+    }
+
+    /**
+     * The name a node takes from a module that does not export it (yet): `b.run` of
+     * `import * as b`, called or kept in a variable, and `const { run } = await import(...)`.
+     */
+    private missingExport(node: ts.Node): string | undefined {
+        const checker = this.typeChecker;
+        if (!checker) return undefined;
+        const isModule = (n: ts.Node) => !!((checker.getTypeAtLocation(n).getSymbol()?.flags ?? 0) & ts.SymbolFlags.ValueModule);
+        if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
+            const used = (ts.isCallExpression(node.parent) && node.parent.expression === node) || (ts.isVariableDeclaration(node.parent) && node.parent.initializer === node);
+            return used && !checker.getSymbolAtLocation(node) && isModule(node.expression) ? node.name.text : undefined;
+        }
+        if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isVariableDeclaration(node.parent.parent) && node.parent.parent.initializer) {
+            const name = node.propertyName ?? node.name;
+            if (!ts.isIdentifier(name)) return undefined;
+            const from = checker.getTypeAtLocation(node.parent.parent.initializer);
+            return (from.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ValueModule && !from.getProperty(name.text) ? name.text : undefined;
+        }
+        return undefined;
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
@@ -672,7 +732,7 @@ export class TypeScriptParser implements CodeParser {
      * itself, a library, or inside node_modules (packages are `package:` edges).
      */
     private projectFileOf(specifier: ts.StringLiteralLike, from: ts.SourceFile): string | undefined {
-        const declaration = this.typeChecker?.getSymbolAtLocation(specifier)?.declarations?.[0];
+        const declaration = this.typeChecker?.getSymbolAtLocation(specifier)?.declarations?.[0] ?? this.resolvedFileOf(specifier, from);
         if (!declaration || !ts.isSourceFile(declaration) || declaration === from) return undefined;
         if (this.program!.isSourceFileDefaultLibrary(declaration) || /(^|\/)node_modules\//.test(declaration.fileName)) return undefined;
         // A workspace package that node_modules links to a folder of the project counts as the project's own file.
@@ -681,6 +741,16 @@ export class TypeScriptParser implements CodeParser {
             if (!root || !isInside(root, declaration.fileName)) return undefined;
         }
         return declaration.fileName;
+    }
+
+    /**
+     * The file behind a specifier that has no module symbol: a script without `import` or
+     * `export` (`import './setup'`). It is a dependency too, and may become a module.
+     */
+    private resolvedFileOf(specifier: ts.StringLiteralLike, from: ts.SourceFile): ts.SourceFile | undefined {
+        const program = this.program as unknown as { getResolvedModuleFromModuleSpecifier?(s: ts.StringLiteralLike, f: ts.SourceFile): ts.ResolvedModuleWithFailedLookupLocations | undefined };
+        const resolved = program.getResolvedModuleFromModuleSpecifier?.(specifier, from)?.resolvedModule;
+        return resolved && this.program!.getSourceFile(resolved.resolvedFileName);
     }
 
     /**
@@ -1106,7 +1176,7 @@ export class TypeScriptParser implements CodeParser {
         return target;
     }
 
-    /** Notes a file whose code a value was followed through (re-exports are not noted: see DeltaGraph.reexports). */
+    /** Notes a file whose code a value was followed through (re-exports are not noted: see DeltaGraph.exports). */
     private passThrough(fileName: string): void {
         const file = this.program?.getSourceFile(fileName);
         if (/(^|\/)node_modules\//.test(fileName) || (file && this.program!.isSourceFileDefaultLibrary(file))) return;
