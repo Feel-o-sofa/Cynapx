@@ -21,6 +21,7 @@ import { GitService } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
 import { ConsistencyChecker } from '../src/indexer/consistency-checker';
+import { toCanonical } from '../src/utils/paths';
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -429,5 +430,28 @@ describe('a tsconfig change resolves the files under it again', () => {
         db.prepare("DELETE FROM index_metadata WHERE key LIKE 'tsconfig:%'").run();
         const parsed = await parsedBy(pipeline, () => { write({ 'tsconfig.json': config('"src/*"', ', "strict": true') }); commit('two'); });
         expect(parsed).toContain('app.ts');
+    });
+});
+
+describe('a call through a factory result follows the factory', () => {
+    const F = 'export function one() { return 1; }\nexport function two() { return 2; }\n';
+    const factory = (returned: string) => `import { one, two } from './fns';\nexport function make() { return ${returned}; }\n`;
+    const CALLER = "import { make } from './factory';\nexport function use() { const h = make(); return h(); }\n";
+
+    // Known gap, not yet fixed: reparseDependents re-resolves a caller only when a
+    // symbol it points at disappears or changes its key, and a factory that keeps
+    // its name while returning another function does neither. it.fails turns red
+    // when the gap closes, so the expectation below gets restored then.
+    it.fails('the factory in another file returns another function: the unchanged caller moves its edge', async () => {
+        write({ 'fns.ts': F, 'factory.ts': factory('one'), 'caller.ts': CALLER }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const callsFromUse = (g: ReturnType<typeof graph>) => g.edges.filter(e => e.includes('caller.ts#use') && e.includes('"edge_type":"calls"')).map(e => JSON.parse(e).t);
+        expect(callsFromUse(graph(db))).toContain(`${toCanonical(dir)}/fns.ts#one`);
+        write({ 'factory.ts': factory('two') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsFromUse(g)).not.toContain(`${toCanonical(dir)}/fns.ts#one`);
+        expect(g).toEqual(await fresh());
     });
 });

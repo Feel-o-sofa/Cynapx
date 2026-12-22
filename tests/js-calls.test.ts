@@ -96,3 +96,92 @@ describe('functions in the object a factory returns', () => {
         expect(r.nodes).toEqual(['view.mjs#kept', 'view.mjs#two']);
     });
 });
+
+describe('calls through a value that is followed in the syntax tree', () => {
+    const ends = 'function f(): number { return 1; }\nfunction g(): number { return 2; }\n';
+    const callsOf = async (body: string, extra: Record<string, string> = {}) =>
+        (await parse({ 'main.ts': ends + body, ...extra }, 'main.ts')).calls.filter(c => /^main\.ts#use -> main\.ts#(f|g|a|b)$/.test(c));
+
+    it('a conditional factory result gives no edge, a plain one does', async () => {
+        expect(await callsOf('function pick(c: boolean) { return c ? f : g; }\nfunction use() { const h = pick(true); return h(); }\n')).toEqual([]);
+        expect(await callsOf('function pick() { return f; }\nfunction use() { const h = pick(); return h(); }\n')).toEqual(['main.ts#use -> main.ts#f']);
+    });
+
+    it('a logical operator gives no edge', async () => {
+        expect(await callsOf('function or(c?: () => number) { return c || f; }\nfunction use() { const k = or(g); return k(); }\n')).toEqual([]);
+    });
+
+    it('a property that is a conditional gives no edge, a plain property does', async () => {
+        expect(await callsOf('function bag(c: boolean) { return { run: c ? f : g }; }\nfunction use() { const { run } = bag(true); return run(); }\n')).toEqual([]);
+        expect(await callsOf('function bag() { return { run: f }; }\nfunction use() { const { run } = bag(); return run(); }\n')).toEqual(['main.ts#use -> main.ts#f']);
+    });
+
+    it('a local constant that is a conditional gives no edge, a plain one does', async () => {
+        expect(await callsOf('function pick(c: boolean) { const x = c ? f : g; return x; }\nfunction use() { const h = pick(true); return h(); }\n')).toEqual([]);
+        expect(await callsOf('function pick() { const x = f; return x; }\nfunction use() { const h = pick(); return h(); }\n')).toEqual(['main.ts#use -> main.ts#f']);
+    });
+
+    it('a let assigned in the factory gives no edge', async () => {
+        expect(await callsOf('function pick(c: boolean) { let x = f; if (c) x = g; return x; }\nfunction use() { const h = pick(true); return h(); }\n')).toEqual([]);
+    });
+
+    it('a returned parameter gives no edge', async () => {
+        expect(await callsOf('const id = (fn: () => number) => fn;\nfunction use() { const h = id(f); return h(); }\n')).toEqual([]);
+    });
+
+    it('nested factories follow only when each returns one plain value', async () => {
+        expect(await callsOf('function inner() { return f; }\nfunction outer() { return inner(); }\nfunction use() { const h = outer(); return h(); }\n')).toEqual(['main.ts#use -> main.ts#f']);
+        expect(await callsOf('function inner(c: boolean) { return c ? f : g; }\nfunction outer() { return inner(true); }\nfunction use() { const h = outer(); return h(); }\n')).toEqual([]);
+    });
+
+    it('a spread after the property gives no edge, one before it does not matter', async () => {
+        expect(await callsOf('function bag(other: { run: () => number }) { return { run: f, ...other }; }\nfunction use() { const { run } = bag({ run: g }); return run(); }\n')).toEqual([]);
+        expect(await callsOf('function bag(other: { run: () => number }) { return { ...other, run: f }; }\nfunction use() { const { run } = bag({ run: g }); return run(); }\n')).toEqual(['main.ts#use -> main.ts#f']);
+    });
+
+    it('a default in the destructuring gives no edge', async () => {
+        expect(await callsOf('function bag(): { run?: () => number } { return {}; }\nfunction use() { const { run = g } = bag(); return run(); }\n')).toEqual([]);
+    });
+
+    it('a module export that is a conditional gives no edge, a plain one does', async () => {
+        const files = (exp: string) => ({ 'lib.mjs': `function f() { return 1; }\nfunction g() { return 2; }\nconst c = Math.random() > 0.5;\n${exp}\n`,
+            'main.mjs': "export async function use() { const { run } = await import('./lib.mjs'); return run(); }\n" });
+        expect((await parse(files('export const run = c ? f : g;'), 'main.mjs')).calls.filter(c => /#(f|g)$/.test(c))).toEqual([]);
+        expect((await parse(files('export const run = f;'), 'main.mjs')).calls).toEqual(['main.mjs#use -> lib.mjs#f']);
+    });
+
+    it('a cycle between names ends without an edge', async () => {
+        expect(await callsOf('const a: () => number = () => b();\nconst b: () => number = () => a();\nfunction use() { const x = a; return x(); }\n')).toEqual(['main.ts#use -> main.ts#a']);
+    });
+});
+
+describe('the registry that keeps parsed files stays bounded', () => {
+    it('starts a new service in a later batch once it holds too many files, with the same results', async () => {
+        const root = fs.mkdtempSync(path.join(dir, `reset-${n++}-`));
+        const files: Record<string, string> = {
+            'a.ts': "import { b } from './b';\nexport function a() { return b(); }\n",
+            'b.ts': "import { c } from './c';\nexport function b() { return c(); }\n",
+            'c.ts': 'export function c() { return 1; }\n',
+        };
+        for (const [name, src] of Object.entries(files)) fs.writeFileSync(path.join(root, name), src);
+        const run = async (limit: number) => {
+            const parser = new TypeScriptParser();
+            parser.maxRetainedFiles = limit;
+            const out: string[] = [];
+            for (let batch = 1; batch <= 3; batch++) {
+                for (const name of Object.keys(files)) {
+                    const g = await parser.parse(path.join(root, name), 'c', batch);
+                    out.push(JSON.stringify([g.nodes.map(x => x.qualified_name).sort(),
+                        g.edges.map(e => `${e.from_qname}>${e.to_qname}@${e.call_site_line}`).sort()]));
+                }
+            }
+            return { out, resets: parser.serviceResets };
+        };
+        const kept = await run(2000);
+        const reset = await run(1);
+        expect(kept.resets).toBe(0);
+        expect(reset.resets).toBeGreaterThan(0);
+        expect(reset.out).toEqual(kept.out);
+        expect(kept.out.some(x => x.includes('#c'))).toBe(true);
+    });
+});
