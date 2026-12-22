@@ -31,6 +31,8 @@ export interface RawCodeEdge {
      * instead: Kotlin `configure()` and `Client()`, a C++ free function.
      */
     free_fallback?: string;
+    /** Python `from m import a, b`: the names a `depends_on` edge to `m` (or to a module of it) takes; `*` for a wildcard. */
+    imported_names?: string[];
 }
 
 /**
