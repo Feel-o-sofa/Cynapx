@@ -519,6 +519,46 @@ describe('a config outside the events survives a rebuild', () => {
     });
 });
 
+describe('the code fingerprint of a file is written with its batch', () => {
+    const X = 'export function a() { return 1; }\n';
+    const Y = 'export function a() { return 2; }\n';
+    const files = { 'x.ts': X, 'y.ts': Y, 'index.ts': "export { a } from './x';\n", 'caller.ts': "import { a } from './index';\nexport function use() { return a(); }\n" };
+    const fingerprint = (db: any) => db.prepare("SELECT key, value FROM index_metadata WHERE key LIKE 'codefp:%' ORDER BY key").all();
+
+    it('a full index records it, a comment edit does not wake the caller, and a failed batch leaves the old one', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const first = fingerprint(db);
+        expect(first.length).toBe(4);
+
+        write({ 'index.ts': "// note\nexport { a } from './x';\n" }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(fingerprint(db)).toEqual(first);
+
+        const original = (pipeline as any).recomputeFanMetrics.bind(pipeline);
+        (pipeline as any).recomputeFanMetrics = () => { throw new Error('the batch fails after parsing'); };
+        write({ 'index.ts': "export { a } from './y';\n" }); commit('three');
+        await pipeline.syncWithGit(dir).catch(() => undefined);
+        (pipeline as any).recomputeFanMetrics = original;
+        expect(fingerprint(db)).toEqual(first);
+
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#use') && e.includes('y.ts#a'))).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a deleted file loses its fingerprint', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'y.ts'); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(fingerprint(db).map((r: any) => r.key).some((k: string) => k.endsWith('/y'))).toBe(false);
+    });
+});
+
 describe('a chain of two `export *`', () => {
     it('the middle barrel changes: the unchanged caller follows', async () => {
         write({
