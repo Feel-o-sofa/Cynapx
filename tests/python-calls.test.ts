@@ -391,4 +391,14 @@ describe('review 2 of phase 56: what the project declares', () => {
         });
         expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
     });
+
+    it('two names taken through the same sub-package both reach their files', async () => {
+        const out = await calls({
+            'pkg/sub/a.py': 'def A():\n    return 1\n', 'pkg/sub/b.py': 'def B():\n    return 2\n',
+            'pkg/sub/__init__.py': 'from .a import A\nfrom .b import B\n', 'pkg/__init__.py': 'from .sub import A, B\n',
+            'app.py': 'from pkg import A, B\n\ndef run():\n    A()\n    return B()\n',
+        });
+        expect(out).toContain('app.py#run -> pkg/sub/a.py#a');
+        expect(out).toContain('app.py#run -> pkg/sub/b.py#b');
+    });
 });

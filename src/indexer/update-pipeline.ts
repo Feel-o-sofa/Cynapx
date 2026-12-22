@@ -1625,6 +1625,7 @@ export class UpdatePipeline {
         const inits = [...imports].filter(f => PACKAGE_INIT.test(f));
         if (inits.length === 0) return imports;
         const scope = new Set(imports);
+        const followed = new Set<string>();
         const follow = (init: string, wanted: ReadonlySet<string>, depth: number) => {
             if (depth >= 3 || wanted.size === 0) return;
             const exported = this.reexportsFrom(init);
@@ -1632,9 +1633,13 @@ export class UpdatePipeline {
             for (const name of take) {
                 for (const file of exported[name] ?? []) {
                     if (file === init) continue;
-                    const fresh = !scope.has(file);
                     scope.add(file);
-                    if (fresh && PACKAGE_INIT.test(file)) follow(file, name === '*' ? wanted : new Set([name]), depth + 1);
+                    // Once per package and name: a second name from the same package still goes on.
+                    const step = `${file}\0${name === '*' ? '*' : name}`;
+                    if (PACKAGE_INIT.test(file) && !followed.has(step)) {
+                        followed.add(step);
+                        follow(file, name === '*' ? wanted : new Set([name]), depth + 1);
+                    }
                 }
             }
         };
