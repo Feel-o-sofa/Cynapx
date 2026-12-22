@@ -607,6 +607,50 @@ describe('a name that a module does not export yet', () => {
     });
 });
 
+describe('an export that appears where the caller cannot ask for it by name', () => {
+    const viaImport = (name: string, from: string) => `export async function go() { const { ${name} } = await import('${from}'); return ${name}(); }\n`;
+    const viaValue = (name: string, from: string) => `import * as b from '${from}';\nexport function go() { const f = b.${name}; return f(); }\n`;
+    it.each([
+        ['a renamed re-export', 'export {};\n', 'export function fn() { return 1; }\n', "export { fn as run } from './a';\n", 'run', './b'],
+        ['a renamed default', 'export {};\n', 'export default function fn() { return 1; }\n', "export { default as run } from './a';\n", 'run', './b'],
+        ['a script that becomes a module', 'const x = 1;\n', 'export function fn() { return 1; }\n', 'export {};\n', 'fn', './a'],
+    ])('%s', async (_, before, after, b, name, from) => {
+        write({ 'a.ts': before, 'b.ts': b, 'c1.ts': viaImport(name, from), 'c2.ts': viaValue(name, from) }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'a.ts': after }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.filter(e => e.includes('"edge_type":"calls"')).length).toBe(2);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('CommonJS: another of the file\'s own objects is exported', async () => {
+        const file = (which: string) => `const v1 = { fn() { return 1; } };\nconst v2 = { fn() { return 2; } };\nmodule.exports = ${which};\n`;
+        write({ 'c.js': file('v1'), 'caller.js': "const c = require('./c');\nfunction go() { return c.fn(); }\n" }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'c.js': file('v2') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
+describe('an edit that passes nothing on', () => {
+    it('the body of a component with an imported type wakes no importer', async () => {
+        const view = (n: number) => `import type { Props } from './types';\nexport const View: (p: Props) => number = p => { return ${n}; };\n`;
+        write({ 'types.ts': 'export interface Props { a: number }\n', 'view.ts': view(1), 'app.ts': "import { View } from './view';\nexport function go() { return View({ a: 1 }); }\n" }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const parser = (pipeline as any).parser, original = parser.parse.bind(parser), parsed: string[] = [];
+        parser.parse = (file: string, ...rest: unknown[]) => { parsed.push(path.basename(file)); return original(file, ...rest); };
+        write({ 'view.ts': view(2) }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(parsed).toEqual(['view.ts']);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
 describe('a chain of two `export *`', () => {
     it('the middle barrel changes: the unchanged caller follows', async () => {
         write({

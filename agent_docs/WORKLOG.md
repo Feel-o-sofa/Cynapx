@@ -8,7 +8,7 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ## 2026-12-23 — batch C: import aliases, faster updates, Python and JavaScript calls (phases 53 to 57)
 
-What changed is in `CHANGELOG.md`; five reviews (Gemini) shaped it, and each found blockers.
+What changed is in `CHANGELOG.md`; six reviews (Gemini) shaped it, and each found blockers.
 
 - **Who a changed re-export concerns is found from the stored imports.** Callers used to record the barrels a name went
   through (`through/`), and every review found a path that was not recorded. Now a script file stores every name it

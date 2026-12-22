@@ -43,7 +43,7 @@ const typescript: Project = {
             return ['fn', 'gn'].map(f => r.pick([
                 `export function ${f}() { return ${r.int(9)}; }\n`, `export function ${f}() { return ${r.int(9)}; }\n`, `export function ${f}() { return ${r.int(9)}; }\n`,
                 `function ${f}() { return 1; }\nexport { ${f} };\n`, `function ${f}() { return 1; }\n`, `export const ${f} = 1;\n`, '',
-            ])).join('') + 'export {};\n';
+            ])).join('') + (r.chance(0.6) ? 'export {};\n' : ''); // without any export it is no module
         }
         const from = (barrelsOnly = false) => `'${folder}${r.pick([...(barrelsOnly ? [] : LEAVES), ...BARRELS].filter(n => n !== own))}'`;
         if (BARRELS.includes(own)) {
@@ -55,6 +55,7 @@ const typescript: Project = {
                 const [key, text] = r.pick<[string, string]>([
                     ['*', `export * from ${from()};\n`], ['*', `export * from ${from()};\n`],
                     ['fn', `export { fn } from ${from()};\n`], ['fn', `export { gn as fn } from ${from()};\n`],
+                    ['hn', `export { fn as hn } from ${from()};\n`], ['hn', `export { default as hn } from ${from()};\n`],
                     ['gn', `export { gn } from ${from()};\n`],
                     ['sub', `export * as sub from ${from()};\n`],
                     ['fn', `import { fn } from ${from()};\nexport { fn };\n`],
@@ -81,6 +82,8 @@ const typescript: Project = {
             `import { sub } from ${b};\nexport function go() { return sub.gn(); }\n`,
             `import d from ${b};\nexport function go() { return d.sub.fn(); }\n`,
             `import d from ${b};\nexport function go() { return d.fn(); }\n`,
+            `export async function go() { const { hn } = await import(${b}); return hn(); }\n`,
+            `import * as b from ${b};\nexport function go() { const f = b.hn; return f(); }\n`,
             `import * as b from ${b};\nexport function go() { const f = b.fn; return f(); }\n`,
             `export async function go() { const m = await import(${b}); return m.fn(); }\n`,
             `export async function go() { const { fn } = await import(${b}); return fn(); }\n`,

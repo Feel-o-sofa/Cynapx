@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import * as ts from 'typescript';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
@@ -142,11 +143,15 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
             for (const d of statement.declarationList.declarations) for (const name of namesIn(d.name)) values.set(name, d);
         }
     }
-    /** The sources an expression draws on; empty when all of it is written here. Function bodies are code of their own. */
+    // Long literals are told apart by a hash: the line is only compared.
+    const brief = (n: ts.Node) => { const t = text(n); return t.length > 200 ? createHash('sha1').update(t).digest('hex') : t; };
+    /** The sources an expression draws on; empty when all of it is written here. Function bodies are code of their own, and types pass nothing on. */
     const sourcesOf = (expr: ts.Node, seen: Set<string>): string[] => {
         const found: string[] = [];
         const visit = (n: ts.Node): void => {
-            if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+            if (ts.isFunctionLike(n) || ts.isClassLike(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))) return;
+            if (ts.isPropertyAccessExpression(n)) return visit(n.expression);
+            if (ts.isPropertyAssignment(n)) { if (ts.isComputedPropertyName(n.name)) visit(n.name); return visit(n.initializer); }
             if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) found.push(text(n));
             if (ts.isIdentifier(n) && !seen.has(n.text)) {
                 const from = imported.get(n.text), value = values.get(n.text);
@@ -154,7 +159,7 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
                 else if (value?.initializer) {
                     seen.add(n.text);
                     const inner = sourcesOf(value.initializer, seen);
-                    if (inner.length > 0) found.push(`${text(value)} (${inner.join('; ')})`);
+                    if (inner.length > 0) found.push(`${text(value.name)} = ${brief(value.initializer)} (${inner.join('; ')})`);
                 }
             }
             ts.forEachChild(n, visit);
@@ -164,11 +169,17 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
     };
     const taken = (expr: ts.Node, seen: Set<string> = new Set()): string => {
         const sources = sourcesOf(expr, seen);
-        return sources.length > 0 ? `${text(expr)} from ${sources.join('; ')}` : 'here';
+        if (sources.length > 0) return `${brief(expr)} from ${sources.join('; ')}`;
+        let e = expr;
+        while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
+        // Which of the file's own symbols a name stands for can change too.
+        return ts.isIdentifier(e) ? `${e.text} of here` : 'here';
     };
     const local = (name: string): string => {
-        const value = values.get(name);
-        return imported.get(name) ?? (value ? taken(value, new Set([name])) : 'here');
+        const from = imported.get(name), value = values.get(name);
+        if (from || !value?.initializer) return from ?? 'here';
+        const origin = taken(value.initializer, new Set([name]));
+        return origin === 'here' || ts.isIdentifier(value.name) ? origin : `${text(value.name)} = ${origin}`;
     };
     const has = (n: ts.Node, kind: ts.SyntaxKind) => ts.canHaveModifiers(n) && !!ts.getModifiers(n)?.some(m => m.kind === kind);
     for (const statement of sourceFile.statements) {
@@ -180,20 +191,21 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
             for (const e of clause.elements) {
                 const source = (e.propertyName ?? e.name).text, kind = type || e.isTypeOnly ? 'type ' : '';
                 const origin = from ? `${source} from ${from}` : local(source);
-                // `export { run as go }`: which of the file's own symbols `go` is can change too.
                 lines.add(`${e.name.text} = ${kind}${origin === 'here' && source !== e.name.text ? `${source} of here` : origin}`);
             }
         } else if (ts.isExportAssignment(statement)) {
-            const origin = taken(statement.expression);
-            lines.add(`default = ${origin === 'here' && ts.isIdentifier(statement.expression) ? `${statement.expression.text} of here` : origin}`);
+            lines.add(`default = ${taken(statement.expression)}`);
         } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) && /^(module ?\. ?)?exports\b/.test(text(statement.expression.left))) {
             // `module.exports = require('./x')`, `exports.run = lib.run`, `module.exports = { run }`
             const { left, right } = statement.expression;
             const target = text(left).replace(/\s/g, '');
             if (ts.isObjectLiteralExpression(right) && /^(module\.)?exports$/.test(target)) {
                 for (const property of right.properties) {
-                    if (ts.isSpreadAssignment(property)) lines.add(`* = ${taken(property)}`);
-                    else if (property.name) lines.add(`${text(property.name)} = ${taken(ts.isPropertyAssignment(property) ? property.initializer : property)}`);
+                    if (ts.isSpreadAssignment(property)) lines.add(`* = ${taken(property.expression)}`);
+                    else if (property.name) {
+                        const name = ts.isStringLiteral(property.name) ? property.name.text : text(property.name);
+                        lines.add(`${name} = ${ts.isShorthandPropertyAssignment(property) ? local(name) : ts.isPropertyAssignment(property) ? taken(property.initializer) : 'here'}`);
+                    }
                 }
             } else lines.add(`${/^(?:module\.)?exports\.(\w+)$/.exec(target)?.[1] ?? '*'} = ${taken(right)}`);
         } else if (has(statement, ts.SyntaxKind.ExportKeyword)) {

@@ -788,7 +788,8 @@ export class UpdatePipeline {
             for (const user of this.filesWaitingFor(new Set(gained))) users.add(user);
             // A deleted file may have hidden another one (`b.ts` before `b/index.ts`). A symbol that is there
             // before and after but is exported only once does not come or go, so nobody waits for it.
-            if (deleted || passesOn(before).join('\n') !== passesOn(after).join('\n') || moved.some(n => old.has(n) && now.has(n))) {
+            // With its first export a file becomes a module: until then nothing in it could be asked for.
+            if (deleted || (had.size === 0) !== (has.size === 0) || passesOn(before).join('\n') !== passesOn(after).join('\n') || moved.some(n => old.has(n) && now.has(n))) {
                 for (const f of paths) addUsersOf(f, true);
             // A name that two files have can hide or be hidden: `export *` of both gives neither.
             } else if (moved.some(n => this.exportedElsewhere(n, file))) {
@@ -805,10 +806,10 @@ export class UpdatePipeline {
         return users;
     }
 
-    /** Whether a script file other than `file` exports a name (lowercase). */
+    /** Whether a script file other than `file` exports a name (lowercase), or takes it from somewhere (`export { run as go } from`). */
     private exportedElsewhere(name: string, file: string): boolean {
-        return !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsexp:%' AND key != ? AND instr(lower(value), ?) > 0 LIMIT 1")
-            .get(`tsexp:${toCanonical(file)}`, `"${name} = `);
+        return !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsexp:%' AND key != ? AND (instr(lower(value), ?) > 0 OR instr(lower(value), ?) > 0) LIMIT 1")
+            .get(`tsexp:${toCanonical(file)}`, `"${name} = `, ` ${name} from `);
     }
 
     /**
