@@ -507,6 +507,36 @@ describe('a barrel that many files pass through', () => {
     });
 });
 
+describe('a config outside the events survives a rebuild', () => {
+    it('a base config that git does not list is recorded again after a full rebuild', async () => {
+        write({ '.gitignore': 'base.json\n', 'tsconfig.json': '{ "extends": "./base.json" }\n', 'a.ts': 'export const a = 1;\n', 'base.json': '{ "compilerOptions": { "baseUrl": "." } }\n' });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        await pipeline.syncWithGit(dir, { full: true });
+        const keys = db.prepare("SELECT key FROM index_metadata WHERE key LIKE 'tsconfig:%'").all().map((r: any) => r.key);
+        expect(keys).toContain(`tsconfig:${toCanonical(dir)}/base.json`);
+    });
+});
+
+describe('a chain of two `export *`', () => {
+    it('the middle barrel changes: the unchanged caller follows', async () => {
+        write({
+            'a.ts': 'export function fn() { return 1; }\n', 'c.ts': 'export function fn() { return 2; }\n',
+            'b2.ts': "export * from './a';\n", 'b1.ts': "export * from './b2';\n",
+            'caller.ts': "import { fn } from './b1';\nexport function use() { return fn(); }\n",
+        });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'b2.ts': "export * from './c';\n" }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#use') && e.includes('c.ts#fn'))).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+});
+
 describe('a call through a re-export follows the re-export', () => {
     const X = 'export function a() { return 1; }\nexport function b() { return 2; }\nexport default function d() { return 3; }\n';
     const Y = 'export function a() { return 10; }\nexport function b() { return 20; }\nexport default function d() { return 30; }\n';

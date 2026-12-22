@@ -1069,10 +1069,34 @@ export class TypeScriptParser implements CodeParser {
                 const from = ts.findAncestor(declaration, n => ts.isImportDeclaration(n) || ts.isExportDeclaration(n));
                 const specifier = from && (from as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier;
                 const module = specifier && this.typeChecker.getSymbolAtLocation(specifier)?.declarations?.[0];
-                if (module && ts.isSourceFile(module) && module.fileName !== final) this.passThrough(module.fileName);
+                if (module && ts.isSourceFile(module) && module.fileName !== final) {
+                    this.passThrough(module.fileName);
+                    this.starChain(module, final, 0, new Set());
+                }
             }
         }
         return target;
+    }
+
+    /**
+     * `export *` makes no alias of its own, so the barrels between an importing
+     * module and the file that has the name are not in the alias chain. Notes the
+     * ones on a path of `export * from` that ends at that file.
+     */
+    private starChain(module: ts.SourceFile, final: string, depth: number, seen: Set<string>): boolean {
+        if (module.fileName === final) return true;
+        if (depth > 8 || seen.has(module.fileName) || !this.typeChecker) return false;
+        seen.add(module.fileName);
+        let reaches = false;
+        for (const statement of module.statements) {
+            if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue;
+            const target = this.typeChecker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0];
+            if (target && ts.isSourceFile(target) && this.starChain(target, final, depth + 1, seen)) {
+                if (target.fileName !== final) this.passThrough(target.fileName);
+                reaches = true;
+            }
+        }
+        return reaches;
     }
 
     /** Notes a file, other than the one being parsed and the final target, that a resolution went through. */

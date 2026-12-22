@@ -868,7 +868,7 @@ export class UpdatePipeline {
         if (skipped > 0) log.info(`Skipped ${skipped} file(s) with no parser.`);
         // A full replacement has every file in the batch already.
         // A tsconfig whose module resolution settings changed: the files under it resolve their imports again.
-        const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event));
+        const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event), replaceAll);
         if (!replaceAll) results.push(...await this.reparseDependents(results, version, filesAffectedByConfigs(this.db, configChanges)));
 
         // H-4: pre-fetch git history for every non-DELETE file BEFORE opening
