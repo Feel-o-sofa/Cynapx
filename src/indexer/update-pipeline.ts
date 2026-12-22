@@ -909,6 +909,11 @@ export class UpdatePipeline {
                 ? [[toCanonical(r.event.file_path), namesFromPackages(r.delta)] as [string, Map<string, Set<string>>]] : []));
             this.batchReexports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))
                 ? [[toCanonical(r.event.file_path), reexportsOf(r.delta)] as [string, Record<string, string[]>]] : []));
+            // A deleted __init__.py exports nothing from the start of this pass,
+            // whatever order the batch lists its importers in.
+            for (const r of results) {
+                if (r.status === 'success' && r.event.event === 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))) this.batchReexports.set(toCanonical(r.event.file_path), {});
+            }
             this.storedImportsCache = new Map();
             for (const res of results) {
                 if (res.status !== 'success') continue;
