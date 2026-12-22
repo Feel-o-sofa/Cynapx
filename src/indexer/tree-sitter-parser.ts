@@ -1071,7 +1071,7 @@ export class TreeSitterParser implements CodeParser {
                 if (inClass) continue;
                 // `from . import utils as u` names a sibling: the dots stay, so the pipeline can tell it from `sub/utils.py`.
                 const dots = statement.type === 'import_from_statement' ? /^\.*/.exec(statement.childForFieldName('module_name')?.text ?? '')![0] : '';
-                importAliases.push({ alias, module: written ? `${written}.${name}` : `${dots}${name}`, scope });
+                importAliases.push({ alias, module: written ? `${dots}${written}.${name}` : `${dots}${name}`, scope });
             }
         }
         const enclosingFunction = (n: Parser.SyntaxNode | null): Parser.SyntaxNode | null => {
@@ -1210,7 +1210,7 @@ export class TreeSitterParser implements CodeParser {
                                 // A closure sees the parameters and locals of the functions around it.
                                 let hidden = false;
                                 for (let fn = callerNode ? enclosingFunction(callerNode.parent) : null; fn; fn = enclosingFunction(fn.parent)) {
-                                    if (boundNamesOf(fn).has(callee.name) && !ownDefsOf(fn).has(callee.name)) { hidden = true; break; }
+                                    if (!ownDef && boundNamesOf(fn).has(callee.name) && !ownDefsOf(fn).has(callee.name)) { hidden = true; break; }
                                 }
                                 if (hidden) continue;
                                 if (!localTarget && moduleBound.has(callee.name)) continue;

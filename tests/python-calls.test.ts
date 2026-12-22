@@ -414,3 +414,20 @@ describe('review 2 of phase 56: relative module aliases', () => {
         expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
     });
 });
+
+describe('review 3 of phase 56: relative aliases and closures', () => {
+    it('`from ..sub import utils` and `from .sub import utils` stay apart', async () => {
+        const out = await calls({
+            'sub/__init__.py': '', 'pkg/__init__.py': '', 'pkg/sub/__init__.py': '',
+            'sub/utils.py': 'def run():\n    return 1\n', 'pkg/sub/utils.py': 'def run():\n    return 2\n',
+            'pkg/app.py': 'from .sub import utils as inner_u\nfrom ..sub import utils as outer_u\n\ndef go():\n    outer_u.run()\n    return inner_u.run()\n',
+        });
+        expect(out).toContain('pkg/app.py#go -> sub/utils.py#run');
+        expect(out).toContain('pkg/app.py#go -> pkg/sub/utils.py#run');
+    });
+
+    it('a def inside the inner function is called even when an outer parameter has its name', async () => {
+        const out = await calls({ 'main.py': 'def outer(helper):\n    def inner():\n        def helper():\n            return 2\n        return helper()\n    return inner\n' });
+        expect(out).toContain('main.py#outer.inner -> main.py#outer.inner.helper');
+    });
+});

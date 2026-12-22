@@ -1506,12 +1506,12 @@ export class UpdatePipeline {
                 for (const file of imports) {
                     if (!moduleNames(file).includes(last.toLowerCase())) continue;
                     // Python `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
-                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)([^.]+)$/.exec(qualifier) : null;
+                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)(\w+(?:\.\w+)*)$/.exec(qualifier) : null;
                     if (sibling) {
                         // `from . import utils as u`: the module beside the caller (`..`: one level up).
                         let dir = path.dirname(callerFile);
                         for (let i = 1; i < sibling[1].length; i++) dir = path.dirname(dir);
-                        const base = toCanonical(path.join(dir, sibling[2].toLowerCase()));
+                        const base = toCanonical(path.join(dir, ...sibling[2].toLowerCase().split('.')));
                         if (!(file === `${base}.py` || file === `${base}/__init__.py`)) continue;
                     } else if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
                         const wanted = qualifier.toLowerCase().replace(/\./g, '/');
