@@ -38,6 +38,28 @@ function collectPyAsserts(fn: Parser.SyntaxNode): string[] {
     return out;
 }
 
+/** The names `from m import a, b as c` takes, as written in the imported module (`a`, `b`). */
+function importedNamesOf(stmt: Parser.SyntaxNode): string[] {
+    const names: string[] = [];
+    for (let i = 0; i < stmt.childCount; i++) {
+        if (stmt.fieldNameForChild(i) !== 'name') continue;
+        const child = stmt.child(i)!;
+        const named = child.type === 'aliased_import' ? child.childForFieldName('name') : child;
+        if (named) names.push(named.text);
+    }
+    if (stmt.descendantsOfType('wildcard_import').length > 0) names.push('*');
+    return names;
+}
+
+/** Top-level names of the Python standard library: an import of one is never a file of the project found by path. */
+const STANDARD_LIBRARY = new Set(['abc', 'antigravity', 'argparse', 'array', 'ast', 'asyncio', 'atexit', 'base64', 'bdb', 'binascii', 'bisect', 'builtins', 'bz2', 'cProfile', 'calendar', 'cmath', 'cmd', 'code', 'codecs', 'codeop', 'collections', 'colorsys', 'compileall', 'concurrent', 'configparser', 'contextlib', 'contextvars', 'copy', 'copyreg', 'csv', 'ctypes', 'curses', 'dataclasses', 'datetime', 'dbm', 'decimal', 'difflib', 'dis', 'doctest', 'email', 'encodings', 'ensurepip', 'enum', 'errno', 'faulthandler', 'fcntl', 'filecmp', 'fileinput', 'fnmatch', 'fractions', 'ftplib', 'functools', 'gc', 'genericpath', 'getopt', 'getpass', 'gettext', 'glob', 'graphlib', 'grp', 'gzip', 'hashlib', 'heapq', 'hmac', 'html', 'http', 'idlelib', 'imaplib', 'importlib', 'inspect', 'io', 'ipaddress', 'itertools', 'json', 'keyword', 'linecache', 'locale', 'logging', 'lzma', 'mailbox', 'marshal', 'math', 'mimetypes', 'mmap', 'modulefinder', 'msvcrt', 'multiprocessing', 'netrc', 'nt', 'ntpath', 'nturl2path', 'numbers', 'opcode', 'operator', 'optparse', 'os', 'pathlib', 'pdb', 'pickle', 'pickletools', 'pkgutil', 'platform', 'plistlib', 'poplib', 'posix', 'posixpath', 'pprint', 'profile', 'pstats', 'pty', 'pwd', 'py_compile', 'pyclbr', 'pydoc', 'pydoc_data', 'pyexpat', 'queue', 'quopri', 'random', 're', 'readline', 'reprlib', 'resource', 'rlcompleter', 'runpy', 'sched', 'secrets', 'select', 'selectors', 'shelve', 'shlex', 'shutil', 'signal', 'site', 'smtplib', 'socket', 'socketserver', 'sqlite3', 'sre_compile', 'sre_constants', 'sre_parse', 'ssl', 'stat', 'statistics', 'string', 'stringprep', 'struct', 'subprocess', 'symtable', 'sys', 'sysconfig', 'syslog', 'tabnanny', 'tarfile', 'tempfile', 'termios', 'textwrap', 'this', 'threading', 'time', 'timeit', 'tkinter', 'token', 'tokenize', 'tomllib', 'trace', 'traceback', 'tracemalloc', 'tty', 'turtle', 'turtledemo', 'types', 'typing', 'unicodedata', 'unittest', 'urllib', 'uuid', 'venv', 'warnings', 'wave', 'weakref', 'webbrowser', 'winreg', 'winsound', 'wsgiref', 'xml', 'xmlrpc', 'zipapp', 'zipfile', 'zipimport', 'zlib', 'zoneinfo']);
+
+/** Whether the file changes sys.path in code (a call or an assignment), not in a comment or a string. */
+function editsSysPath(root: Parser.SyntaxNode): boolean {
+    return root.descendantsOfType('call').some(c => /^sys\.path\.(insert|append|extend)$/.test(c.childForFieldName('function')?.text ?? ''))
+        || root.descendantsOfType(['assignment', 'augmented_assignment']).some(a => /^sys\.path(\[.*\])?$/.test(a.childForFieldName('left')?.text ?? ''));
+}
+
 /**
  * Resolve a Python relative import (`from . import x`, `from .utils import y`,
  * `from ..pkg import z`) to the canonical path(s) of the local target file(s)
@@ -68,27 +90,30 @@ function resolvePyRelativeImport(
         baseDir = path.dirname(baseDir);
     }
 
-    const emitModule = (segments: string[]): void => {
+    const emitModule = (segments: string[], names: string[]): void => {
         if (segments.length === 0) return;
         const targetBase = path.join(baseDir, ...segments);
         const candidates = [`${targetBase}.py`, path.join(targetBase, '__init__.py')];
         for (const candidate of candidates) {
-            edges.push({ from_qname: fromQName, to_qname: toCanonical(candidate), edge_type: 'depends_on', dynamic: false });
+            edges.push({ from_qname: fromQName, to_qname: toCanonical(candidate), edge_type: 'depends_on', dynamic: false, imported_names: names });
         }
     };
 
     const moduleDottedName = relativeImport.descendantsOfType('dotted_name')[0];
     if (moduleDottedName) {
         // `from .utils import x` / `from ..pkg.sub import y`
-        emitModule(moduleDottedName.text.split('.'));
+        emitModule(moduleDottedName.text.split('.'), importedNamesOf(stmt));
     } else {
-        // `from . import z, w` — each imported name is a sibling module.
+        // `from . import z, w as v` — each imported name is a sibling module (or a name of the package's `__init__.py`).
         for (let i = 0; i < stmt.childCount; i++) {
             const child = stmt.child(i)!;
-            if (child.type === 'dotted_name' && stmt.fieldNameForChild(i) === 'name') {
-                emitModule(child.text.split('.'));
-            }
+            if (stmt.fieldNameForChild(i) !== 'name') continue;
+            const named = child.type === 'aliased_import' ? child.childForFieldName('name') : child.type === 'dotted_name' ? child : null;
+            if (named) emitModule(named.text.split('.'), [named.text]);
         }
+        // The names are also what `__init__.py` of the package defines or re-exports.
+        const initTarget = path.join(baseDir, '__init__.py');
+        edges.push({ from_qname: fromQName, to_qname: toCanonical(initTarget), edge_type: 'depends_on', dynamic: false, imported_names: importedNamesOf(stmt) });
     }
 }
 
@@ -107,13 +132,13 @@ function pySourceRoots(absFilePath: string): string[] {
 }
 
 /** Directories that hold installed or generated code, never the project's own modules. */
-const SKIPPED_DIRS = new Set(['node_modules', 'venv', 'env', '__pycache__', 'site-packages', 'dist', 'build', 'target']);
+const SKIPPED_DIRS = new Set(['node_modules', 'venv', 'env', 'virtualenv', 'pyvenv', '__pycache__', 'site-packages', 'dist', 'build', 'target', 'vendor', 'third_party', 'lib64']);
 const MAX_PROJECT_PY_FILES = 20000;
 /** One walk per project and batch: `version` is new for every batch, so a file created since the last one is seen. */
-const projectFileCache = new Map<string, { version: number | undefined; files: Map<string, string[]> }>();
+const projectFileCache = new Map<string, { version: number | undefined; files: Map<string, string[]>; declared: Set<string> }>();
 
 /** The project's `.py` files by module name (`llm` for `llm.py` and for `llm/__init__.py`), found under the nearest ancestor with a `.git`. */
-function projectModules(absFilePath: string, version: number | undefined): { root: string; files: Map<string, string[]> } | undefined {
+function projectModules(absFilePath: string, version: number | undefined): { root: string; files: Map<string, string[]>; declared: Set<string> } | undefined {
     let root = path.dirname(absFilePath);
     while (!fs.existsSync(path.join(root, '.git'))) {
         const up = path.dirname(root);
@@ -121,7 +146,7 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
         root = up;
     }
     const cached = projectFileCache.get(root);
-    if (cached && version !== undefined && cached.version === version) return { root, files: cached.files };
+    if (cached && version !== undefined && cached.version === version) return { root, files: cached.files, declared: cached.declared };
     const files = new Map<string, string[]>();
     let count = 0;
     const walk = (dir: string): void => {
@@ -142,8 +167,28 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
         }
     };
     walk(root);
-    projectFileCache.set(root, { version, files });
-    return { root, files };
+    const declared = declaredPackages(root);
+    projectFileCache.set(root, { version, files, declared });
+    return { root, files, declared };
+}
+
+/** Packages the project says it installs: requirements*.txt lines and the quoted names in pyproject.toml. Normalized like `my-pkg` → `my_pkg`. */
+function declaredPackages(root: string): Set<string> {
+    const names = new Set<string>();
+    const add = (raw: string) => {
+        const m = /^[A-Za-z0-9][A-Za-z0-9_.-]*/.exec(raw.trim());
+        if (m) names.add(m[0].toLowerCase().replace(/[-.]/g, '_'));
+    };
+    try {
+        for (const entry of fs.readdirSync(root)) {
+            if (/^requirements.*\.txt$/i.test(entry)) {
+                for (const line of fs.readFileSync(path.join(root, entry), 'utf8').split(/\r?\n/)) if (!line.trim().startsWith('#') && !line.trim().startsWith('-')) add(line);
+            }
+        }
+        const pyproject = path.join(root, 'pyproject.toml');
+        if (fs.existsSync(pyproject)) for (const m of fs.readFileSync(pyproject, 'utf8').matchAll(/["']([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(?:[<>=!~\[;].*?)?["']/g)) add(m[1]);
+    } catch { /* an unreadable file declares nothing */ }
+    return names;
 }
 
 /**
@@ -153,11 +198,13 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
  * module path. A dotted name must match its whole path; a plain name is taken
  * only in a file that edits sys.path. Two candidates mean no edge.
  */
-function resolvePyImportBySuffix(moduleName: string, importedNames: string[], root: Parser.SyntaxNode, absFilePath: string, version: number | undefined): string[] {
+function resolvePyImportBySuffix(moduleName: string, importedNames: string[], root: Parser.SyntaxNode, absFilePath: string, version: number | undefined): Array<{ file: string; names: string[] }> {
     const segments = moduleName.split('.');
-    if (segments.length === 1 && !/\bsys\.path\b/.test(root.text)) return [];
+    const first = segments[0];
+    if (STANDARD_LIBRARY.has(first)) return [];
+    if (segments.length === 1 && !editsSysPath(root)) return [];
     const project = projectModules(absFilePath, version);
-    if (!project) return [];
+    if (!project || project.declared.has(first.toLowerCase().replace(/[-.]/g, '_'))) return [];
     const suffix = (names: string[]) => names.join('/');
     const matches = (names: string[]): string[] => (project.files.get(names[names.length - 1]) ?? [])
         .filter(f => {
@@ -165,12 +212,12 @@ function resolvePyImportBySuffix(moduleName: string, importedNames: string[], ro
             return rel === suffix(names) || rel.endsWith('/' + suffix(names));
         });
     const own = matches(segments);
-    const found: string[] = [];
-    if (own.length === 1) found.push(own[0]);
+    const found: Array<{ file: string; names: string[] }> = [];
+    if (own.length === 1) found.push({ file: own[0], names: importedNames });
     // `from app.services import llm`: the name may itself be a module.
     for (const name of importedNames) {
         const sub = matches([...segments, name]);
-        if (sub.length === 1) found.push(sub[0]);
+        if (sub.length === 1) found.push({ file: sub[0], names: [name] });
     }
     return found;
 }
@@ -191,20 +238,20 @@ function resolvePyAbsoluteImport(
     version?: number
 ): boolean {
     if (!absFilePath) return false;
-    const found: string[] = [];
+    const found: Array<{ file: string; names: string[] }> = [];
     const moduleFiles = (base: string) => [`${base}.py`, path.join(base, '__init__.py')].filter(f => fs.existsSync(f));
     for (const root of pySourceRoots(absFilePath)) {
         const target = path.join(root, ...moduleName.split('.'));
         const own = moduleFiles(target);
         if (own.length === 0) continue;
-        found.push(...own);
+        found.push(...own.map(file => ({ file, names: importedNames })));
         // `from pkg import util`: an imported name may itself be a submodule.
-        for (const name of importedNames) found.push(...moduleFiles(path.join(target, name)));
+        for (const name of importedNames) found.push(...moduleFiles(path.join(target, name)).map(file => ({ file, names: [name] })));
         break;
     }
     if (found.length === 0 && tree) found.push(...resolvePyImportBySuffix(moduleName, importedNames, tree, absFilePath, version));
-    for (const file of found) {
-        edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false });
+    for (const { file, names } of found) {
+        edges.push({ from_qname: fromQName, to_qname: toCanonical(file), edge_type: 'depends_on', dynamic: false, imported_names: names });
     }
     return found.length > 0;
 }
@@ -254,6 +301,7 @@ export const pythonDescriptor: LanguageDescriptor = {
                     const nameNode = child.type === 'aliased_import' ? child.childForFieldName('name') : child;
                     if (nameNode) importedNames.push(nameNode.text);
                 }
+                if (node.descendantsOfType('wildcard_import').length > 0) importedNames.push('*');
                 if (!resolvePyAbsoluteImport(moduleNode.text, importedNames, fromQName, edges, absFilePath, node.tree.rootNode, version)) {
                     edges.push({ from_qname: fromQName, to_qname: `pypi:${moduleNode.text.split('.')[0]}`, edge_type: 'depends_on', dynamic: false });
                 }

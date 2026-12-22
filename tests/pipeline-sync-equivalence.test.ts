@@ -525,3 +525,41 @@ describe('Python imports found by path or through a package', () => {
         expect(graph(db)).toEqual(await fresh());
     });
 });
+
+describe('Python packages: what the importers\' subclasses see', () => {
+    const files = {
+        'ui/__init__.py': '',
+        'ui/mixins/__init__.py': '',
+        'ui/mixins/processing_mixin.py': 'class ProcessingMixin:\n    def on_change(self):\n        return 1\n',
+        'ui/base.py': 'from ui.mixins import ProcessingMixin\n\nclass Base(ProcessingMixin):\n    pass\n',
+        'ui/app.py': 'from ui.base import Base\n\nclass App(Base):\n    def click(self):\n        return self.on_change()\n',
+    };
+    const calls = (db: any) => db.prepare("SELECT COUNT(*) c FROM edges WHERE edge_type = 'calls'").get().c;
+
+    it('a class that inherits through a re-exported base follows an __init__ change down the chain', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        write({ 'ui/mixins/__init__.py': 'from .processing_mixin import ProcessingMixin\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(1);
+        expect(graph(db)).toEqual(await fresh());
+        write({ 'ui/mixins/__init__.py': '' }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(calls(db)).toBe(0);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('a comment in an __init__ with relative imports reads no importer again', async () => {
+        write({ ...files, 'ui/mixins/__init__.py': 'from .processing_mixin import ProcessingMixin\n' }); commit('one');
+        const { pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        const seen: string[] = [];
+        const parse = (pipeline as any).parser.parse.bind((pipeline as any).parser);
+        (pipeline as any).parser.parse = (file: string, ...rest: unknown[]) => { seen.push(path.relative(dir, file).replace(/\\/g, '/')); return parse(file, ...rest); };
+        write({ 'ui/mixins/__init__.py': '# only a comment changed\nfrom .processing_mixin import ProcessingMixin\n' }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(seen).toEqual(['ui/mixins/__init__.py']);
+    });
+});

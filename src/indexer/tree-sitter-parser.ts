@@ -1047,18 +1047,35 @@ export class TreeSitterParser implements CodeParser {
         }
 
         // Python `import analyze as A`, `from app import config as cfg`: a call `cfg.save()`
-        // is a call on `config`. The alias is replaced by the name it stands for, which
-        // the update pipeline reads as a module (lowercase) or a type (capitalized).
-        // Only where nothing in the caller binds the alias name: a parameter or a local
-        // of that name is not the import.
-        const importAliases = new Map<string, string>();
+        // is a call on the module the alias stands for. The alias is replaced by that
+        // module's dotted path as imported (`app.config`), which the update pipeline matches
+        // against the files this file imports, so two modules called `utils` stay apart.
+        // An alias made inside a function is that function's own; one that the module or the
+        // caller rebinds, or that names two modules in one scope, is followed to none.
+        interface ImportAlias { alias: string; module: string; scope: Parser.SyntaxNode | null }
+        const importAliases: ImportAlias[] = [];
         if (provider.languageName === 'python') {
             for (const aliased of tree.rootNode.descendantsOfType('aliased_import')) {
-                const name = aliased.childForFieldName('name')?.text.split('.').pop();
+                const name = aliased.childForFieldName('name')?.text;
                 const alias = aliased.childForFieldName('alias')?.text;
-                if (name && alias && alias !== name) importAliases.set(alias, name);
+                const statement = aliased.parent;
+                if (!name || !alias || alias === name || !statement) continue;
+                const written = statement.type === 'import_from_statement' ? statement.childForFieldName('module_name')?.text.replace(/^\.+/, '') ?? '' : '';
+                let scope: Parser.SyntaxNode | null = null;
+                for (let p: Parser.SyntaxNode | null = aliased.parent; p; p = p.parent) if (p.type === 'function_definition') { scope = p; break; }
+                importAliases.push({ alias, module: written ? `${written}.${name}` : name, scope });
             }
         }
+        /** The module an alias names for a call in `caller`, or undefined when it names none or is ambiguous. */
+        const aliasedModule = (alias: string, caller: Parser.SyntaxNode | null): string | undefined => {
+            const candidates = importAliases.filter(a => a.alias === alias && (a.scope === null || (caller !== null && (a.scope.id === caller.id
+                || (() => { for (let p = caller.parent; p; p = p.parent) if (p.id === a.scope!.id) return true; return false; })()))));
+            if (candidates.length === 0) return undefined;
+            const innermost = candidates.some(c => c.scope !== null) ? candidates.filter(c => c.scope !== null) : candidates;
+            if (new Set(innermost.map(c => c.module)).size !== 1) return undefined;
+            if (innermost[0].scope === null && (moduleBound.has(alias) || (caller && boundNamesOf(caller).has(alias)))) return undefined;
+            return innermost[0].module;
+        };
         // Python names the file binds to a value outside any function or class (`ok = lambda b: ...`,
         // `w = lines.append`): a call of one is a call of that value, not of a same-named function elsewhere.
         const moduleBound = new Set<string>();
@@ -1078,17 +1095,20 @@ export class TreeSitterParser implements CodeParser {
                 names = new Set<string>();
                 const params = defNode.childForFieldName('parameters');
                 for (const param of params?.namedChildren ?? []) {
-                    const id = param.type === 'identifier' ? param : param.namedChildren.find(c => c.type === 'identifier');
+                    const id = param.type === 'identifier' ? param : param.descendantsOfType('identifier')[0];
                     if (id) names.add(id.text);
                 }
+                // What a nested def or class binds is its own, not this function's.
+                const ownScope = (n: Parser.SyntaxNode) => { for (let p = n.parent; p; p = p.parent) if (p.type === 'function_definition' || p.type === 'class_definition') return p.id === defNode.id; return false; };
                 for (const target of defNode.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'augmented_assignment'])) {
+                    if (!ownScope(target)) continue;
                     const left = target.childForFieldName('left') ?? target.childForFieldName('name');
                     for (const id of left ? boundIdentifiers(left) : []) names.add(id.text);
                 }
-                // `import x as A` inside the function is the alias itself, not a rebinding.
                 for (const alias of defNode.descendantsOfType(['as_pattern_target', 'function_definition', 'class_definition'])) {
+                    if (alias.id === defNode.id || !ownScope(alias)) continue;
                     const id = alias.type === 'as_pattern_target' ? alias.namedChildren[0] : alias.childForFieldName('name');
-                    if (id?.type === 'identifier' && alias !== defNode) names.add(id.text);
+                    if (id?.type === 'identifier') names.add(id.text);
                 }
                 boundNamesCache.set(defNode.id, names);
             }
@@ -1154,8 +1174,12 @@ export class TreeSitterParser implements CodeParser {
                             localTarget = sameSpelling(resolveLocal(callee.name.toLowerCase(), fromQName), callee.name);
                             // Python: a parameter, a local or a module variable of that name is the value
                             // it holds; a nested def has its own node and was found above.
-                            if (!localTarget && provider.languageName === 'python'
-                                && ((callerNode && boundNamesOf(callerNode).has(callee.name)) || moduleBound.has(callee.name))) continue;
+                            // A function of the file that a parameter or local of the caller hides is not what is called.
+                            if (provider.languageName === 'python') {
+                                const ownDef = localTarget !== undefined && localTarget.startsWith(`${fromQName}.`);
+                                if (callerNode && boundNamesOf(callerNode).has(callee.name) && !ownDef) continue;
+                                if (!localTarget && moduleBound.has(callee.name)) continue;
+                            }
                             // Java `shared()` in a subclass: an inherited member.
                             const owner = callerNode ? ownerOf(callerNode) : undefined;
                             if (!localTarget && provider.implicitMemberCalls && owner?.name) {
@@ -1165,6 +1189,7 @@ export class TreeSitterParser implements CodeParser {
                         }
                     } else {
                         let qualifier = normalizeQualifier(callee.qualifier);
+                        const originalQualifier = qualifier;
                         const receiverVar = callerNode ? provider.receiverName?.(callerNode) : undefined;
                         const owner = callerNode ? ownerOf(callerNode) : undefined;
                         const isSelf = (q: string) => SELF_RECEIVERS.has(q) || q === receiverVar;
@@ -1199,8 +1224,9 @@ export class TreeSitterParser implements CodeParser {
                                 qualifier = typeVarBounds.get(qualifier) ?? qualifier;
                             }
                             // Python `import analyze as A`: `A.load()` calls `analyze.load`.
-                            const imported = /^[\w$]+$/.test(qualifier) ? importAliases.get(qualifier) : undefined;
-                            if (imported && !(callerNode && boundNamesOf(callerNode).has(qualifier))) qualifier = imported;
+                            // Not for a name that stands for a type found above: `x: Loader` is a Loader, not an alias `Loader`.
+                            const imported = qualifier === originalQualifier && /^[\w$]+$/.test(qualifier) ? aliasedModule(qualifier, callerNode) : undefined;
+                            if (imported) qualifier = imported;
                             // Java `make().configure()`: a bare call in a chain is `this.make()`.
                             if (provider.implicitMemberCalls && owner && /^[\w$]+\(.*\)$/s.test(qualifier)) {
                                 qualifier = `${owner.name}.${qualifier}`;

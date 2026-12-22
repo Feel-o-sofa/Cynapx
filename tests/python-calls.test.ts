@@ -190,3 +190,148 @@ describe('a bare call of a name the caller binds', () => {
         expect(out).not.toContain('main.py#a -> lib.py#atom_names');
     });
 });
+
+describe('review of phase 56: imports found by path', () => {
+    it('does not take a standard library module for a project file of the same path', async () => {
+        const out = await calls({
+            'src/http/client.py': 'def get():\n    return 1\n',
+            'src/logging/config.py': 'def dictConfig():\n    return 2\n',
+            'main.py': 'import http.client\nfrom logging.config import dictConfig\n\ndef go():\n    http.client.get()\n    return dictConfig()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+
+    it('does not take `import json` for a project file in a file that edits sys.path', async () => {
+        const out = await calls({
+            'tools/json.py': 'def loads():\n    return 1\n',
+            'spikes/a.py': 'import sys\nsys.path.insert(0, "../tools")\nimport json\n\ndef go():\n    return json.loads("1")\n',
+        });
+        expect(out.filter(e => e.startsWith('spikes/a.py'))).toEqual([]);
+    });
+
+    it('a sys.path in a comment or a string does not open the fallback', async () => {
+        const out = await calls({
+            'tools/analyze.py': 'def read_any():\n    return 1\n',
+            'spikes/a.py': '# sys.path is not touched here\nNOTE = "sys.path.insert"\nimport analyze\n\ndef go():\n    return analyze.read_any()\n',
+        });
+        expect(out.filter(e => e.startsWith('spikes/a.py'))).toEqual([]);
+    });
+
+    it('does not take a declared third-party package for a project file', async () => {
+        const out = await calls({
+            'requirements.txt': 'requests>=2\nnumpy\n',
+            'vendor_src/requests/api.py': 'def get():\n    return 1\n',
+            'main.py': 'import requests.api\n\ndef go():\n    return requests.api.get()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+});
+
+describe('review of phase 56: aliases', () => {
+    const ab = { 'a.py': 'def run():\n    return 1\n', 'b.py': 'def run():\n    return 2\n' };
+
+    it('an alias in a function is that function\'s own', async () => {
+        const out = await calls({ ...ab, 'main.py': 'def test_a():\n    import a as mod\n    return mod.run()\n\ndef test_b():\n    import b as mod\n    return mod.run()\n' });
+        expect(out).toContain('main.py#test_a -> a.py#run');
+        expect(out).toContain('main.py#test_b -> b.py#run');
+        expect(out).not.toContain('main.py#test_a -> b.py#run');
+        expect(out).not.toContain('main.py#test_b -> a.py#run');
+    });
+
+    it('a name that came from a type is not an alias', async () => {
+        const out = await calls({
+            'mod.py': 'def load():\n    return 1\n',
+            'types_mod.py': 'class Loader:\n    def load(self):\n        return 2\n',
+            'main.py': 'from types_mod import Loader\n\ndef helper():\n    import mod as Loader\n    return Loader.load()\n\ndef run(x: Loader):\n    return x.load()\n',
+        });
+        expect(out).toContain('main.py#run -> types_mod.py#loader.load');
+        expect(out).not.toContain('main.py#run -> mod.py#load');
+    });
+
+    it('an alias that the module rebinds is not followed', async () => {
+        const out = await calls({
+            'analyze.py': 'def load():\n    return 1\n',
+            'main.py': 'import analyze as cfg\ncfg = object()\n\ndef run():\n    return cfg.load()\n',
+        });
+        expect(out.filter(e => e.includes('analyze.py#load'))).toEqual([]);
+    });
+
+    it('two modules of the same name under different aliases stay apart', async () => {
+        const out = await calls({
+            'a/__init__.py': '', 'b/__init__.py': '',
+            'a/utils.py': 'def run():\n    return 1\n', 'b/utils.py': 'def run():\n    return 2\n',
+            'main.py': 'from a import utils as a_utils\nfrom b import utils as b_utils\n\ndef go():\n    a_utils.run()\n    return b_utils.run()\n',
+        });
+        expect(out).toContain('main.py#go -> a/utils.py#run');
+        expect(out).toContain('main.py#go -> b/utils.py#run');
+        expect(out).toHaveLength(2);
+    });
+
+    it('one alias for two modules at module level is followed to neither', async () => {
+        const out = await calls({ ...ab, 'main.py': 'try:\n    import a as mod\nexcept ImportError:\n    import b as mod\n\ndef go():\n    return mod.run()\n' });
+        expect(out.filter(e => e.includes('.py#run'))).toEqual([]);
+    });
+});
+
+describe('review of phase 56: names bound in the caller', () => {
+    it('a parameter or a local hides a function of the same file', async () => {
+        const out = await calls({ 'main.py': 'def helper():\n    return 1\n\ndef run(helper):\n    return helper()\n\ndef run2():\n    helper = lambda: 2\n    return helper()\n\ndef run3():\n    return helper()\n' });
+        expect(out).toEqual(['main.py#run3 -> main.py#helper']);
+    });
+
+    it('a nested def of that name is still the caller\'s own function', async () => {
+        const out = await calls({ 'main.py': 'def helper():\n    return 1\n\ndef run():\n    def helper():\n        return 2\n    return helper()\n' });
+        expect(out).toContain('main.py#run -> main.py#run.helper');
+        expect(out).not.toContain('main.py#run -> main.py#helper');
+    });
+});
+
+describe('review of phase 56: what a package exports', () => {
+    it('only the names imported from the package are in scope', async () => {
+        const out = await calls({
+            'pkg/__init__.py': 'from .config import Config\nfrom .db import connect\n',
+            'pkg/config.py': 'class Config:\n    pass\n\ndef load(path):\n    return {}\n',
+            'pkg/db.py': 'def connect():\n    return None\n',
+            'app.py': 'from json import load\nfrom pkg import connect\n\ndef run(f):\n    connect()\n    return load(f)\n',
+        });
+        expect(out).toContain('app.py#run -> pkg/db.py#connect');
+        expect(out.filter(e => e.includes('pkg/config.py'))).toEqual([]);
+    });
+
+    it('a class is found through a re-export under its name, and through two levels', async () => {
+        const out = await calls({
+            'pkg/__init__.py': 'from .sub import Mixin\n',
+            'pkg/sub/__init__.py': 'from .impl import Mixin\n',
+            'pkg/sub/impl.py': 'class Mixin:\n    def go(self):\n        return 1\n',
+            'app.py': 'from pkg import Mixin\n\nclass App(Mixin):\n    def click(self):\n        return self.go()\n',
+        });
+        expect(out).toContain('app.py#app.click -> pkg/sub/impl.py#mixin.go');
+    });
+});
+
+describe('review of phase 56: smaller things', () => {
+    it('a binding in a nested def does not hide the alias from the outer function', async () => {
+        const out = await calls({
+            'pkg/__init__.py': '', 'pkg/config.py': 'def load():\n    return 1\n',
+            'main.py': 'from pkg import config as cfg\n\ndef outer():\n    def inner():\n        for cfg in range(3):\n            pass\n    return cfg.load()\n',
+        });
+        expect(out).toContain('main.py#outer -> pkg/config.py#load');
+    });
+
+    it('typed *args and **kwargs do not stop the rest of the parameters being read', async () => {
+        const out = await calls({
+            'lib.py': 'def f():\n    return 1\n',
+            'main.py': 'from lib import f\n\ndef run(*args: int, **kwargs: str):\n    return f()\n\ndef run2(f, *args: int):\n    return f()\n',
+        });
+        expect(out).toContain('main.py#run -> lib.py#f');
+        expect(out.filter(e => e.startsWith('main.py#run2'))).toEqual([]);
+    });
+
+    it('`from . import config as cfg` is followed', async () => {
+        const out = await calls({
+            'pkg/__init__.py': '', 'pkg/config.py': 'def load():\n    return 1\n',
+            'pkg/main.py': 'from . import config as cfg\n\ndef run():\n    return cfg.load()\n',
+        });
+        expect(out).toContain('pkg/main.py#run -> pkg/config.py#load');
+    });
+});

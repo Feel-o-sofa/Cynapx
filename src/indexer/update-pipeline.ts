@@ -138,6 +138,28 @@ function collectBases(deltas: DeltaGraph[]): Map<string, string[]> {
     return bases;
 }
 
+/** Python: what a package's `__init__.py` makes available under which name (`from .db import connect`: connect → db.py). */
+function reexportsOf(delta: DeltaGraph): Record<string, string[]> {
+    const names: Record<string, Set<string>> = Object.create(null);
+    for (const edge of delta.edges) {
+        if (edge.edge_type !== 'depends_on' || !edge.imported_names) continue;
+        for (const name of edge.imported_names) (names[name] ??= new Set()).add(toCanonical(edge.to_qname));
+    }
+    return Object.fromEntries(Object.entries(names).map(([k, v]) => [k, [...v].sort()]));
+}
+
+/** Python: the names a file takes from each package `__init__.py` it imports (`from pkg import a, b`). */
+function namesFromPackages(delta: DeltaGraph): Map<string, Set<string>> {
+    const result = new Map<string, Set<string>>();
+    for (const edge of delta.edges) {
+        if (edge.edge_type !== 'depends_on' || !edge.imported_names || !PACKAGE_INIT.test(toCanonical(edge.to_qname))) continue;
+        const names = result.get(toCanonical(edge.to_qname)) ?? new Set<string>();
+        for (const name of edge.imported_names) names.add(name);
+        result.set(toCanonical(edge.to_qname), names);
+    }
+    return result;
+}
+
 /** Canonical paths of the files a parsed file imports (its depends_on targets). */
 function importedFiles(delta: DeltaGraph): Set<string> {
     const files = new Set<string>();
@@ -243,6 +265,9 @@ export class UpdatePipeline {
     private batchBases = new Map<string, string[]>();
     /** Imported files per file, from the batch being stored. */
     private batchImports = new Map<string, Set<string>>();
+    private batchPackageNames = new Map<string, Map<string, Set<string>>>();
+    private batchReexports = new Map<string, Record<string, string[]>>();
+    private storedImportsCache = new Map<string, Set<string>>();
     /** Version of the latest batch (see nextVersion). */
     private lastVersion = 0;
 
@@ -609,14 +634,30 @@ export class UpdatePipeline {
             // What a package `__init__.py` imports is in its importers' scope (withPackageExports):
             // their calls resolve differently when it changes, though they do not.
             if (PACKAGE_INIT.test(toCanonical(res.event.file_path))) {
-                const before = this.storedImportsOf(toCanonical(res.event.file_path));
-                const after = res.event.event === 'DELETE' ? new Set<string>() : importedFiles(res.delta);
-                if (before.size !== after.size || [...before].some(f => !after.has(f))) {
-                    for (const file_path of this.packageImporters(toCanonical(res.event.file_path))) {
-                        const key = toCanonical(file_path);
-                        if (dependents.has(key) || inBatch.has(key)) continue;
+                const key = toCanonical(res.event.file_path);
+                const before = this.storedFact<Record<string, string[]>>(`pyexp:${key}`) ?? {};
+                const batchFiles = new Set(results.filter(r => r.status === 'success' && r.event.event !== 'DELETE').map(r => toCanonical(r.event.file_path)));
+                const exists = (f: string) => batchFiles.has(f) || !!this.nodeRepo.getNodeByQualifiedName(f);
+                const after: Record<string, string[]> = {};
+                if (res.event.event !== 'DELETE') {
+                    for (const [name, files] of Object.entries(reexportsOf(res.delta))) {
+                        const found = files.filter(exists);
+                        if (found.length > 0) after[name] = found;
+                    }
+                }
+                const sorted = (v: Record<string, string[]>) => JSON.stringify(Object.keys(v).sort().map(k => [k, v[k]]));
+                if (sorted(before) !== sorted(after)) {
+                    // Importers, and the files whose classes inherit from classes of those: `self.on_change()`
+                    // of a subclass of an importer's class resolves through the changed export too.
+                    const woken = this.packageImporters(key);
+                    for (let i = 0; i < woken.length && woken.length < MAX_WAITING_FILES; i++) {
+                        for (const sub of this.subclassFiles(woken[i])) if (!woken.includes(sub)) woken.push(sub);
+                    }
+                    for (const file_path of woken) {
+                        const wokenKey = toCanonical(file_path);
+                        if (dependents.has(wokenKey) || inBatch.has(wokenKey)) continue;
                         const commit = this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit;
-                        if (commit !== undefined) dependents.set(key, { event: 'MODIFY', file_path, commit });
+                        if (commit !== undefined) dependents.set(wokenKey, { event: 'MODIFY', file_path, commit });
                     }
                 }
             }
@@ -690,6 +731,52 @@ export class UpdatePipeline {
         if (names.size === 0) return;
         const insert = this.db.prepare('INSERT INTO unresolved_refs (name, file_path) VALUES (?, ?)');
         for (const name of names) insert.run(name, filePath);
+    }
+
+    /**
+     * What other files need of a Python file's imports, kept in index_metadata:
+     * `pyimp:<file>` the names it takes from each package `__init__.py`, and
+     * `pyexp:<init>` what an `__init__.py` makes available under which name (only
+     * files that exist). Rewritten with the file, dropped with it.
+     */
+    private replacePythonFacts(filePath: string, delta: DeltaGraph | undefined): void {
+        const file = toCanonical(filePath);
+        const put = (key: string, value: unknown) => {
+            if (value === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
+            else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
+        };
+        if (!PYTHON_FILE.test(file)) return;
+        const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
+        put(`pyimp:${file}`, names.size > 0 ? Object.fromEntries([...names].map(([k, v]) => [k, [...v].sort()])) : undefined);
+        if (!PACKAGE_INIT.test(file)) return;
+        const exports = delta ? this.existingReexports(reexportsOf(delta)) : {};
+        put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
+    }
+
+    private existingReexports(exports: Record<string, string[]>): Record<string, string[]> {
+        const exists = (f: string) => !!this.nodeRepo.getNodeByQualifiedName(f);
+        const kept: Record<string, string[]> = {};
+        for (const [name, files] of Object.entries(exports)) {
+            const found = files.filter(exists);
+            if (found.length > 0) kept[name] = found;
+        }
+        return kept;
+    }
+
+    private storedFact<T>(key: string): T | undefined {
+        const row = this.db.prepare('SELECT value FROM index_metadata WHERE key = ?').get(key) as { value: string } | undefined;
+        try { return row ? JSON.parse(row.value) as T : undefined; } catch { return undefined; }
+    }
+
+    private reexportsFrom(init: string): Record<string, string[]> {
+        return this.batchReexports.get(init) ?? this.storedFact<Record<string, string[]>>(`pyexp:${init}`) ?? {};
+    }
+
+    private packageNamesOf(file: string): Map<string, Set<string>> {
+        const fromBatch = this.batchPackageNames.get(file);
+        if (fromBatch) return fromBatch;
+        const stored = this.storedFact<Record<string, string[]>>(`pyimp:${file}`) ?? {};
+        return new Map(Object.entries(stored).map(([init, names]) => [init, new Set(names)]));
     }
 
     /**
@@ -786,6 +873,7 @@ export class UpdatePipeline {
                         if (oldPath !== res.event.file_path) {
                             this.db.prepare('DELETE FROM test_specs WHERE file_path = ?').run(oldPath);
                             this.db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?').run(oldPath);
+                            this.replacePythonFacts(oldPath, undefined);
                         }
                     }
                     this.replaceTestSpecs(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta.testSpecs);
@@ -809,12 +897,17 @@ export class UpdatePipeline {
             this.batchBases = collectBases(results.flatMap(r => r.status === 'success' ? [r.delta] : []));
             this.batchImports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE'
                 ? [[toCanonical(r.event.file_path), importedFiles(r.delta)] as [string, Set<string>]] : []));
+            this.batchPackageNames = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PYTHON_FILE.test(r.event.file_path)
+                ? [[toCanonical(r.event.file_path), namesFromPackages(r.delta)] as [string, Map<string, Set<string>>]] : []));
+            this.batchReexports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))
+                ? [[toCanonical(r.event.file_path), reexportsOf(r.delta)] as [string, Record<string, string[]>]] : []));
+            this.storedImportsCache = new Map();
             for (const res of results) {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
-                    const imports = this.withPackageExports(importedFiles(res.delta));
+                    const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -833,6 +926,7 @@ export class UpdatePipeline {
                     }
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
+                this.replacePythonFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
             }
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
@@ -863,6 +957,9 @@ export class UpdatePipeline {
         } finally {
             this.batchBases = new Map();
             this.batchImports = new Map();
+            this.batchPackageNames = new Map();
+            this.batchReexports = new Map();
+            this.storedImportsCache = new Map();
             this.crossProjectResolver?.endBatch();
             resolveLock!();
         }
@@ -881,7 +978,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -925,7 +1022,10 @@ export class UpdatePipeline {
 
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
-            const imports = this.withPackageExports(importedFiles(delta));
+            this.batchPackageNames = new Map([[toCanonical(filePath), namesFromPackages(delta)]]);
+            this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), reexportsOf(delta)]] : []);
+            this.storedImportsCache = new Map();
+            const imports = this.withPackageExports(importedFiles(delta), namesFromPackages(delta));
             for (const edge of delta.edges) {
                 const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                 const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -941,6 +1041,7 @@ export class UpdatePipeline {
             this.recomputeFanMetrics(changedNodeIds);
 
             this.replaceTestSpecs(filePath, delta.testSpecs);
+            this.replacePythonFacts(filePath, delta);
 
             this.db.prepare('COMMIT').run();
             this.graphEngine?.invalidateCache();
@@ -952,6 +1053,9 @@ export class UpdatePipeline {
         } finally {
             this.batchBases = new Map();
             this.batchImports = new Map();
+            this.batchPackageNames = new Map();
+            this.batchReexports = new Map();
+            this.storedImportsCache = new Map();
             resolveLock!();
         }
     }
@@ -971,6 +1075,7 @@ export class UpdatePipeline {
             this.nodeRepo.deleteNodesByFilePath(filePath);
             // P7: drop any test specs captured from the deleted file.
             this.db.prepare('DELETE FROM test_specs WHERE file_path = ?').run(filePath);
+            this.replacePythonFacts(filePath, undefined);
             this.db.prepare('COMMIT').run();
         } catch (e) {
             if (this.db.inTransaction) this.db.prepare('ROLLBACK').run();
@@ -1307,6 +1412,11 @@ export class UpdatePipeline {
             } else {
                 for (const file of imports) {
                     if (!moduleNames(file).includes(last.toLowerCase())) continue;
+                    // Python `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
+                    if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
+                        const wanted = qualifier.toLowerCase().replace(/\./g, '/');
+                        if (!(file.endsWith(`/${wanted}.py`) || file.endsWith(`/${wanted}/__init__.py`) || file === `${wanted}.py`)) continue;
+                    }
                     const id = lookup(`${file}#${name}`);
                     if (id !== undefined) return id;
                 }
@@ -1435,7 +1545,7 @@ export class UpdatePipeline {
 
     /** Files a file imports: from this batch's parse results, else stored depends_on edges. */
     private importsOf(file: string): ReadonlySet<string> {
-        return this.withPackageExports(this.ownImportsOf(file));
+        return this.withPackageExports(this.ownImportsOf(file), this.packageNamesOf(file));
     }
 
     private ownImportsOf(file: string): ReadonlySet<string> {
@@ -1446,10 +1556,21 @@ export class UpdatePipeline {
 
     /** The files a file imports according to the stored `depends_on` edges. */
     private storedImportsOf(file: string): Set<string> {
-        return new Set((this.db.prepare(`
+        const cached = this.storedImportsCache.get(file);
+        if (cached) return cached;
+        const imports = new Set((this.db.prepare(`
             SELECT t.qualified_name AS q FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
+        this.storedImportsCache.set(file, imports);
+        return imports;
+    }
+
+    /** Files with a class that inherits from a class defined in `file`. */
+    private subclassFiles(file: string): string[] {
+        return (this.db.prepare(`
+            SELECT DISTINCT f.file_path AS file_path FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+            WHERE e.edge_type = 'inherits' AND t.file_path = ? AND f.file_path != ?`).all(file, file) as { file_path: string }[]).map(r => r.file_path);
     }
 
     /**
@@ -1478,24 +1599,30 @@ export class UpdatePipeline {
 
     /**
      * Python `from ui.mixins import ProcessingMixin` imports the package, whose
-     * `__init__.py` re-exports the name from a module of its own: what a package
-     * imports is in the importer's scope too (up to three packages deep).
+     * `__init__.py` re-exports the name from a module of its own. Of what a package
+     * imports, only the files that provide a name the importer took from it are in the
+     * importer's scope (a package imports `config` for its own use; that is not exported
+     * to every importer). A name the package itself takes from a package goes on from
+     * there, up to three packages deep.
      */
-    private withPackageExports(imports: ReadonlySet<string>): ReadonlySet<string> {
-        if (![...imports].some(f => PACKAGE_INIT.test(f))) return imports;
+    private withPackageExports(imports: ReadonlySet<string>, names: ReadonlyMap<string, ReadonlySet<string>> = new Map()): ReadonlySet<string> {
+        const inits = [...imports].filter(f => PACKAGE_INIT.test(f));
+        if (inits.length === 0) return imports;
         const scope = new Set(imports);
-        let frontier = [...imports].filter(f => PACKAGE_INIT.test(f));
-        for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
-            const next: string[] = [];
-            for (const init of frontier) {
-                for (const file of this.ownImportsOf(init)) {
-                    if (scope.has(file)) continue;
+        const follow = (init: string, wanted: ReadonlySet<string>, depth: number) => {
+            if (depth >= 3 || wanted.size === 0) return;
+            const exported = this.reexportsFrom(init);
+            const take = wanted.has('*') ? Object.keys(exported) : [...wanted, ...(exported['*'] ? ['*'] : [])];
+            for (const name of take) {
+                for (const file of exported[name] ?? []) {
+                    if (file === init) continue;
+                    const fresh = !scope.has(file);
                     scope.add(file);
-                    if (PACKAGE_INIT.test(file)) next.push(file);
+                    if (fresh && PACKAGE_INIT.test(file)) follow(file, name === '*' ? wanted : new Set([name]), depth + 1);
                 }
             }
-            frontier = next;
-        }
+        };
+        for (const init of inits) follow(init, names.get(init) ?? new Set(), 0);
         return scope;
     }
 
