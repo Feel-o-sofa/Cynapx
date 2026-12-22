@@ -3,7 +3,7 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
-import { CodeNode } from '../../types.js';
+import { CodeNode } from '../../types/index.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine } from './_utils.js';
