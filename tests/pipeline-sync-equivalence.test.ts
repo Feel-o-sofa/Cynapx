@@ -590,3 +590,46 @@ describe('Python imports found by path or through a package', () => {
         expect(graph(db)).toEqual(await fresh());
     });
 });
+
+describe('config bookkeeping equals a fresh index', () => {
+    const APP = "import { helper } from '@/lib/x';\nexport const x = helper();\n";
+    const LIB = 'export function helper() { return 1; }\n';
+    const config = (target: string, extra = '') => `{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["${target}"] } }${extra} }\n`;
+    const TREE = { 'src/lib/x.ts': LIB, 'gen/lib/x.ts': LIB, 'src/app.ts': APP };
+    const callsInto = (g: ReturnType<typeof graph>, file: string) => g.edges.some(e => e.includes('"edge_type":"calls"') && e.includes(file));
+
+    it('a config next to the sources that is not a nearest one (tsconfig.build.json) does not hide the folder', async () => {
+        write({ ...TREE, 'tsconfig.json': config('src/*'), 'src/tsconfig.build.json': '{}\n' }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'tsconfig.json': config('gen/*') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsInto(g, 'gen/lib/x.ts#helper')).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a config two links away from tsconfig.json, in files not named tsconfig*', async () => {
+        write({ ...TREE, 'tsconfig.json': '{ "extends": "./base.json" }\n', 'base.json': '{ "extends": "./grandbase.json" }\n', 'grandbase.json': config('src/*') });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'grandbase.json': config('gen/*') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(callsInto(g, 'gen/lib/x.ts#helper')).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('a config deleted before a full rebuild leaves no record that hides its folder later', async () => {
+        write({ ...TREE, 'tsconfig.json': config('src/*'), 'packages/sub/tsconfig.json': '{}\n', 'packages/sub/app.ts': APP }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        git('rm', '-q', 'packages/sub/tsconfig.json'); commit('two');
+        await pipeline.syncWithGit(dir, { full: true });
+        expect(db.prepare("SELECT key FROM index_metadata WHERE key LIKE 'tsconfig:%'").all().map((r: any) => r.key)).toEqual([`tsconfig:${toCanonical(dir)}/tsconfig.json`]);
+        write({ 'tsconfig.json': config('gen/*') }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});

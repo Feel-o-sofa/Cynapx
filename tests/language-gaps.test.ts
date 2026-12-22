@@ -711,4 +711,22 @@ describe('Markdown headings: annotations written under the old ASCII slug', () =
     it('does not touch an annotation of an ASCII heading, and loses none', async () => {
         expect(await indexMarkdown('## Plan\na\n## Café\nb\n', ['plan', 'caf', 'gone'])).toEqual(['plan <- on plan', 'café <- on caf', 'gone <- on gone']);
     });
+
+    it('an annotation of a heading that is deleted stays where it is, and does not move to a heading that shares its old slug', async () => {
+        const root = fs.mkdtempSync(path.join(dir, 'md-del-'));
+        const file = path.join(root, 'plan.md');
+        fs.writeFileSync(file, '## Caf menu\na\n## Café menu\nb\n');
+        const manager = new DatabaseManager(':memory:');
+        const db = manager.getDb();
+        const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+        (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+        await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1, undefined, { replaceAll: true });
+        db.prepare('INSERT INTO annotations (node_qname, kind, body, author, created_at, commit_hash) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(`${toCanonical(file)}#caf-menu`, 'note', 'on the heading Caf menu', 'test', 1, null);
+        fs.writeFileSync(file, '## Café menu\nb\n');
+        await pipeline.processBatch([{ event: 'MODIFY', file_path: file, commit: 'd' }], 2);
+        const rows = (db.prepare('SELECT node_qname AS q FROM annotations').all() as { q: string }[]).map(r => r.q.slice(r.q.indexOf('#') + 1));
+        manager.dispose();
+        expect(rows).toEqual(['caf-menu']);
+    });
 });

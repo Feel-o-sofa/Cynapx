@@ -36,6 +36,8 @@ export interface ConfigChange {
 }
 
 const isConfigName = (file: string) => /^(ts|js)config.*\.json$/i.test(path.basename(file));
+/** The only names a file's nearest config can have (TypeScriptConfigs.nearestConfig). */
+const isEntryConfig = (file: string) => /^(ts|js)config\.json$/i.test(path.basename(file));
 
 function storedConfigs(db: SQLiteDatabase.Database): Map<string, Record_> {
     const stored = new Map<string, Record_>();
@@ -58,6 +60,19 @@ export function readConfigChanges(db: SQLiteDatabase.Database, events: FileChang
         const before = stored.get(config);
         const unchanged = now !== null && before !== undefined && before.fingerprint === now.fingerprint;
         changes.push({ config, now: now && { ...now, links: now.links.map(toCanonical) }, changed: !unchanged });
+        // The files it extends or references, to any depth, are configs too, whatever they are called.
+        if (now) {
+            const seen = new Set(changes.map(c => c.config));
+            for (const queue = [...now.links]; queue.length > 0;) {
+                const link = queue.pop()!;
+                const key = toCanonical(link);
+                if (seen.has(key) || stored.has(key) || !fs.existsSync(link)) continue;
+                seen.add(key);
+                const read = readConfigResolution(link);
+                changes.push({ config: key, now: { ...read, links: read.links.map(toCanonical) }, changed: false });
+                queue.push(...read.links);
+            }
+        }
     }
     return changes;
 }
@@ -81,8 +96,8 @@ export function filesAffectedByConfigs(db: SQLiteDatabase.Database, changes: Con
         }
     }
     const dirOf = (config: string) => config.slice(0, config.lastIndexOf('/'));
-    const known = new Set([...stored.keys(), ...changes.filter(c => c.now).map(c => c.config)].map(dirOf));
-    const affectedDirs = new Set([...affected].map(dirOf));
+    const known = new Set([...stored.keys(), ...changes.filter(c => c.now).map(c => c.config)].filter(isEntryConfig).map(dirOf));
+    const affectedDirs = new Set([...affected].filter(isEntryConfig).map(dirOf));
     const nearest = (file: string): string | undefined => {
         for (let dir = dirOf(file); dir.length > 0; dir = dir.slice(0, Math.max(0, dir.lastIndexOf('/')))) {
             if (known.has(dir) || affectedDirs.has(dir)) return dir;
