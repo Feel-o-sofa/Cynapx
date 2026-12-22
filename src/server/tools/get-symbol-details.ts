@@ -7,8 +7,7 @@ import * as fs from 'fs';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { symbolNotFoundResult } from './_utils.js';
-import { legacyAsciiHeadingSlug } from '../../indexer/markdown-parser.js';
-import { toCanonical } from '../../utils/paths.js';
+import { legacyHeadingQname } from '../../indexer/markdown-parser.js';
 
 export const getSymbolDetailsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -46,11 +45,8 @@ export const getSymbolDetailsHandler: ToolHandler = {
 
         // Surface annotations (also match legacy ASCII heading slug for Markdown sections)
         const db = ctx.graphEngine.nodeRepo.getDb();
-        const legacySlug = node.symbol_type === 'section' && node.language === 'markdown' && node.signature
-            ? legacyAsciiHeadingSlug(node.signature)
-            : '';
-        const legacyQname = legacySlug ? `${toCanonical(node.file_path)}#${legacySlug}` : '';
-        const annotationQnames = (legacyQname && legacyQname !== node.qualified_name && !ctx.graphEngine.getNodeByQualifiedName(legacyQname))
+        const legacyQname = legacyHeadingQname(node, ctx.graphEngine.nodeRepo.getNodesByFilePath(node.file_path));
+        const annotationQnames = legacyQname
             ? [node.qualified_name, legacyQname]
             : [node.qualified_name];
         const qPlaceholders = annotationQnames.map(() => '?').join(', ');

@@ -5,8 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { legacyAsciiHeadingSlug } from '../../indexer/markdown-parser.js';
-import { toCanonical } from '../../utils/paths.js';
+import { legacyHeadingQname } from '../../indexer/markdown-parser.js';
 
 const VALID_KINDS = ['decision', 'gotcha', 'todo', 'rationale'];
 
@@ -48,11 +47,9 @@ export const getAnnotationsHandler: ToolHandler = {
             // An annotation can outlive its symbol: then the name is used as given.
             const resolved = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
             const targetQname = resolved?.qualified_name ?? args.qualified_name;
-            const legacySlug = resolved?.symbol_type === 'section' && resolved.language === 'markdown' && resolved.signature
-                ? legacyAsciiHeadingSlug(resolved.signature)
-                : '';
-            const legacyQname = legacySlug ? `${toCanonical(resolved!.file_path)}#${legacySlug}` : '';
-            if (legacyQname && legacyQname !== targetQname && !ctx.graphEngine.getNodeByQualifiedName(legacyQname)) {
+            // Under the old ASCII slug only where that names this heading alone (rekeyLegacyAnnotations moves them for good).
+            const legacyQname = resolved ? legacyHeadingQname(resolved, ctx.graphEngine.nodeRepo.getNodesByFilePath(resolved.file_path)) : undefined;
+            if (legacyQname) {
                 conditions.push('node_qname IN (?, ?)');
                 params.push(targetQname, legacyQname);
             } else {

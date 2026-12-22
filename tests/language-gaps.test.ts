@@ -637,3 +637,38 @@ describe('TypeScript: imports through `paths`, `baseUrl` and linked workspace pa
         expect(deps(p.root, await p.parse('src/app.ts'))).toEqual(['src/b/x.ts']);
     });
 });
+
+describe('Markdown headings: annotations written under the old ASCII slug', () => {
+    async function indexMarkdown(src: string, annotatedAs: string[]) {
+        const root = fs.mkdtempSync(path.join(dir, 'md-'));
+        const file = path.join(root, 'plan.md');
+        fs.writeFileSync(file, src);
+        const manager = new DatabaseManager(':memory:');
+        const db = manager.getDb();
+        const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+        (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+        const insert = db.prepare('INSERT INTO annotations (node_qname, kind, body, author, created_at, commit_hash) VALUES (?, ?, ?, ?, ?, ?)');
+        for (const slug of annotatedAs) insert.run(`${toCanonical(file)}#${slug}`, 'note', `on ${slug}`, 'test', 1, null);
+        await pipeline.processBatch([{ event: 'ADD', file_path: file, commit: 'c' }], 1);
+        const rows = (db.prepare('SELECT node_qname AS q, body FROM annotations ORDER BY id').all() as { q: string; body: string }[])
+            .map(r => `${r.q.slice(r.q.indexOf('#') + 1)} <- ${r.body}`);
+        manager.dispose();
+        return rows;
+    }
+
+    it('moves an annotation to the one heading that had that old slug', async () => {
+        expect(await indexMarkdown('# Plan\n## Café menu\ntext\n', ['caf-menu'])).toEqual(['café-menu <- on caf-menu']);
+    });
+
+    it('leaves it when two headings had that old slug', async () => {
+        expect(await indexMarkdown('## Café menu\na\n## Cafè menu\nb\n', ['caf-menu'])).toEqual(['caf-menu <- on caf-menu']);
+    });
+
+    it('leaves it when a heading is named that way now', async () => {
+        expect(await indexMarkdown('## Café menu\na\n## Caf menu\nb\n', ['caf-menu'])).toEqual(['caf-menu <- on caf-menu']);
+    });
+
+    it('does not touch an annotation of an ASCII heading, and loses none', async () => {
+        expect(await indexMarkdown('## Plan\na\n## Café\nb\n', ['plan', 'caf', 'gone'])).toEqual(['plan <- on plan', 'café <- on caf', 'gone <- on gone']);
+    });
+});

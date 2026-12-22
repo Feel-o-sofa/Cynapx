@@ -22,6 +22,25 @@ export function legacyAsciiHeadingSlug(title: string): string {
     return title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 }
 
+/**
+ * The name an annotation of a heading may still have under the old ASCII-only
+ * slug: only when no other heading of the file has that old slug and nothing
+ * is named so now, since otherwise it is not known which heading was meant.
+ * `siblings` are the nodes of the same file, the heading itself included.
+ */
+export function legacyHeadingQname(
+    section: { qualified_name: string; file_path: string; symbol_type: string; language?: string; signature?: string },
+    siblings: ReadonlyArray<{ qualified_name: string; symbol_type: string; signature?: string }>
+): string | undefined {
+    if (section.symbol_type !== 'section' || section.language !== 'markdown' || !section.signature) return undefined;
+    const slug = legacyAsciiHeadingSlug(section.signature);
+    if (!slug) return undefined;
+    const legacy = `${toCanonical(section.file_path)}#${slug}`;
+    if (legacy === section.qualified_name || siblings.some(s => s.qualified_name === legacy)) return undefined;
+    const sharing = siblings.filter(s => s.symbol_type === 'section' && s.signature !== undefined && legacyAsciiHeadingSlug(s.signature) === slug);
+    return sharing.length === 1 ? legacy : undefined;
+}
+
 export class MarkdownParser implements CodeParser {
     public supports(filePath: string): boolean {
         return filePath.endsWith('.md') || filePath.endsWith('.mdx');

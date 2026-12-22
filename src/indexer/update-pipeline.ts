@@ -24,6 +24,7 @@ import { CodeNode } from '../types';
 import { GraphEngine } from '../graph/graph-engine';
 import { FullScanStrategy, IncrementalSyncStrategy } from './sync-strategies';
 import { Logger } from '../utils/logger';
+import { legacyHeadingQname } from './markdown-parser';
 import { filesAffectedByConfigs, readConfigChanges, recordConfigChanges } from './typescript-config-sync';
 
 
@@ -1142,6 +1143,27 @@ export class UpdatePipeline {
             rekey.run(qnames[0], legacy);
         }
         this.rekeyDroppedScopes(createdQNames, rekey);
+        this.rekeyLegacyHeadings(createdQNames, rekey);
+    }
+
+    /**
+     * Markdown headings used ASCII-only slugs (`## Café` was `#caf`) before
+     * non-ASCII letters were kept. An annotation under the old name moves to
+     * the heading only when exactly one heading of the file has that old slug
+     * and nothing is named so now (legacyHeadingQname); otherwise it stays,
+     * since which heading it was written for is unknown.
+     */
+    private rekeyLegacyHeadings(createdQNames: Iterable<string>, rekey: { run: (to: string, from: string) => unknown }): void {
+        const hasAnnotation = this.db.prepare('SELECT 1 FROM annotations WHERE node_qname = ? LIMIT 1');
+        const siblingsByFile = new Map<string, CodeNode[]>();
+        for (const qname of createdQNames) {
+            if (!/\.mdx?#/.test(qname)) continue;
+            const node = this.nodeRepo.getNodeByQualifiedName(qname);
+            if (!node || node.symbol_type !== 'section') continue;
+            if (!siblingsByFile.has(node.file_path)) siblingsByFile.set(node.file_path, this.nodeRepo.getNodesByFilePath(node.file_path));
+            const legacy = legacyHeadingQname(node, siblingsByFile.get(node.file_path)!);
+            if (legacy && hasAnnotation.get(legacy)) rekey.run(node.qualified_name, legacy);
+        }
     }
 
     /**
