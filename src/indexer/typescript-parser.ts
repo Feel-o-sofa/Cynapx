@@ -102,6 +102,30 @@ function isSymbolDeclaration(declaration: ts.Node): boolean {
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
 }
 
+/** Whether a use of an object's name leaves its properties as they are (see onlyRead). */
+function isReadOnlyUse(name: ts.Identifier): boolean {
+    let use: ts.Node = name;
+    while (ts.isParenthesizedExpression(use.parent) || ts.isNonNullExpression(use.parent) || ts.isAsExpression(use.parent) || ts.isSatisfiesExpression(use.parent)) use = use.parent;
+    const parent = use.parent;
+    if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
+        if (parent.expression !== use) return true;
+        const grand = parent.parent;
+        if (ts.isBinaryExpression(grand) && grand.left === parent && grand.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && grand.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return false;
+        if ((ts.isPrefixUnaryExpression(grand) || ts.isPostfixUnaryExpression(grand)) && (grand.operator === ts.SyntaxKind.PlusPlusToken || grand.operator === ts.SyntaxKind.MinusMinusToken)) return false;
+        if (ts.isDeleteExpression(grand)) return false;
+        // `[hooks.run] = list` and `({ a: hooks.run } = obj)` write too.
+        if (ts.isArrayLiteralExpression(grand) || ts.isPropertyAssignment(grand) || ts.isShorthandPropertyAssignment(grand) || ts.isSpreadElement(grand)) {
+            let up: ts.Node = grand;
+            while (up.parent && (ts.isArrayLiteralExpression(up.parent) || ts.isObjectLiteralExpression(up.parent) || ts.isPropertyAssignment(up.parent) || ts.isSpreadElement(up.parent) || ts.isSpreadAssignment(up.parent))) up = up.parent;
+            if (ts.isBinaryExpression(up.parent) && up.parent.left === up) return false;
+        }
+        return true;
+    }
+    if (ts.isVariableDeclaration(parent)) return parent.initializer === use && ts.isObjectBindingPattern(parent.name);
+    if (ts.isReturnStatement(parent) || ts.isTypeQueryNode(parent) || ts.isExportSpecifier(parent) || ts.isSpreadAssignment(parent) || ts.isExportAssignment(parent)) return true;
+    return false;
+}
+
 /** How many steps a value is followed before giving up. */
 const MAX_FOLLOW_DEPTH = 24;
 
@@ -135,6 +159,8 @@ export class TypeScriptParser implements CodeParser {
     private retained: () => number = () => 0;
     // Files the resolutions of the file being parsed went through (see DeltaGraph.resolvedThrough).
     private throughFiles = new Set<string>();
+    // Whether an object constant is only read (see onlyRead), by symbol; symbols live as long as one program.
+    private readOnlyObjects = new WeakMap<ts.Symbol, boolean>();
     /** Files held before a new batch starts a new service; a test lowers it. */
     public maxRetainedFiles = MAX_RETAINED_FILES;
     /** How many times the service was started over (see maxRetainedFiles). */
@@ -1080,8 +1106,9 @@ export class TypeScriptParser implements CodeParser {
         }
         // What the name stands for is not a symbol (`const { run } = await import('./x.mjs')`,
         // `const log = makeLogger()`), but the compiler knows which function it is.
-        const found2 = symbol && (symbol.valueDeclaration || symbol.declarations?.[0]);
-        const target = namesNode || !found2 || !ts.isCallExpression(node) ? undefined : this.followedFunction(found2);
+        // From the callee as written, not from the declaration the checker reduced it to:
+        // `obj.run` is the property of whatever `obj` is, a conditional or a parameter included.
+        const target = namesNode || !symbol || !ts.isCallExpression(node) || !ts.isExpression(callee) ? undefined : this.followedFunction(callee);
         if (target) {
             edges.push({
                 from_qname: fromQName,
@@ -1107,8 +1134,8 @@ export class TypeScriptParser implements CodeParser {
      * or computed key after the property, a default value, a function with
      * several returns.
      */
-    private followedFunction(declaration: ts.Node): ts.Node | undefined {
-        const raw = this.followDeclaration(declaration, [], 0, new Set());
+    private followedFunction(callee: ts.Expression): ts.Node | undefined {
+        const raw = this.follow(callee, [], 0, new Set(), false);
         if (!raw) return undefined;
         if (ts.isFunctionDeclaration(raw)) return raw.name ? raw : undefined;
         if (ts.isMethodDeclaration(raw)) return ts.isClassLike(raw.parent) ? raw : undefined;
@@ -1127,6 +1154,7 @@ export class TypeScriptParser implements CodeParser {
             this.passThrough(declaration.getSourceFile().fileName);
             if (ts.isVariableDeclaration(declaration)) {
                 if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
+                if (path.length > 0 && !this.onlyRead(declaration)) return undefined;
                 return this.follow(declaration.initializer, path, depth + 1, active, false);
             }
             if (ts.isBindingElement(declaration)) {
@@ -1205,6 +1233,37 @@ export class TypeScriptParser implements CodeParser {
         } finally {
             active.delete(expr);
         }
+    }
+
+    /**
+     * Whether a `const` that holds an object is only read in its file: a
+     * property read, a destructuring, a `return`, a spread or `typeof`. Writing a
+     * property (`hooks.run = other`, `delete`, `++`), handing the object to a
+     * call (`Object.assign(hooks, ...)`, `install(hooks)`), aliasing it, or any
+     * other use may change what a property holds, so nothing is followed through
+     * it. Writes from other files are not looked for.
+     */
+    private onlyRead(declaration: ts.VariableDeclaration): boolean {
+        const checker = this.typeChecker;
+        if (!checker || !ts.isIdentifier(declaration.name)) return false;
+        const symbol = checker.getSymbolAtLocation(declaration.name);
+        if (!symbol) return false;
+        const known = this.readOnlyObjects.get(symbol);
+        if (known !== undefined) return known;
+        const name = declaration.name.text;
+        let ok = true;
+        const visit = (n: ts.Node): void => {
+            if (!ok) return;
+            if (ts.isIdentifier(n) && n.text === name && n !== declaration.name) {
+                const parent = n.parent;
+                const same = ts.isShorthandPropertyAssignment(parent) ? checker.getShorthandAssignmentValueSymbol(parent) === symbol : checker.getSymbolAtLocation(n) === symbol;
+                if (same && !isReadOnlyUse(n)) { ok = false; return; }
+            }
+            ts.forEachChild(n, visit);
+        };
+        visit(declaration.getSourceFile());
+        this.readOnlyObjects.set(symbol, ok);
+        return ok;
     }
 
     private followObject(literal: ts.ObjectLiteralExpression, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {

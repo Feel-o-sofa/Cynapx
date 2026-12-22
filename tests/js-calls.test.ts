@@ -185,3 +185,36 @@ describe('the registry that keeps parsed files stays bounded', () => {
         expect(kept.out.some(x => x.includes('#c'))).toBe(true);
     });
 });
+
+describe('a call through a property of an object that may hold another function', () => {
+    const ends = 'function fnA(): number { return 1; }\nfunction fnB(): number { return 2; }\n';
+    const callsOf = async (body: string) =>
+        (await parse({ 'main.ts': ends + body }, 'main.ts')).calls.filter(c => /^main\.ts#\w+ -> main\.ts#(fna|fnb)$/.test(c));
+
+    it('a plain object, and the object a factory returns once, give the edge', async () => {
+        expect(await callsOf('export function plain() { const obj = { run: fnA }; return obj.run(); }\n')).toEqual(['main.ts#plain -> main.ts#fna']);
+        expect(await callsOf('function make() { return { run: fnA }; }\nexport function viaFactory() { return make().run(); }\n')).toEqual(['main.ts#viafactory -> main.ts#fna']);
+    });
+
+    it('a conditional, a logical operator, a let, a parameter, a spread or computed key, several returns give none', async () => {
+        expect(await callsOf('export function f(c: boolean) { const obj = c ? { run: fnA } : { run: fnB }; return obj.run(); }\n')).toEqual([]);
+        expect(await callsOf('export function f(c: boolean) { const obj = (c && { run: fnA }) || { run: fnB }; return obj.run(); }\n')).toEqual([]);
+        expect(await callsOf('export function f(c: boolean) { let obj = { run: fnA }; if (c) obj = { run: fnB }; return obj.run(); }\n')).toEqual([]);
+        expect(await callsOf('const defaults = { run: fnA };\nexport function f(impl: typeof defaults) { return impl.run(); }\n')).toEqual([]);
+        expect(await callsOf('export function f(extra: Record<string, () => number>) { const o = { run: fnA, ...extra }; return o.run(); }\n')).toEqual([]);
+        expect(await callsOf('export function f(k: string) { const o = { run: fnA, [k]: fnB }; return o.run(); }\n')).toEqual([]);
+        expect(await callsOf('function make(c: boolean) { if (c) return { run: fnA }; return { run: fnB }; }\nexport function f(c: boolean) { return make(c).run(); }\n')).toEqual([]);
+    });
+
+    it('a property written after the literal, or an object handed away, gives none', async () => {
+        expect(await callsOf('const hooks = { run: fnA };\nhooks.run = fnB;\nexport function f() { const { run } = hooks; return run(); }\n')).toEqual([]);
+        expect(await callsOf('const hooks = { run: fnA };\nObject.assign(hooks, { run: fnB });\nexport function f() { return hooks.run(); }\n')).toEqual([]);
+        expect(await callsOf('function make(mock: boolean) { const svc = { run: fnA }; if (mock) svc.run = fnB; return svc; }\nexport function f() { const { run } = make(true); return run(); }\n')).toEqual([]);
+        expect(await callsOf('const hooks = { run: fnA };\nfunction install(h: typeof hooks) { h.run = fnB; }\ninstall(hooks);\nexport function f() { return hooks.run(); }\n')).toEqual([]);
+    });
+
+    it('an object only read, destructured or returned keeps its edge', async () => {
+        expect(await callsOf('const hooks = { run: fnA, other: fnB };\nconst copy = hooks.other;\nexport function f() { const { run } = hooks; return run() + hooks.run(); }\n')).toEqual(['main.ts#f -> main.ts#fna', 'main.ts#f -> main.ts#fna']);
+        expect(await callsOf('function make() { const svc = { run: fnA }; return svc; }\nexport function f() { const { run } = make(); return run(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
+    });
+});
