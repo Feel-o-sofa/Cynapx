@@ -18,6 +18,8 @@ import { ciState, removeOldVersions, formatUpdateError, appendUpdateLog } from '
 import { replaceFile } from '../src/utils/replace-file';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+/** Found by lookup: a git worktree uses the main checkout's. */
+const NODE_MODULES = path.dirname(path.dirname(require.resolve('better-sqlite3/package.json')));
 const compiled: Record<string, string> = {};
 
 /** A server whose `name` tool tells its version, its folder and the projects it was given. */
@@ -262,9 +264,8 @@ describe('updater', () => {
         fs.writeFileSync(path.join(root, 'updater', 'utils', 'replace-file.js'), compiled['replace-file']);
         fs.writeFileSync(path.join(script, 'launcher.js'), compiled.launcher);
         fs.writeFileSync(path.join(script, 'updater.js'), compiled.updater);
-        const nodeModules = path.dirname(path.dirname(require.resolve('better-sqlite3/package.json')));
         const result = spawnSync(process.execPath, [path.join(script, 'updater.js')], {
-            encoding: 'utf8', env: { ...process.env, NODE_PATH: nodeModules, CYNAPX_APP_DIR: app, SOME_TOKEN: 'x', SSH_AUTH_SOCK: 'x' },
+            encoding: 'utf8', env: { ...process.env, NODE_PATH: NODE_MODULES, CYNAPX_APP_DIR: app, SOME_TOKEN: 'x', SSH_AUTH_SOCK: 'x' },
         });
         return result.stderr;
     }
@@ -286,7 +287,7 @@ describe('updater', () => {
         expect(runUpdater()).toBe(''); // nothing new
 
         // From here on the launcher finds and installs the updates itself.
-        const client = new Client([], { CYNAPX_AUTO_UPDATE: '1', CYNAPX_UPDATE_CHECK_MS: '500', NODE_PATH: path.join(REPO_ROOT, 'node_modules') });
+        const client = new Client([], { CYNAPX_AUTO_UPDATE: '1', CYNAPX_UPDATE_CHECK_MS: '500', NODE_PATH: NODE_MODULES });
         await client.connect();
         const two = release('two');
         const end = Date.now() + 60_000;
