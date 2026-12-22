@@ -197,14 +197,9 @@ function importNames(file: string): string[] {
 /** The key under which unresolved_refs keeps a word of an import statement: no symbol has a slash in its name. */
 const importKey = (word: string) => `import/${word}`;
 
-/** A hash of a script file's tokens, without comments and spacing; undefined when it cannot be read. */
+/** A hash of a script file's text; undefined when it cannot be read. */
 function codeFingerprint(file: string): string | undefined {
-    let text: string;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { return undefined; }
-    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, /\.[cm]?[jt]sx$/.test(file) ? ts.LanguageVariant.JSX : ts.LanguageVariant.Standard, text);
-    const hash = createHash('sha1');
-    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) hash.update(scanner.getTokenText()).update('\0');
-    return hash.digest('hex');
+    try { return createHash('sha1').update(fs.readFileSync(file)).digest('hex'); } catch { return undefined; }
 }
 
 /** The key for a file a resolution of another file went through (DeltaGraph.resolvedThrough). */

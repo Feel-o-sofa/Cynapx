@@ -489,7 +489,7 @@ describe('a barrel that many files pass through', () => {
         return count;
     }
 
-    it('more than 200 callers all follow a changed barrel, and a comment in the barrel wakes none', async () => {
+    it('more than 200 callers all follow a changed barrel, and a comment in the barrel wakes its callers once more', async () => {
         write({ 'x.ts': X, 'y.ts': Y, 'index.ts': "export { a } from './x';\n", ...callers(205) }); commit('one');
         const { db, pipeline } = open();
         await pipeline.syncWithGit(dir);
@@ -497,7 +497,7 @@ describe('a barrel that many files pass through', () => {
         write({ 'index.ts': "// one\nexport { a } from './x';\n" }); commit('two');
         await pipeline.syncWithGit(dir);
         const parsed = await parsedBy(pipeline, () => { write({ 'index.ts': "// two\n\nexport { a }   from './x';  // again\n" }); commit('three'); });
-        expect(parsed).toBe(1);
+        expect(parsed).toBeGreaterThan(200); // the text is hashed, not the tokens: a comment counts
         await pipeline.syncWithGit(dir);
         write({ 'index.ts': "export { a } from './y';\n" }); commit('four');
         await pipeline.syncWithGit(dir);
@@ -525,7 +525,7 @@ describe('the code fingerprint of a file is written with its batch', () => {
     const files = { 'x.ts': X, 'y.ts': Y, 'index.ts': "export { a } from './x';\n", 'caller.ts': "import { a } from './index';\nexport function use() { return a(); }\n" };
     const fingerprint = (db: any) => db.prepare("SELECT key, value FROM index_metadata WHERE key LIKE 'codefp:%' ORDER BY key").all();
 
-    it('a full index records it, a comment edit does not wake the caller, and a failed batch leaves the old one', async () => {
+    it('a full index records it, and a failed batch leaves the old one', async () => {
         write(files); commit('one');
         const { db, pipeline } = open();
         await pipeline.syncWithGit(dir);
@@ -534,14 +534,15 @@ describe('the code fingerprint of a file is written with its batch', () => {
 
         write({ 'index.ts': "// note\nexport { a } from './x';\n" }); commit('two');
         await pipeline.syncWithGit(dir);
-        expect(fingerprint(db)).toEqual(first);
+        const second = fingerprint(db);
+        expect(second).not.toEqual(first);
 
         const original = (pipeline as any).recomputeFanMetrics.bind(pipeline);
         (pipeline as any).recomputeFanMetrics = () => { throw new Error('the batch fails after parsing'); };
         write({ 'index.ts': "export { a } from './y';\n" }); commit('three');
         await pipeline.syncWithGit(dir).catch(() => undefined);
         (pipeline as any).recomputeFanMetrics = original;
-        expect(fingerprint(db)).toEqual(first);
+        expect(fingerprint(db)).toEqual(second);
 
         await pipeline.syncWithGit(dir);
         const g = graph(db);
@@ -556,6 +557,32 @@ describe('the code fingerprint of a file is written with its batch', () => {
         git('rm', '-q', 'y.ts'); commit('two');
         await pipeline.syncWithGit(dir);
         expect(fingerprint(db).map((r: any) => r.key).some((k: string) => k.endsWith('/y'))).toBe(false);
+    });
+});
+
+describe('re-exports of mixed kinds, and a namespace import', () => {
+    it('`export *` then `export { fn } from`: the middle file changes, the caller follows', async () => {
+        write({ 'a.ts': 'export function fn() { return 1; }\n', 'c.ts': 'export function fn() { return 2; }\n', 'b2.ts': "export { fn } from './a';\n", 'b1.ts': "export * from './b2';\n",
+            'caller.ts': "import { fn } from './b1';\nexport function use() { return fn(); }\n" });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'b2.ts': "export { fn } from './c';\n" }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('`import * as b; b.fn()`: the barrel changes, the caller follows', async () => {
+        write({ 'a.ts': 'export function fn() { return 1; }\n', 'c.ts': 'export function fn() { return 2; }\n', 'b.ts': "export * from './a';\n",
+            'caller.ts': "import * as b from './b';\nexport function use() { return b.fn(); }\n" });
+        commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'b.ts': "export * from './c';\n" }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#use') && e.includes('c.ts#fn'))).toBe(true);
+        expect(g).toEqual(await fresh());
     });
 });
 

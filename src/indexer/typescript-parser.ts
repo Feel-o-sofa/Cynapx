@@ -102,28 +102,15 @@ function isSymbolDeclaration(declaration: ts.Node): boolean {
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
 }
 
-/** Whether a use of an object's name leaves its properties as they are (see onlyRead). */
-function isReadOnlyUse(name: ts.Identifier): boolean {
-    let use: ts.Node = name;
-    while (ts.isParenthesizedExpression(use.parent) || ts.isNonNullExpression(use.parent) || ts.isAsExpression(use.parent) || ts.isSatisfiesExpression(use.parent)) use = use.parent;
-    const parent = use.parent;
-    if (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) {
-        if (parent.expression !== use) return true;
-        const grand = parent.parent;
-        if (ts.isBinaryExpression(grand) && grand.left === parent && grand.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && grand.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return false;
-        if ((ts.isPrefixUnaryExpression(grand) || ts.isPostfixUnaryExpression(grand)) && (grand.operator === ts.SyntaxKind.PlusPlusToken || grand.operator === ts.SyntaxKind.MinusMinusToken)) return false;
-        if (ts.isDeleteExpression(grand)) return false;
-        // `[hooks.run] = list` and `({ a: hooks.run } = obj)` write too.
-        if (ts.isArrayLiteralExpression(grand) || ts.isPropertyAssignment(grand) || ts.isShorthandPropertyAssignment(grand) || ts.isSpreadElement(grand)) {
-            let up: ts.Node = grand;
-            while (up.parent && (ts.isArrayLiteralExpression(up.parent) || ts.isObjectLiteralExpression(up.parent) || ts.isPropertyAssignment(up.parent) || ts.isSpreadElement(up.parent) || ts.isSpreadAssignment(up.parent))) up = up.parent;
-            if (ts.isBinaryExpression(up.parent) && up.parent.left === up) return false;
-        }
-        return true;
-    }
-    if (ts.isVariableDeclaration(parent)) return parent.initializer === use && ts.isObjectBindingPattern(parent.name);
-    if (ts.isReturnStatement(parent) || ts.isTypeQueryNode(parent) || ts.isExportSpecifier(parent) || ts.isSpreadAssignment(parent) || ts.isExportAssignment(parent)) return true;
-    return false;
+/** Whether an initializer is a module (`await import(x)`, `require(x)`) or `Object.freeze(...)`: what no code can change a property of. */
+function holdsFixedObject(init: ts.Expression): boolean {
+    let e: ts.Expression = init;
+    while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    if (!ts.isCallExpression(e)) return false;
+    if (e.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+    if (ts.isIdentifier(e.expression)) return e.expression.text === 'require';
+    return ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === 'freeze'
+        && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'Object';
 }
 
 /** How many steps a value is followed before giving up. */
@@ -159,8 +146,6 @@ export class TypeScriptParser implements CodeParser {
     private retained: () => number = () => 0;
     // Files the resolutions of the file being parsed went through (see DeltaGraph.resolvedThrough).
     private throughFiles = new Set<string>();
-    // Whether an object constant is only read (see onlyRead), by symbol; symbols live as long as one program.
-    private readOnlyObjects = new WeakMap<ts.Symbol, boolean>();
     /** Files held before a new batch starts a new service; a test lowers it. */
     public maxRetainedFiles = MAX_RETAINED_FILES;
     /** How many times the service was started over (see maxRetainedFiles). */
@@ -1058,24 +1043,35 @@ export class TypeScriptParser implements CodeParser {
         if (!(symbol.flags & ts.SymbolFlags.Alias) || !this.typeChecker) return symbol;
         const target = this.typeChecker.getAliasedSymbol(symbol);
         if (!target.declarations?.length) return symbol;
-        // The modules the name was imported or re-exported through (an `index`
-        // that says `export * from './x'`) are why it reached this file.
-        const final = target.declarations[0].getSourceFile().fileName;
+        this.noteAliasChain(symbol, target.declarations[0].getSourceFile().fileName);
+        return target;
+    }
+
+    /**
+     * The files a name went through to reach `final`: the file of every
+     * declaration in the alias chain (an `export { a } from`), the module each
+     * import or re-export names, and the modules reached from those by any kind
+     * of re-export on the way to `final`.
+     */
+    private noteAliasChain(symbol: ts.Symbol, final: string): void {
+        if (!this.typeChecker) return;
         const seen = new Set<ts.Symbol>();
+        const memo = new Map<string, boolean>();
         for (let step: ts.Symbol | undefined = symbol; step && step.flags & ts.SymbolFlags.Alias && !seen.has(step);
             step = this.typeChecker.getImmediateAliasedSymbol(step)) {
             seen.add(step);
             for (const declaration of step.declarations ?? []) {
+                const own = declaration.getSourceFile().fileName;
+                if (own !== final) this.passThrough(own);
                 const from = ts.findAncestor(declaration, n => ts.isImportDeclaration(n) || ts.isExportDeclaration(n));
                 const specifier = from && (from as ts.ImportDeclaration | ts.ExportDeclaration).moduleSpecifier;
                 const module = specifier && this.typeChecker.getSymbolAtLocation(specifier)?.declarations?.[0];
                 if (module && ts.isSourceFile(module) && module.fileName !== final) {
                     this.passThrough(module.fileName);
-                    this.starChain(module, final, 0, new Set());
+                    this.starChain(module, final, 0, memo);
                 }
             }
         }
-        return target;
     }
 
     /**
@@ -1083,19 +1079,22 @@ export class TypeScriptParser implements CodeParser {
      * module and the file that has the name are not in the alias chain. Notes the
      * ones on a path of `export * from` that ends at that file.
      */
-    private starChain(module: ts.SourceFile, final: string, depth: number, seen: Set<string>): boolean {
+    private starChain(module: ts.SourceFile, final: string, depth: number, memo: Map<string, boolean>): boolean {
         if (module.fileName === final) return true;
-        if (depth > 8 || seen.has(module.fileName) || !this.typeChecker) return false;
-        seen.add(module.fileName);
+        const known = memo.get(module.fileName);
+        if (known !== undefined) return known;
+        if (depth > 12 || !this.typeChecker) return false;
+        memo.set(module.fileName, false); // a cycle ends here; the result below replaces it
         let reaches = false;
         for (const statement of module.statements) {
-            if (!ts.isExportDeclaration(statement) || statement.exportClause || !statement.moduleSpecifier) continue;
+            if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier) continue;
             const target = this.typeChecker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0];
-            if (target && ts.isSourceFile(target) && this.starChain(target, final, depth + 1, seen)) {
+            if (target && ts.isSourceFile(target) && this.starChain(target, final, depth + 1, memo)) {
                 if (target.fileName !== final) this.passThrough(target.fileName);
                 reaches = true;
             }
         }
+        memo.set(module.fileName, reaches);
         return reaches;
     }
 
@@ -1110,6 +1109,12 @@ export class TypeScriptParser implements CodeParser {
         const found = this.typeChecker?.getSymbolAtLocation(callee);
         const symbol = found && this.resolveAlias(found);
         const callSiteLine = sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+        // `import * as b; b.fn()` resolves to fn at once, though the call went through b's module.
+        if (symbol && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+            const ns = this.typeChecker?.getSymbolAtLocation(callee.expression);
+            const finalFile = (symbol.valueDeclaration || symbol.declarations?.[0])?.getSourceFile().fileName;
+            if (ns && ns.flags & ts.SymbolFlags.Alias && finalFile) this.noteAliasChain(ns, finalFile);
+        }
         let namesNode = false;
         if (symbol) {
             const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
@@ -1178,7 +1183,9 @@ export class TypeScriptParser implements CodeParser {
             this.passThrough(declaration.getSourceFile().fileName);
             if (ts.isVariableDeclaration(declaration)) {
                 if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) || !ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
-                if (path.length > 0 && !this.onlyRead(declaration)) return undefined;
+                // A property of an object that a variable holds may have been written anywhere:
+                // only a module (`import()`, `require()`) or a frozen literal keeps its properties.
+                if (path.length > 0 && !holdsFixedObject(declaration.initializer)) return undefined;
                 return this.follow(declaration.initializer, path, depth + 1, active, false);
             }
             if (ts.isBindingElement(declaration)) {
@@ -1262,37 +1269,6 @@ export class TypeScriptParser implements CodeParser {
         } finally {
             active.delete(expr);
         }
-    }
-
-    /**
-     * Whether a `const` that holds an object is only read in its file: a
-     * property read, a destructuring, a `return`, a spread or `typeof`. Writing a
-     * property (`hooks.run = other`, `delete`, `++`), handing the object to a
-     * call (`Object.assign(hooks, ...)`, `install(hooks)`), aliasing it, or any
-     * other use may change what a property holds, so nothing is followed through
-     * it. Writes from other files are not looked for.
-     */
-    private onlyRead(declaration: ts.VariableDeclaration): boolean {
-        const checker = this.typeChecker;
-        if (!checker || !ts.isIdentifier(declaration.name)) return false;
-        const symbol = checker.getSymbolAtLocation(declaration.name);
-        if (!symbol) return false;
-        const known = this.readOnlyObjects.get(symbol);
-        if (known !== undefined) return known;
-        const name = declaration.name.text;
-        let ok = true;
-        const visit = (n: ts.Node): void => {
-            if (!ok) return;
-            if (ts.isIdentifier(n) && n.text === name && n !== declaration.name) {
-                const parent = n.parent;
-                const same = ts.isShorthandPropertyAssignment(parent) ? checker.getShorthandAssignmentValueSymbol(parent) === symbol : checker.getSymbolAtLocation(n) === symbol;
-                if (same && !isReadOnlyUse(n)) { ok = false; return; }
-            }
-            ts.forEachChild(n, visit);
-        };
-        visit(declaration.getSourceFile());
-        this.readOnlyObjects.set(symbol, ok);
-        return ok;
     }
 
     private followObject(literal: ts.ObjectLiteralExpression, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {

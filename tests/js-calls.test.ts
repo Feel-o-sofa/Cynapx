@@ -192,7 +192,7 @@ describe('a call through a property of an object that may hold another function'
         (await parse({ 'main.ts': ends + body }, 'main.ts')).calls.filter(c => /^main\.ts#\w+ -> main\.ts#(fna|fnb)$/.test(c));
 
     it('a plain object, and the object a factory returns once, give the edge', async () => {
-        expect(await callsOf('export function plain() { const obj = { run: fnA }; return obj.run(); }\n')).toEqual(['main.ts#plain -> main.ts#fna']);
+        expect(await callsOf('export function plain() { const obj = { run: fnA }; return obj.run(); }\n')).toEqual([]); // a variable's object may have been written to anywhere
         expect(await callsOf('function make() { return { run: fnA }; }\nexport function viaFactory() { return make().run(); }\n')).toEqual(['main.ts#viafactory -> main.ts#fna']);
     });
 
@@ -213,9 +213,17 @@ describe('a call through a property of an object that may hold another function'
         expect(await callsOf('const hooks = { run: fnA };\nfunction install(h: typeof hooks) { h.run = fnB; }\ninstall(hooks);\nexport function f() { return hooks.run(); }\n')).toEqual([]);
     });
 
-    it('an object only read, destructured or returned keeps its edge', async () => {
-        expect(await callsOf('const hooks = { run: fnA, other: fnB };\nconst copy = hooks.other;\nexport function f() { const { run } = hooks; return run() + hooks.run(); }\n')).toEqual(['main.ts#f -> main.ts#fna', 'main.ts#f -> main.ts#fna']);
-        expect(await callsOf('function make() { const svc = { run: fnA }; return svc; }\nexport function f() { const { run } = make(); return run(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
+    it('an object returned by a factory is followed only at the call itself', async () => {
+        expect(await callsOf('function make() { return { run: fnA }; }\nexport function f() { const { run } = make(); return run(); }\n')).toEqual(['main.ts#f -> main.ts#fna']);
+        expect(await callsOf('function make() { const svc = { run: fnA }; return svc; }\nexport function f() { const { run } = make(); return run(); }\n')).toEqual([]);
+        expect(await callsOf('function make() { return { run: fnA }; }\nexport function f() { const svc = make(); return svc.run(); }\n')).toEqual([]);
+        expect(await callsOf('const hooks = { run: fnA };\nexport function f() { const { run } = hooks; return run(); }\n')).toEqual([]);
+    });
+
+    it('mutations through a nested object, a loop, a method or another file never give an edge', async () => {
+        expect(await callsOf('const hooks = { run: fnA, nested: { go: fnA } };\nhooks.nested.go = fnB;\nexport function f() { return hooks.nested.go(); }\n')).toEqual([]);
+        expect(await callsOf('const hooks = { run: fnA };\nfor (hooks.run of [fnB]) {}\nexport function f() { return hooks.run(); }\n')).toEqual([]);
+        expect(await callsOf('const hooks = { run: fnA, set(this: any) { this.run = fnB; } };\nhooks.set();\nexport function f() { return hooks.run(); }\n')).toEqual([]);
     });
 
     it('a frozen object is the object, and a loop variable over an array of objects is not one of them', async () => {
