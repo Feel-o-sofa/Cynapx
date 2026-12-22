@@ -502,7 +502,7 @@ export class UpdatePipeline {
             }
         }
         // An empty history may be a failed `git log`, which looks the same: not kept.
-        if (headBefore && this.gitService.readHeadSync?.() === headBefore) {
+        if (headBefore && this.historyHead === headBefore && this.gitService.readHeadSync?.() === headBefore) {
             for (const [fp, history] of fetchedNow) if (history.length > 0) this.historyCache.set(fp, history);
         }
         return result;
