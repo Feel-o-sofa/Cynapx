@@ -67,7 +67,10 @@ class Session {
         const found: string[] = [];
         for (const name of names) {
             const { text, isError } = await this.tool('search_symbols', { query: name });
-            if (!isError && JSON.parse(text).length > 0) found.push(name);
+            // A near name of the session's own project is an answer too (the typo search), so look at the names.
+            if (isError) continue;
+            const names = (JSON.parse(text) as { qname: string }[]).map(r => r.qname.toLowerCase());
+            if (names.some(q => q.endsWith(`#${name.toLowerCase()}`))) found.push(name);
         }
         return found;
     }
