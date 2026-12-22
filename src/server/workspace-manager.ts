@@ -186,7 +186,7 @@ export class WorkspaceManager {
         }
 
         ctx.refactorEngine = new RefactoringEngine(graphEngine);
-        ctx.optEngine = new OptimizationEngine(graphEngine);
+        ctx.optEngine = new OptimizationEngine(graphEngine, ctx.projectPath);
         ctx.policyDiscoverer = new PolicyDiscoverer(graphEngine);
 
         return ctx;

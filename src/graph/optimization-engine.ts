@@ -4,6 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import * as fs from 'fs';
+import * as path from 'path';
 import { GraphEngine } from './graph-engine';
 import { CodeNode, OptimizationReport } from '../types';
 
@@ -32,6 +33,38 @@ function countIdentifiers(files: Iterable<string>): Map<string, number> {
     return counts;
 }
 
+/** Source files the indexer has no parser for may still call indexed code (a `.vue` or `.svelte` page calling a `.ts` helper). */
+const SOURCE_EXTENSIONS = new Set([
+    '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.astro', '.html', '.py', '.rb', '.php', '.go', '.rs',
+    '.java', '.kt', '.cs', '.c', '.h', '.cc', '.cpp', '.hpp', '.swift', '.scala', '.lua', '.dart', '.gd', '.sh', '.ps1', '.vbs',
+]);
+const SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', 'venv', '__pycache__', 'coverage']);
+const MAX_UNINDEXED_FILES = 5000;
+
+/** Source files under `root` that are not in `indexed`; skips dot-directories and build output. */
+function listUnindexedSources(root: string, indexed: Set<string>): string[] {
+    const found: string[] = [];
+    const walk = (dir: string): void => {
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const entry of entries) {
+            if (found.length >= MAX_UNINDEXED_FILES) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
+            } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) && !indexed.has(path.resolve(full))) {
+                found.push(full);
+            }
+        }
+    };
+    walk(root);
+    return found;
+}
+
 /** The symbol's own name: the last segment of `file#Type.member`. */
 const ownName = (node: CodeNode) => (node.qualified_name.split('#').pop() ?? '').split('.').pop() ?? '';
 
@@ -39,7 +72,11 @@ const ownName = (node: CodeNode) => (node.qualified_name.split('#').pop() ?? '')
  * OptimizationEngine identifies dead code and opportunities for graph pruning.
  */
 export class OptimizationEngine {
-    constructor(private graphEngine: GraphEngine) {}
+    /**
+     * @param projectRoot when given, source files under it that the index has no
+     *   nodes for are also searched for names, so their calls count as references.
+     */
+    constructor(private graphEngine: GraphEngine, private projectRoot?: string) {}
 
     /**
      * Finds symbols that are likely unused (dead code), classified into three confidence tiers.
@@ -73,7 +110,12 @@ export class OptimizationEngine {
         // file is referenced but never called by name. A candidate whose name
         // occurs anywhere besides its own definition is set aside (#21) —
         // the check an agent would otherwise make with grep before trusting it.
-        const files = (db.prepare('SELECT DISTINCT file_path FROM nodes').all() as { file_path: string }[]).map(r => r.file_path);
+        // Markdown describes code, it does not call it: a function that only the docs mention is still unused.
+        const files = (db.prepare("SELECT DISTINCT file_path FROM nodes WHERE language != 'markdown'").all() as { file_path: string }[]).map(r => r.file_path);
+        if (this.projectRoot) {
+            const indexed = new Set((db.prepare('SELECT DISTINCT file_path FROM nodes').all() as { file_path: string }[]).map(r => path.resolve(r.file_path)));
+            files.push(...listUnindexedSources(this.projectRoot, indexed));
+        }
         const occurrences = countIdentifiers(files);
         const definitions = new Map<string, number>();
         for (const row of db.prepare("SELECT qualified_name FROM nodes WHERE qualified_name LIKE '%#%' AND symbol_type NOT IN ('config_key', 'section')").all() as { qualified_name: string }[]) {
