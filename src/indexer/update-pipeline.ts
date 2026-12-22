@@ -263,6 +263,9 @@ export class UpdatePipeline {
     private writeLock: Promise<void> = Promise.resolve();
     private crossProjectResolver?: CrossProjectResolver;
 
+    /** Histories by file, valid while HEAD is `historyHead` (see prefetchHistories). */
+    private historyCache = new Map<string, any[]>();
+    private historyHead: string | undefined;
     private embeddingRefreshRunning = false;
     private embeddingRefreshAgain = false;
 
@@ -460,11 +463,24 @@ export class UpdatePipeline {
         const result = new Map<string, any[]>();
         if (!this.gitService || filePaths.length === 0) return result;
 
+        // A file's history depends on the commits only, so it is what it was
+        // while HEAD is where it was (the watcher saves one file many times,
+        // and each `git log` is a process, most of an update's time). Tested
+        // before and after the fetch, so a HEAD that moved meanwhile caches nothing.
+        const headBefore = this.gitService.readHeadSync?.();
+        if (headBefore !== this.historyHead) { this.historyCache.clear(); this.historyHead = headBefore; }
+
         // De-duplicate so the same file isn't fetched twice within one batch.
         const unique = Array.from(new Set(filePaths));
+        const missing: string[] = [];
+        for (const fp of unique) {
+            const hit = headBefore ? this.historyCache.get(fp) : undefined;
+            if (hit) result.set(fp, hit); else missing.push(fp);
+        }
         const CHUNK_SIZE = 20;
-        for (let i = 0; i < unique.length; i += CHUNK_SIZE) {
-            const chunk = unique.slice(i, i + CHUNK_SIZE);
+        const fetchedNow: [string, any[]][] = [];
+        for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
+            const chunk = missing.slice(i, i + CHUNK_SIZE);
             const fetched = await Promise.all(
                 chunk.map(fp =>
                     this.gitService!.getHistoryForFile(fp)
@@ -474,7 +490,12 @@ export class UpdatePipeline {
             );
             for (const { filePath, history } of fetched) {
                 result.set(filePath, history);
+                fetchedNow.push([filePath, history]);
             }
+        }
+        // An empty history may be a failed `git log`, which looks the same: not kept.
+        if (headBefore && this.gitService.readHeadSync?.() === headBefore) {
+            for (const [fp, history] of fetchedNow) if (history.length > 0) this.historyCache.set(fp, history);
         }
         return result;
     }
