@@ -365,3 +365,30 @@ describe('review 2 of phase 56: aliases and the names around them', () => {
         expect(out.filter(e => e.includes('#helper'))).toEqual([]);
     });
 });
+
+describe('review 2 of phase 56: what the project declares', () => {
+    const lib = { 'backend/app/services/llm.py': 'def ask():\n    return 1\n' };
+    const caller = 'import sys\nsys.path.insert(0, "backend")\nfrom app.services import llm\n\ndef t():\n    return llm.ask()\n';
+
+    it('the project\'s own name and a tool setting declare nothing', async () => {
+        const out = await calls({ ...lib, 'pyproject.toml': '[project]\nname = "app"\n[tool.pytest.ini_options]\npythonpath = ["backend"]\n', 'tests/test_x.py': caller });
+        expect(out).toContain('tests/test_x.py#t -> backend/app/services/llm.py#ask');
+    });
+
+    it('a distribution imported under another name is still declared', async () => {
+        const out = await calls({
+            'pyproject.toml': '[project]\nname = "x"\ndependencies = [\n  "PyYAML>=6",\n  "google-cloud-storage",\n]\n',
+            'src/yaml/loader.py': 'def load():\n    return 1\n', 'src/google/auth.py': 'def default():\n    return 1\n',
+            'main.py': 'import yaml.loader\nfrom google.auth import default\n\ndef go():\n    yaml.loader.load()\n    return default()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+
+    it('a requirements file in a subfolder declares too', async () => {
+        const out = await calls({
+            'backend/requirements.txt': 'pytest\n', 'tools/pytest/plugin.py': 'def hook():\n    return 1\n',
+            'main.py': 'import pytest.plugin\n\ndef go():\n    return pytest.plugin.hook()\n',
+        });
+        expect(out.filter(e => e.startsWith('main.py'))).toEqual([]);
+    });
+});

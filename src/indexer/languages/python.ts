@@ -149,6 +149,7 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
     if (cached && version !== undefined && cached.version === version) return { root, files: cached.files, declared: cached.declared };
     const files = new Map<string, string[]>();
     let count = 0;
+    const declarations: string[] = [];
     const walk = (dir: string): void => {
         let entries: fs.Dirent[];
         try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -157,6 +158,8 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
+            } else if (entry.isFile() && (/^requirements.*\.txt$/i.test(entry.name) || entry.name === 'pyproject.toml' || (path.basename(dir) === 'requirements' && entry.name.endsWith('.txt')))) {
+                declarations.push(full);
             } else if (entry.isFile() && entry.name.endsWith('.py')) {
                 count++;
                 const stem = entry.name.slice(0, -3);
@@ -167,27 +170,68 @@ function projectModules(absFilePath: string, version: number | undefined): { roo
         }
     };
     walk(root);
-    const declared = declaredPackages(root);
+    const declared = declaredPackages(root, declarations);
     projectFileCache.set(root, { version, files, declared });
     return { root, files, declared };
 }
 
-/** Packages the project says it installs: requirements*.txt lines and the quoted names in pyproject.toml. Normalized like `my-pkg` → `my_pkg`. */
-function declaredPackages(root: string): Set<string> {
+/** Import names that differ from the distribution name (`PyYAML` is imported as `yaml`). Keys are normalized. */
+const IMPORT_NAMES: Record<string, string[]> = {
+    pyyaml: ['yaml'], pillow: ['pil'], beautifulsoup4: ['bs4'], scikit_learn: ['sklearn'], scikit_image: ['skimage'],
+    opencv_python: ['cv2'], opencv_python_headless: ['cv2'], opencv_contrib_python: ['cv2'], python_dateutil: ['dateutil'],
+    pyjwt: ['jwt'], protobuf: ['google'], python_dotenv: ['dotenv'], pymongo: ['bson', 'gridfs'], pycryptodome: ['crypto'],
+    pyserial: ['serial'], setuptools: ['pkg_resources', 'setuptools'], psycopg2_binary: ['psycopg2'], mysqlclient: ['mysqldb'],
+    python_multipart: ['multipart'], pyzmq: ['zmq'], attrs: ['attr', 'attrs'], python_slugify: ['slugify'], pywin32: ['win32api', 'win32con', 'win32com'],
+    ruamel_yaml: ['ruamel'], msgpack_python: ['msgpack'], faiss_cpu: ['faiss'], tensorflow_cpu: ['tensorflow'], python_magic: ['magic'],
+    pyqt5: ['pyqt5'], pyside6: ['pyside6'], discord_py: ['discord'], pytorch_lightning: ['pytorch_lightning'], sentence_transformers: ['sentence_transformers'],
+};
+
+/**
+ * Packages the project says it installs, as the names an `import` uses: the lines of every
+ * requirements*.txt and the dependency tables of every pyproject.toml (not the project's own
+ * name, nor tool settings such as `pythonpath = ["backend"]`). Normalized like `my-pkg` to `my_pkg`;
+ * a `google-*` distribution declares `google`.
+ */
+function declaredPackages(root: string, files: string[]): Set<string> {
     const names = new Set<string>();
     const add = (raw: string) => {
         const m = /^[A-Za-z0-9][A-Za-z0-9_.-]*/.exec(raw.trim());
-        if (m) names.add(m[0].toLowerCase().replace(/[-.]/g, '_'));
+        if (!m) return;
+        const dist = m[0].toLowerCase().replace(/[-.]/g, '_');
+        if (dist === 'python') return;
+        names.add(dist);
+        for (const alias of IMPORT_NAMES[dist] ?? []) names.add(alias);
+        if (dist.startsWith('google_')) names.add('google');
     };
-    try {
-        for (const entry of fs.readdirSync(root)) {
-            if (/^requirements.*\.txt$/i.test(entry)) {
-                for (const line of fs.readFileSync(path.join(root, entry), 'utf8').split(/\r?\n/)) if (!line.trim().startsWith('#') && !line.trim().startsWith('-')) add(line);
-            }
+    for (const file of files) {
+        let text: string;
+        try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+        if (file.endsWith('.txt')) {
+            for (const line of text.split(/\r?\n/)) if (!line.trim().startsWith('#') && !line.trim().startsWith('-')) add(line);
+            continue;
         }
-        const pyproject = path.join(root, 'pyproject.toml');
-        if (fs.existsSync(pyproject)) for (const m of fs.readFileSync(pyproject, 'utf8').matchAll(/["']([A-Za-z0-9][A-Za-z0-9_.-]*)\s*(?:[<>=!~\[;].*?)?["']/g)) add(m[1]);
-    } catch { /* an unreadable file declares nothing */ }
+        let table = '';
+        let inArray = false;
+        for (const raw of text.split(/\r?\n/)) {
+            const line = raw.replace(/(^|\s)#.*$/, '').trim();
+            const header = /^\[\s*([^\]]+?)\s*\]$/.exec(line);
+            if (header && !inArray) { table = header[1]; continue; }
+            const poetry = /^tool\.poetry\.(?:group\.[^.]+\.)?(?:dev-)?dependencies$/.test(table);
+            if (poetry) {
+                const key = /^["']?([A-Za-z0-9][A-Za-z0-9_.-]*)["']?\s*=/.exec(line);
+                if (key) add(key[1]);
+                continue;
+            }
+            const listsRequirements = table === 'dependency-groups' || table === 'project.optional-dependencies'
+                || (table === 'project' && /^(optional-)?dependencies\s*=/.test(line)) || inArray;
+            if (!listsRequirements) continue;
+            if (table === 'project' && !inArray && !/^dependencies\s*=/.test(line)) continue;
+            for (const m of line.matchAll(/["']([A-Za-z0-9][A-Za-z0-9_.-]*)[^"']*["']/g)) add(m[1]);
+            const opens = (line.match(/\[/g) ?? []).length, closes = (line.match(/\]/g) ?? []).length;
+            if (/=\s*\[/.test(line)) inArray = opens > closes;
+            else if (inArray && closes > opens) inArray = false;
+        }
+    }
     return names;
 }
 
