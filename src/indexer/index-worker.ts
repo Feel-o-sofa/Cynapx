@@ -6,6 +6,7 @@
 import { parentPort } from 'worker_threads';
 import { createDefaultParser } from './default-parser';
 import { Logger } from '../utils/logger';
+import { STOP_WORKER } from './worker-messages';
 
 
 const log = new Logger('IndexWorker');
@@ -25,6 +26,8 @@ const compositeParser = createDefaultParser();
 
 if (parentPort) {
     parentPort.on('message', async (message) => {
+        // The pool closes: with no more messages to wait for, the thread ends by itself.
+        if (message === STOP_WORKER) return parentPort!.close();
         const { filePath, commit, version } = message;
         try {
             const delta = await compositeParser.parse(filePath, commit, version);

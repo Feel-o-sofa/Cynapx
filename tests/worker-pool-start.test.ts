@@ -47,6 +47,21 @@ describe('WorkerPool start', () => {
         await pool.dispose();
     });
 
+    it('asks a thread to end when it closes, and cuts off only one that does not', async () => {
+        // Cutting off a thread that loads the native parsers ends the process (exit code 134).
+        const { EventEmitter } = await import('events');
+        const thread = (obeys: boolean) => Object.assign(new EventEmitter(), {
+            cutOff: false,
+            postMessage(message: unknown) { if (message === 'stop' && obeys) setTimeout(() => (this as any).emit('exit', 0), 20); },
+            async terminate() { this.cutOff = true; },
+        });
+        const good = thread(true), stuck = thread(false);
+        const pool = new WorkerPool(2, { warmUpMs: 60_000 });
+        (pool as any).workers = [good, stuck];
+        await pool.dispose();
+        expect([good.cutOff, stuck.cutOff]).toEqual([false, true]);
+    });
+
     it('starts none when it is disposed before the delay ends', async () => {
         const pool = new WorkerPool(2, { warmUpMs: 30 });
         await pool.dispose();

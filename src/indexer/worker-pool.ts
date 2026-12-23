@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { Disposable } from '../types';
 import { Logger } from '../utils/logger';
+import { STOP_WORKER } from './worker-messages';
 
 
 const log = new Logger('WorkerPool');
@@ -16,6 +17,8 @@ const log = new Logger('WorkerPool');
 const TASK_TIMEOUT_MS = 30_000;
 /** How long after construction the worker threads start when no task asked for them sooner. */
 const WARM_UP_MS = 3_000;
+/** How long (ms) a closing pool waits for its threads to end by themselves. Below LifecycleManager's limit for a dispose(). */
+const STOP_TIMEOUT_MS = 3_500;
 
 interface QueueEntry {
     task: any;
@@ -209,6 +212,18 @@ export class WorkerPool implements Disposable {
         worker.postMessage(entry.task);
     }
 
+    /**
+     * Asks a thread to end, and cuts it off only when it does not. A thread that is cut
+     * off while it loads the native parsers takes the whole process down with it.
+     */
+    private stopWorker(worker: Worker): Promise<unknown> {
+        return new Promise(resolve => {
+            const timer = setTimeout(() => resolve(worker.terminate()), STOP_TIMEOUT_MS);
+            worker.once('exit', () => { clearTimeout(timer); resolve(undefined); });
+            worker.postMessage(STOP_WORKER);
+        });
+    }
+
     /** Resolves once the workers have ended: they run native code, which must not be cut off by the process's end. */
     public async dispose(): Promise<void> {
         this._disposed = true;
@@ -233,7 +248,7 @@ export class WorkerPool implements Disposable {
                 }
             }
         }
-        const ended = this.workers.map(worker => worker.terminate());
+        const ended = this.workers.map(worker => this.stopWorker(worker));
         this.workers = [];
         this.freeWorkers = [];
         await Promise.allSettled(ended);
