@@ -583,7 +583,7 @@ describe('module variables', () => {
 describe('a type written with its module', () => {
     const client = 'class Client:\n    def run(self):\n        return 1\n';
     const files = { 'ours/__init__.py': '', 'ours/client.py': client, 'other/__init__.py': 'from .impl import Client\n', 'other/impl.py': client, 'other/client.py': client };
-    const target = async (body: string) => (await calls({ ...files, 'm.py': body })).filter(e => e.startsWith('m.py#go') && e.endsWith('.run')).map(e => e.split(' -> ')[1].split('#')[0]);
+    const target = async (body: string) => (await calls({ ...files, 'm.py': body })).filter(e => /^m\.py#(?:\w+\.)?go /.test(e) && e.endsWith('.run')).map(e => e.split(' -> ')[1].split('#')[0]);
 
     it.each([
         ['another project module of that last name', 'from ours import client\nimport other.client\n\ndef go():\n    c = other.client.Client()\n    return c.run()\n', ['other/client.py']],
@@ -591,6 +591,9 @@ describe('a type written with its module', () => {
         ['the same in an annotation', 'from ours.client import Client\nimport ext.client\n\ndef go(c: ext.client.Client):\n    return c.run()\n', []],
         ['a module imported from its package', 'from ours import client\n\ndef go():\n    c = client.Client()\n    return c.run()\n', ['ours/client.py']],
         ['an alias', 'import ours.client as oc\nimport other.client\n\ndef go(c: oc.Client):\n    return c.run()\n', ['ours/client.py']],
+        ['an alias, in an attribute', 'import ours.client as oc\nimport other.client\n\nclass App:\n    def __init__(self):\n        self.x = oc.Client()\n\n    def go(self, oc):\n        return self.x.run()\n', ['ours/client.py']],
+        ['an alias made in the method that sets the attribute', 'import other.client\n\nclass App:\n    def __init__(self):\n        import ours.client as oc\n        self.x = oc.Client()\n\n    def go(self):\n        return self.x.run()\n', ['ours/client.py']],
+        ['an alias that the inner function shadows', 'def outer():\n    import ours.client as oc\n    c = oc.Client()\n    def go():\n        oc = 1\n        return c.run()\n    return go\n', ['ours/client.py']],
         ['a package that passes the class on', 'import other\nfrom other import Client as C\n\ndef go():\n    c = other.Client()\n    return c.run()\n', ['other/impl.py']],
     ])('%s', async (_name, body, expected) => {
         expect(await target(body)).toEqual(expected);
@@ -612,6 +615,9 @@ describe('the type of a local variable, with functions inside functions', () => 
         ['the inner function has its own', 'def outer():\n    c = A()\n    def inner(c: B):\n        return c.run()\n    return inner\n', 'inner', ['b']],
         ['the inner function has its own of unknown type', 'def outer():\n    c = A()\n    def inner(c):\n        return c.run()\n    return inner\n', 'inner', []],
         ['`nonlocal` in the inner function gives the outer name a second type', 'def outer():\n    c = A()\n    def inner():\n        nonlocal c\n        c = B()\n    inner()\n    return c.run()\n', 'outer', []],
+        ['`nonlocal` further in means the function between', 'def outer(c):\n    def middle():\n        c = B()\n        def inner():\n            nonlocal c\n        return inner\n    return c.run()\n', 'outer', []],
+        ['`nonlocal` over two levels means the outer name', 'def outer():\n    c = A()\n    def middle():\n        nonlocal c\n        def inner():\n            nonlocal c\n            c = B()\n        inner()\n    middle()\n    return c.run()\n', 'outer', []],
+        ['`nonlocal` over a function that does not have the name', 'def outer():\n    c = A()\n    def middle():\n        def inner():\n            nonlocal c\n            c = B()\n        inner()\n    middle()\n    return c.run()\n', 'outer', []],
         ['a comprehension has a variable of that name', 'def outer(c: A, cs):\n    return [c.run() for c in cs]\n', 'outer', []],
         ['a method does not see a name of its class body', 'def outer():\n    c = A()\n    class K:\n        c = B()\n        def go(self):\n            return c.run()\n    return K\n', 'go', ['a']],
     ])('%s', async (_name, body, from, expected) => {

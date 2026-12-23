@@ -216,11 +216,23 @@ function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNod
     const nodes = defNode.descendantsOfType(types);
     if (!OWN_SCOPE.has(defNode.type)) return nodes;
     return nodes.filter(n => {
-        let p = n.parent;
-        while (p && p.id !== defNode.id && !OWN_SCOPE.has(p.type)) p = p.parent;
-        if (!p || p.id === defNode.id) return true;
         const name = n.childForFieldName('left')?.text;
-        return p.descendantsOfType('nonlocal_statement').some(s => s.namedChildren.some(c => c.text === name));
+        let reaches = false; // from the function that assigns, by its `nonlocal`, to the next one outwards that has the name
+        for (let p = n.parent; p && p.id !== defNode.id; p = p.parent) {
+            if (!OWN_SCOPE.has(p.type)) continue;
+            const own = (types: string[]) => p!.descendantsOfType(types).filter(d => {
+                let q = d.parent;
+                while (q && !OWN_SCOPE.has(q.type)) q = q.parent;
+                return q?.id === p!.id;
+            });
+            if (own(['nonlocal_statement']).some(s => s.namedChildren.some(c => c.text === name))) { reaches = true; continue; }
+            if (!reaches) return false;
+            // A function between: it ends here if the name is its own.
+            if (p.type === 'class_definition') continue;
+            if (own(['assignment', 'for_statement']).some(a => a.childForFieldName('left')?.text === name)
+                || p.childForFieldName('parameters')?.descendantsOfType('identifier').some(i => i.text === name)) return false;
+        }
+        return true;
     });
 }
 
@@ -1403,7 +1415,7 @@ export class TreeSitterParser implements CodeParser {
                                 qualifier = typeVarBounds.get(qualifier) ?? qualifier;
                                 // `c = m.Client()` with `import pkg.mod as m`: the class is in `pkg.mod`.
                                 const written = qualifier !== originalQualifier && /^([a-z_]\w*)\.((?:\w+\.)*[A-Z]\w*)$/.exec(qualifier);
-                                const module = written && provider.languageName === 'python' ? aliasedModule(written[1], callerNode) : undefined;
+                                const module = written && provider.languageName === 'python' && scope !== 'expression' ? aliasedModule(written[1], scope) : undefined;
                                 if (written && module) qualifier = `${module}.${written[2]}`;
                             }
                             // Python `import analyze as A`: `A.load()` calls `analyze.load`.
@@ -1428,6 +1440,13 @@ export class TreeSitterParser implements CodeParser {
                                 qualifier = rest.endsWith(')')
                                     ? `${owner?.name ?? 'self'}.${rest}`
                                     : (owner && /^[\w$]+$/.test(rest) ? memberTypesOf(owner.name).get(rest) : undefined) ?? `self.${rest}`;
+                                // `self.x = m.Client()`: `m` is an alias where the attribute is set, whatever this method calls `m`.
+                                const typed = provider.languageName === 'python' ? /^([a-z_]\w*)\.((?:\w+\.)*[A-Z]\w*)$/.exec(qualifier) : null;
+                                if (typed && typed[1] !== 'self') {
+                                    const all = importAliases.filter(a => a.alias === typed[1]), top = all.filter(a => a.scope === null);
+                                    const modules = new Set((top.length > 0 ? top : all).map(a => a.module));
+                                    if (modules.size === 1) qualifier = `${[...modules][0]}.${typed[2]}`;
+                                }
                             }
                         }
                         toQName = `${qualifier}.${callee.name}`;
