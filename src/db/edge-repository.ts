@@ -18,6 +18,8 @@ interface EdgeRow {
 
 /** An edge from another file, identified by its target's name (see getEdgesIntoFile). */
 export interface IncomingFileEdge extends Omit<CodeEdge, 'to_id'> {
+    /** Kept when the edge is put back: the order of a class's bases is that of their edges. */
+    id: number;
     from_file: string;
     to_qname: string;
 }
@@ -58,13 +60,13 @@ export class EdgeRepository {
         this._intoFileStmt = undefined;
     }
 
-    public createEdge(edge: CodeEdge): void {
+    public createEdge(edge: CodeEdge & { id?: number }): void {
         if (!this._insertStmt) {
             this._insertStmt = this.db.prepare(
-                'INSERT INTO edges (from_id, to_id, edge_type, dynamic, call_site_line) VALUES (?, ?, ?, ?, ?)'
+                'INSERT INTO edges (id, from_id, to_id, edge_type, dynamic, call_site_line) VALUES (?, ?, ?, ?, ?, ?)'
             );
         }
-        this._insertStmt.run(edge.from_id, edge.to_id, edge.edge_type, edge.dynamic ? 1 : 0, edge.call_site_line || null);
+        this._insertStmt.run(edge.id ?? null, edge.from_id, edge.to_id, edge.edge_type, edge.dynamic ? 1 : 0, edge.call_site_line || null);
     }
 
     public getAllEdges(): CodeEdge[] {
@@ -153,7 +155,7 @@ export class EdgeRepository {
     public getEdgesIntoFile(filePath: string): IncomingFileEdge[] {
         if (!this._intoFileStmt) {
             this._intoFileStmt = this.db.prepare(
-                `SELECT e.from_id, f.file_path AS from_file, t.qualified_name AS to_qname,
+                `SELECT e.id, e.from_id, f.file_path AS from_file, t.qualified_name AS to_qname,
                         e.edge_type, e.dynamic, e.call_site_line
                  FROM nodes t
                  JOIN edges e ON e.to_id = t.id
@@ -162,6 +164,7 @@ export class EdgeRepository {
             );
         }
         return (this._intoFileStmt.all(filePath) as any[]).map(row => ({
+            id: row.id,
             from_id: row.from_id,
             from_file: row.from_file,
             to_qname: row.to_qname,

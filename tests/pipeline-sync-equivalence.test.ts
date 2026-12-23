@@ -901,6 +901,70 @@ describe('Python packages: what the importers\' subclasses see', () => {
     });
 });
 
+describe('calls through a class whose base changes', () => {
+    const base = (name: string) => `from ab import A, B\n\nclass Base(${name}):\n    pass\n`;
+    const files = {
+        'ab.py': 'class A:\n    def run(self):\n        return 1\n\nclass B:\n    def run(self):\n        return 2\n',
+        'base.py': base('A'), 'caller.py': 'from base import Base\n\ndef go(b: Base):\n    return b.run()\n',
+    };
+    const target = (db: any) => graph(db).edges.filter(e => e.includes('caller.py#go') && e.includes('"calls"')).map(e => /ab\.py#(\w)/.exec(e)?.[1]);
+
+    it('the unchanged caller follows', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['a']);
+        write({ 'base.py': base('B') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['b']);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('also when the process ended before the follow-up: the next start does it, though HEAD has not moved', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'base.py': base('B') }); commit('two');
+        const followUp = (pipeline as any).resolveTypeUsers;
+        (pipeline as any).resolveTypeUsers = async () => {};
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['a']);
+        (pipeline as any).resolveTypeUsers = followUp;
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['b']);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('also when the caller cannot be parsed at first', async () => {
+        write(files); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'base.py': base('B') }); commit('two');
+        const parser = (pipeline as any).parser, original = parser.parse.bind(parser);
+        parser.parse = (file: string, ...rest: unknown[]) => file.endsWith('caller.py') ? Promise.reject(new Error('busy')) : original(file, ...rest);
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['a']);
+        parser.parse = original;
+        await pipeline.syncWithGit(dir);
+        expect(target(db)).toEqual(['b']);
+        expect(graph(db)).toEqual(await fresh());
+    });
+
+    it('the first of two bases stays the first when its file is stored again', async () => {
+        const one = (n: string, v: number) => `class ${n}:\n    def run(self):\n        return ${v}\n`;
+        const caller = (v: number) => `from both import Both\n\ndef go(b: Both):\n    return b.run() + ${v}\n`;
+        write({ 'a.py': one('A', 1), 'b.py': one('B', 1), 'both.py': 'from a import A\nfrom b import B\n\nclass Both(A, B):\n    pass\n', 'caller.py': caller(1) }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'a.py': one('A', 2) }); commit('two');
+        await pipeline.syncWithGit(dir);
+        write({ 'caller.py': caller(2) }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(graph(db).edges.some(e => e.includes('caller.py#go') && e.includes('a.py#a.run'))).toBe(true);
+        expect(graph(db)).toEqual(await fresh());
+    });
+});
+
 describe('Python packages: deletions in the same batch as a change', () => {
     const calls = (db: any) => db.prepare("SELECT COUNT(*) c FROM edges WHERE edge_type = 'calls'").get().c;
 

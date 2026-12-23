@@ -982,7 +982,9 @@ export class UpdatePipeline {
                 const commit = fs.existsSync(file_path) ? this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit : undefined;
                 return commit === undefined ? [] : [{ event: 'MODIFY' as const, file_path, commit }];
             });
-            if ((await this.storeBatch(events, version, undefined, { typeUsers: true })).status !== 'complete') return;
+            const outcome = await this.storeBatch(events, version, undefined, { typeUsers: true });
+            // What could not be parsed stays noted for the next batch or start.
+            if (outcome.status !== 'complete' || outcome.failedFiles.length > 0) return;
         }
         log.warn('Some files that use a class whose base changed were left as they are. Run check_consistency with repair and force to resolve them.');
     }
@@ -1094,6 +1096,7 @@ export class UpdatePipeline {
             this.db.prepare('BEGIN').run();
             if (replaceAll) this.clearIndex();
             if (typeUsers || replaceAll) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(TYPE_USERS);
+            if (typeUsers && failedFiles.length > 0) this.db.prepare('INSERT INTO index_metadata (key, value) VALUES (?, ?)').run(TYPE_USERS, JSON.stringify(failedFiles));
 
             const basesBefore = replaceAll ? undefined : this.basesByClass(results);
             const replacedFiles = new Set(results.filter(r => r.status === 'success').map(r => toCanonical(r.event.file_path)));
@@ -1377,6 +1380,9 @@ export class UpdatePipeline {
         if (full || !lastCommit) return this.rebuild(projectPath);
 
         const currentHead = await this.gitService.getCurrentHead();
+
+        // Left by a process that ended between a batch and its follow-up.
+        await this.resolveTypeUsers(Date.now());
 
         // Already up to date — nothing to do
         // The index is current, but the embeddings may not be: the provider or
@@ -1909,8 +1915,8 @@ export class UpdatePipeline {
 
     /** The bases a stored type has edges to. */
     private storedBasesOf(id: number): (CodeNode | undefined)[] {
-        const rows = this.db.prepare("SELECT to_id AS id FROM edges WHERE from_id = ? AND edge_type IN ('inherits', 'implements') ORDER BY id").all(id) as { id: number }[];
-        return rows.map(r => this.nodeRepo.getNodeById(r.id) ?? undefined);
+        const rows = this.db.prepare("SELECT to_id AS base FROM edges WHERE from_id = ? AND edge_type IN ('inherits', 'implements') ORDER BY id").all(id) as { base: number }[];
+        return rows.map(r => this.nodeRepo.getNodeById(r.base) ?? undefined);
     }
 
     /**
