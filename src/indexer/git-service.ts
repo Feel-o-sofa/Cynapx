@@ -298,32 +298,43 @@ export class GitService {
         const prefix = (await this.git.revparse(['--show-prefix'])).trim();
         const result = new Map<string, FileCommit[]>();
         /** Histories still being collected, by the name the file has at this point of the log. */
-        const wanted = new Map<string, FileCommit[][]>();
-        const follow = (name: string, history: FileCommit[]) => {
+        const wanted = new Map<string, Followed[]>();
+        const follow = (name: string, file: Followed) => {
             const same = wanted.get(name);
-            if (same) same.push(history); else wanted.set(name, [history]);
+            if (same) same.push(file); else wanted.set(name, [file]);
         };
+        /**
+         * Commits before a rename, by the hash of the renaming commit: only there is the file
+         * found under its old name, not on a branch beside it. Grown along the parents, which
+         * the log lists after their children.
+         */
+        const before = new Map<string, Set<string>>();
         for (const file of filePaths) {
             const history: FileCommit[] = [];
             result.set(file, history);
-            follow(path.posix.join(prefix, path.relative(this.basePath, file).replace(/\\/g, '/')), history);
+            follow(path.posix.join(prefix, path.relative(this.basePath, file).replace(/\\/g, '/')), { history });
         }
-        for (const { commit, changes } of parseLog(await this.git.raw(['log', ...LOG_FORMAT, '-M']))) {
-            const moved: [string, FileCommit[][]][] = [];
-            const touch = (name: string): FileCommit[][] => {
-                const open = (wanted.get(name) ?? []).filter(history => history.length < limit);
-                for (const history of open) history.push(commit);
-                return open;
+        for (const { commit, parents, changes } of parseLog(await this.git.raw([...LOG, '-M']))) {
+            for (const commits of before.values()) if (commits.has(commit.hash)) for (const parent of parents) commits.add(parent);
+            const moved: [string, Followed[]][] = [];
+            const touch = (name: string): Followed[] => {
+                const here = (wanted.get(name) ?? []).filter(file => file.history.length < limit && (!file.within || file.within.has(commit.hash)));
+                for (const file of here) file.history.push(commit);
+                return here;
             };
             for (const { name, from } of changes) {
-                const histories = touch(name);
+                const files = touch(name);
                 if (from === undefined) continue;
                 touch(from); // for the older file of that name, the commit is its end
-                wanted.delete(name);
-                moved.push([from, histories]);
+                if (files.length === 0) continue;
+                wanted.set(name, wanted.get(name)!.filter(file => !files.includes(file)));
+                moved.push([from, files]);
             }
             // Only now: two files may have changed names with each other.
-            for (const [from, histories] of moved) for (const history of histories) follow(from, history);
+            if (moved.length === 0) continue;
+            const within = new Set(parents);
+            before.set(commit.hash, within);
+            for (const [from, files] of moved) for (const { history } of files) follow(from, { history, within });
         }
         return result;
     }
@@ -335,13 +346,13 @@ export class GitService {
             let pathspec = `:(literal)${path.relative(this.basePath, filePath).replace(/\\/g, '/')}`;
             let start = 'HEAD';
             for (;;) {
-                const raw = await this.git.raw(['log', ...LOG_FORMAT, '--full-history', '--no-merges', '--no-renames', `-n${limit - history.length}`, start, '--', pathspec]);
+                const raw = await this.git.raw([...LOG, '--full-history', '--no-merges', '--no-renames', `-n${limit - history.length}`, start, '--', pathspec]);
                 let next: { from: string; start: string } | undefined;
                 for (const { commit, changes } of parseLog(raw)) {
                     history.push(commit);
                     // Limited to one path, git shows a rename as an added file.
                     if (history.length >= limit || changes[0]?.status !== 'A') continue;
-                    const [whole] = parseLog(await this.git.raw(['show', ...LOG_FORMAT, '-M', commit.hash]));
+                    const [whole] = parseLog(await this.git.raw([...LOG, '-M', '-n1', commit.hash]));
                     const from = whole?.changes.find(change => change.name === changes[0].name)?.from;
                     if (from !== undefined) { next = { from, start: `${commit.hash}^` }; break; }
                 }
@@ -367,18 +378,25 @@ export interface FileCommit {
 const HISTORY_LIMIT = 5;
 /** From more files than this, one pass over the whole log is cheaper than a process or two per file. */
 const ONE_PASS_FROM = 20;
-/** With -z git does not quote names. The settings named here would change the output. */
-const LOG_FORMAT = ['-z', '--name-status', '--no-show-signature', '--no-color', '--format=%x01%H%x02%aI%x02%aN%x02%s'];
+/** With -z git does not quote names. The settings named here are the user's that would change the output. */
+const LOG = ['-c', 'log.follow=false', '-c', 'log.showRoot=true', '-c', 'diff.relative=false', 'log', '--date-order', '-z', '--name-status',
+    '--no-show-signature', '--no-color', '--format=%x01%H%x02%P%x02%aI%x02%aN%x02%s'];
+
+/** A file on its way back through the log; `within`: the commits it can be in under its present name (all, before a rename). */
+interface Followed {
+    history: FileCommit[];
+    within?: Set<string>;
+}
 
 /** Reads `<commit>\0\n<status>\0<name>\0...`; a rename (`R086`) has the old name before the new one. */
-function parseLog(raw: string): { commit: FileCommit; changes: { status: string; name: string; from?: string }[] }[] {
+function parseLog(raw: string): { commit: FileCommit; parents: string[]; changes: { status: string; name: string; from?: string }[] }[] {
     const commits: ReturnType<typeof parseLog> = [];
     const fields = raw.split('\0');
     for (let i = 0; i < fields.length; i++) {
         const field = fields[i].replace(/^\n+/, '');
         if (field.startsWith('\x01')) {
-            const [hash, date, author, ...message] = field.slice(1).split('\x02');
-            commits.push({ commit: { hash, message: message.join('\x02'), author, date }, changes: [] });
+            const [hash, parents, date, author, ...message] = field.slice(1).split('\x02');
+            commits.push({ commit: { hash, message: message.join('\x02'), author, date }, parents: parents.split(' ').filter(Boolean), changes: [] });
         } else if (field && commits.length > 0) {
             const renamed = /^[RC]\d/.test(field);
             const from = renamed ? fields[++i] : undefined;

@@ -169,6 +169,79 @@ describe('GitService.getHistories', () => {
         expect(await histories(['폴더/한 글.py'])).toEqual({ '폴더/한 글.py': [6, 5, 4, 3, 2].map(i => `"변경" ${i}`) });
     });
 
+    it('does not depend on the user\'s git settings', async () => {
+        write('b.py', body('b')); commitAll('add b');
+        write('copy.py', body('b')); commitAll('copy b');
+        git(root, 'mv', 'b.py', 'c.py'); commitAll('b to c');
+        for (const [key, value] of [['log.follow', 'true'], ['log.showRoot', 'false'], ['log.showSignature', 'true'], ['diff.renames', 'copies'], ['diff.relative', 'true'], ['core.quotePath', 'true']]) git(root, 'config', key, value);
+        expect(await histories(['copy.py', 'c.py', 'a.py'])).toEqual({ 'copy.py': ['copy b'], 'c.py': ['b to c', 'add b'], 'a.py': ['one'] });
+    });
+
+    // Seeds: CYNAPX_HISTORY_FUZZ=1-200 runs others; about 20 at a time stay within the time limit.
+    const [from, to] = (process.env.CYNAPX_HISTORY_FUZZ ?? '1-6').split('-').map(Number);
+    it(`one pass and file by file agree on branches, merges and renames at random (${from}-${to})`, async () => {
+        for (let seed = from; seed <= to; seed++) {
+            const dir = path.join(root, `r${seed}`);
+            const files = randomRepository(dir, seed);
+            const service = new GitService(dir);
+            const paths = files.map(f => path.join(dir, f));
+            const many = await service.getHistories([...paths, ...Array.from({ length: 25 }, (_, i) => path.join(dir, `none${i}`))]);
+            const few = await service.getHistories(paths);
+            for (const file of paths) expect(few.get(file)!.map(c => c.message), `seed ${seed} ${path.basename(file)}`).toEqual(many.get(file)!.map(c => c.message));
+        }
+    });
+
+    /** A repository of about 30 commits on three branches, written with fast-import. Returns the files of HEAD. */
+    function randomRepository(dir: string, seed: number): string[] {
+        let state = seed * 7919;
+        const int = (n: number) => { state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 2147483648 * n); };
+        type Branch = { files: Map<string, string>; tip: number };
+        let mark = 0, serial = 0, out = '';
+        const commit = (branch: string, b: Branch | undefined, files: Map<string, string>, message: string, merged?: number): Branch => {
+            mark++;
+            out += `commit refs/heads/${branch}\nmark :${mark}\ncommitter t <t@t> ${1700000000 + mark * 60} +0000\ndata ${message.length}\n${message}\n`;
+            if (b) out += `from :${b.tip}\n`;
+            if (merged) out += `merge :${merged}\n`;
+            out += 'deleteall\n' + [...files].map(([name, text]) => `M 100644 inline ${name}\ndata ${text.length}\n${text}\n`).join('');
+            return { files, tip: mark };
+        };
+        const fresh = () => { const id = ++serial; return Array.from({ length: 10 }, (_, i) => `file ${id} line ${i} ${id * 31 + i}\n`).join(''); };
+        const branches: Record<string, Branch> = {};
+        branches.main = commit('main', undefined, new Map([['a', fresh()], ['b', fresh()]]), 'root');
+        for (let step = 0; step < 30; step++) {
+            const names = Object.keys(branches), on = names[int(names.length)], b = branches[on];
+            const files = new Map(b.files), have = [...files.keys()], file = have[int(have.length)], other = 'abcdef'[int(6)];
+            const kind = int(10);
+            if (kind === 0 && names.length < 3) { branches[`side${step}`] = commit(`side${step}`, b, files.set(other, fresh()), `${step} branch`); continue; }
+            if (kind <= 2 && names.length > 1) {
+                const with_ = names.filter(n => n !== on)[int(names.length - 1)];
+                for (const [name, text] of branches[with_].files) if (!files.has(name) || int(2)) files.set(name, text);
+                branches[on] = commit(on, b, files, `${step} merge ${with_}`, branches[with_].tip); continue;
+            }
+            if (!file || kind === 3) files.set(other, fresh());
+            else if (kind <= 6) { const text = files.get(file)!; files.delete(file); files.set(other, int(2) ? text : `${text}moved ${step}\n`); }
+            else if (kind === 7 && have.length > 1) files.delete(file);
+            else if (kind === 8) files.set(other, files.get(file)!);
+            else files.set(file, `${files.get(file)}edit ${step}\n`);
+            branches[on] = commit(on, b, files, `${step} on ${on}`);
+        }
+        fs.mkdirSync(dir);
+        git(dir, 'init', '-q');
+        execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, input: out });
+        git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+        return [...branches.main.files.keys()];
+    }
+
+    it('after a rename on one branch, has nothing of the other branch', async () => {
+        const at = (minute: number, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'core.autocrlf=false', ...args],
+            { cwd: root, stdio: 'ignore', env: { ...process.env, GIT_COMMITTER_DATE: `2030-01-01T00:0${minute}:00Z` } });
+        write('x.py', body('x')); git(root, 'add', '-A'); at(1, 'commit', '-qm', 'add x');
+        git(root, 'checkout', '-qb', 'side'); git(root, 'mv', 'x.py', 'z.py'); at(3, 'commit', '-qm', 'x to z on side');
+        git(root, 'checkout', '-q', '-'); git(root, 'mv', 'x.py', 'y.py'); at(2, 'commit', '-qm', 'x to y on main');
+        at(4, 'merge', '-q', '--no-commit', '-s', 'ours', 'side'); git(root, 'checkout', 'side', '--', 'z.py'); at(4, 'commit', '-qm', 'merge');
+        expect(await histories(['y.py', 'z.py'])).toEqual({ 'y.py': ['x to y on main', 'add x'], 'z.py': ['x to z on side', 'add x'] });
+    });
+
     it('has the commits of a merged branch, not the merge', async () => {
         git(root, 'checkout', '-qb', 'side'); write('s.py', 'x = 1\n'); commitAll('on side');
         git(root, 'checkout', '-q', '-'); write('m.py', 'y = 1\n'); commitAll('on main');

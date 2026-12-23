@@ -44,6 +44,8 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
 - **Phase 61, history in one pass**: `GitService.getHistories` reads more than 20 files from one `git log --name-status -M`, fewer
   one by one with the same rules, so an update stores what a full index would. Compared on 4 repositories (about 270
   files): no difference between the two; 2 files differ from `git log --follow`, which had taken a copy for a rename.
+  Before a rename only ancestors of the renaming commit count, so nothing comes from a branch beside it; 108 random
+  repositories agree. Left: the whole log is held in memory; a repository of 100,000 commits would want a stream.
 - **Phase 59, Python module variables**: `pythonModuleVars` keeps a variable only if every binding in the file agrees;
   stored as `pyvars:<file>`. The parser tells which files the caller has the name from (`RawCodeEdge.module_var`), so a
   same-named variable of another imported file is not taken. A variable whose type changes wakes its users like a class
