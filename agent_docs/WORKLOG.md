@@ -40,7 +40,12 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
 
 - **Phase 60, bases**: `inherits` and `implements` targets go through the scope rules of calls (`resolveBase`). Which files
   use a class whose bases changed is known only after storing, so they are noted in the same transaction
-  (`pending_type_users`) and stored in a second one; a crash in between leaves the note for the next batch.
+  (`pending_type_users`) and stored in a second one; a crash in between leaves the note for the next batch or start.
+- **Phase 59, Python module variables**: `pythonModuleVars` keeps a variable only if every binding in the file agrees;
+  stored as `pyvars:<file>`. The parser tells which files the caller has the name from (`RawCodeEdge.module_var`), so a
+  same-named variable of another imported file is not taken. A variable whose type changes wakes its users like a class
+  whose base changes. Not followed: a variable passed on by a plain module (`from b import svc` in `a.py`, then
+  `from a import svc`), only by a package's `__init__.py`.
 
 ## 2026-12-22 — a day of fixes found by use (phases 42 to 52)
 

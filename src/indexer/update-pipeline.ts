@@ -13,7 +13,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, RawCodeEdge, TestSpec } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
@@ -193,6 +193,25 @@ function moduleNames(file: string): string[] {
     return [stem];
 }
 
+/** The imported files that a module qualifier names: `utils`, `a.utils`, and in Python `.utils` for the one beside the caller. */
+function filesOfModule(qualifier: string, callerFile: string, imports: ReadonlySet<string>): string[] {
+    const last = qualifier.slice(qualifier.lastIndexOf('.') + 1).toLowerCase();
+    const named = [...imports].filter(file => moduleNames(file).includes(last));
+    if (!PYTHON_FILE.test(callerFile)) return named;
+    const sibling = /^(\.+)(\w+(?:\.\w+)*)$/.exec(qualifier);
+    if (sibling) {
+        // `from . import utils as u`: the module beside the caller (`..`: one level up).
+        let dir = path.dirname(callerFile);
+        for (let i = 1; i < sibling[1].length; i++) dir = path.dirname(dir);
+        const base = toCanonical(path.join(dir, ...sibling[2].toLowerCase().split('.')));
+        return named.filter(file => file === `${base}.py` || file === `${base}/__init__.py`);
+    }
+    if (!qualifier.includes('.')) return named;
+    // `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
+    const wanted = qualifier.toLowerCase().replace(/\./g, '/');
+    return named.filter(file => file.endsWith(`/${wanted}.py`) || file.endsWith(`/${wanted}/__init__.py`) || file === `${wanted}.py`);
+}
+
 /** What DeltaGraph.importWords of other files may hold for a file: a name of its module, or its path. */
 function importNames(file: string): string[] {
     const canonical = toCanonical(file);
@@ -306,6 +325,8 @@ export class UpdatePipeline {
     private batchBases = new Map<string, string[]>();
     /** Imported files per file, from the batch being stored. */
     private batchImports = new Map<string, Set<string>>();
+    /** Module variables per Python file, from the batch being stored. */
+    private batchModuleVars = new Map<string, Record<string, ModuleVar>>();
     private batchPackageNames = new Map<string, Map<string, Set<string>>>();
     private batchReexports = new Map<string, Record<string, string[]>>();
     private storedImportsCache = new Map<string, Set<string>>();
@@ -885,7 +906,7 @@ export class UpdatePipeline {
      * What other files need of a file's imports, kept in index_metadata:
      * `tsexp:<file>` what a script exports (DeltaGraph.exports), `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
-     * files that exist). Rewritten with the file, dropped with it.
+     * files that exist), and `pyvars:<file>` its module variables (DeltaGraph.moduleVars). Rewritten with the file, dropped with it.
      */
     private replaceImportFacts(filePath: string, delta: DeltaGraph | undefined): void {
         const file = toCanonical(filePath);
@@ -896,6 +917,7 @@ export class UpdatePipeline {
         if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) put(`tsexp:${file}`, delta?.exports?.length ? delta.exports : undefined);
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
+        put(`pyvars:${file}`, delta?.moduleVars);
         put(`pyimp:${file}`, names.size > 0 ? Object.fromEntries([...names].map(([k, v]) => [k, [...v].sort()])) : undefined);
         if (!PACKAGE_INIT.test(file)) return;
         const exports = delta ? this.existingReexports(delta) : {};
@@ -989,8 +1011,8 @@ export class UpdatePipeline {
         log.warn('Some files that use a class whose base changed were left as they are. Run check_consistency with repair and force to resolve them.');
     }
 
-    /** The bases of each class of the batch's files, as the index has them now. */
-    private basesByClass(results: BatchResult[]): Map<string, { file: string; bases: string }> {
+    /** The bases of each class of the batch's files and the type of each module variable, as the index has them now. */
+    private typesByName(results: BatchResult[]): Map<string, { file: string; bases: string }> {
         const rows = this.db.prepare(`
             SELECT f.qualified_name AS type, f.file_path AS file, t.qualified_name AS base FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
@@ -1000,6 +1022,12 @@ export class UpdatePipeline {
             for (const row of rows.all(file) as { type: string; file: string; base: string }[]) {
                 types.set(row.type, { file: row.file, bases: `${types.get(row.type)?.bases ?? ''}\n${row.base}` });
             }
+            if (!PYTHON_FILE.test(file)) continue;
+            const key = toCanonical(file);
+            for (const [name, variable] of Object.entries(this.moduleVarsOf(key))) {
+                const type = this.typeOfModuleVar(key, variable);
+                if (type) types.set(`${key}\0${name}`, { file, bases: type.qualified_name });
+            }
         }
         return types;
     }
@@ -1007,6 +1035,7 @@ export class UpdatePipeline {
     /**
      * Notes the files that may call through a class whose bases are others than before:
      * `b.run()` with `b: Base` leads to a base of Base, which the calling file does not name.
+     * So does `svc.run()` with a module variable `svc` of another file.
      * They are the files with a subclass, and all that import one of these files, also through
      * packages; where a folder is a scope (Java, Go, ...), its files too.
      */
@@ -1022,7 +1051,7 @@ export class UpdatePipeline {
         for (const file of queue) {
             for (const user of this.importersOfFile(file)) {
                 users.add(user);
-                if (PACKAGE_INIT.test(toCanonical(user)) && !walked.has(user)) { walked.add(user); queue.push(user); }
+                if ((PACKAGE_INIT.test(toCanonical(user)) || this.storedFact(`pyvars:${toCanonical(user)}`)) && !walked.has(user)) { walked.add(user); queue.push(user); }
             }
             if (PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e))) continue;
             const folder = path.dirname(file) + path.sep;
@@ -1098,7 +1127,7 @@ export class UpdatePipeline {
             if (typeUsers || replaceAll) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(TYPE_USERS);
             if (typeUsers && failedFiles.length > 0) this.db.prepare('INSERT INTO index_metadata (key, value) VALUES (?, ?)').run(TYPE_USERS, JSON.stringify(failedFiles));
 
-            const basesBefore = replaceAll ? undefined : this.basesByClass(results);
+            const basesBefore = replaceAll ? undefined : this.typesByName(results);
             const replacedFiles = new Set(results.filter(r => r.status === 'success').map(r => toCanonical(r.event.file_path)));
             const incoming: IncomingFileEdge[] = [];
 
@@ -1142,6 +1171,8 @@ export class UpdatePipeline {
             this.batchBases = collectBases(results.flatMap(r => r.status === 'success' ? [r.delta] : []));
             this.batchImports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE'
                 ? [[toCanonical(r.event.file_path), importedFiles(r.delta)] as [string, Set<string>]] : []));
+            this.batchModuleVars = new Map(results.flatMap(r => r.status === 'success' && PYTHON_FILE.test(r.event.file_path)
+                ? [[toCanonical(r.event.file_path), r.event.event === 'DELETE' ? {} : r.delta.moduleVars ?? {}] as [string, Record<string, ModuleVar>]] : []));
             this.batchPackageNames = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PYTHON_FILE.test(r.event.file_path)
                 ? [[toCanonical(r.event.file_path), namesFromPackages(r.delta)] as [string, Map<string, Set<string>>]] : []));
             this.batchReexports = new Map(results.flatMap(r => r.status === 'success' && r.event.event !== 'DELETE' && PACKAGE_INIT.test(toCanonical(r.event.file_path))
@@ -1162,6 +1193,8 @@ export class UpdatePipeline {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
                     for (const key of res.delta.resolvedThrough ?? []) unresolved.add(throughKey(key));
                     for (const name of res.delta.awaitedNames ?? []) unresolved.add(name);
+                    // `svc: Service`: no edge stands for the annotation, and the class may come later.
+                    for (const { type } of Object.values(res.delta.moduleVars ?? {})) if (type) unresolved.add(lastName(type));
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
@@ -1186,7 +1219,7 @@ export class UpdatePipeline {
 
             // Calls through a type lead to its bases. Which files that concerns is known only
             // now; they stay noted until they are done (resolveTypeUsers), also over a crash.
-            if (basesBefore) this.noteTypeUsers(basesBefore, this.basesByClass(results), replacedFiles);
+            if (basesBefore) this.noteTypeUsers(basesBefore, this.typesByName(results), replacedFiles);
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
             // (the triggers already maintained them incrementally).
@@ -1216,6 +1249,7 @@ export class UpdatePipeline {
         } finally {
             this.batchBases = new Map();
             this.batchImports = new Map();
+            this.batchModuleVars = new Map();
             this.batchPackageNames = new Map();
             this.batchReexports = new Map();
             this.storedImportsCache = new Map();
@@ -1237,7 +1271,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'tsexp:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1281,6 +1315,7 @@ export class UpdatePipeline {
 
             this.batchBases = collectBases([delta]);
             this.batchImports = new Map([[toCanonical(filePath), importedFiles(delta)]]);
+            this.batchModuleVars = new Map([[toCanonical(filePath), delta.moduleVars ?? {}]]);
             this.batchPackageNames = new Map([[toCanonical(filePath), namesFromPackages(delta)]]);
             this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), this.existingReexports(delta)]] : []);
             this.storedImportsCache = new Map();
@@ -1312,6 +1347,7 @@ export class UpdatePipeline {
         } finally {
             this.batchBases = new Map();
             this.batchImports = new Map();
+            this.batchModuleVars = new Map();
             this.batchPackageNames = new Map();
             this.batchReexports = new Map();
             this.storedImportsCache = new Map();
@@ -1474,7 +1510,8 @@ export class UpdatePipeline {
 
     private resolveNodeId(edge: any, side: 'from' | 'to', internalMap: Map<string, number>, imports: ReadonlySet<string> = new Set()): number | undefined {
         if (side === 'to' && edge.edge_type === 'calls') {
-            return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports)
+            if (edge.local_receiver) return undefined;
+            return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var)
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
         let qname = side === 'from' ? edge.from_qname : edge.to_qname;
@@ -1633,7 +1670,7 @@ export class UpdatePipeline {
      *   (Go `util.Format`, Rust `util::log`). A variable of unknown type
      *   (`c.configure`) or an expression qualifier is left unresolved.
      */
-    private resolveCallTarget(fromQName: string, target: string, internalMap: Map<string, number>, imports: ReadonlySet<string>): number | undefined {
+    private resolveCallTarget(fromQName: string, target: string, internalMap: Map<string, number>, imports: ReadonlySet<string>, variableIn?: string[]): number | undefined {
         const lookup = (qname: string): number | undefined => {
             const canonical = toCanonical(qname);
             return internalMap.get(canonical) ?? this.nodeRepo.getNodeByQualifiedName(canonical)?.id;
@@ -1677,23 +1714,12 @@ export class UpdatePipeline {
                 }
                 candidates = this.nodeRepo.findNodesBySymbolName(`${last}.${name}`).filter(isCallable);
             } else {
-                for (const file of imports) {
-                    if (!moduleNames(file).includes(last.toLowerCase())) continue;
-                    // Python `a.utils.run()`: the whole dotted path names the file, so `b/utils.py` is not `a.utils`.
-                    const sibling = PYTHON_FILE.test(callerFile) ? /^(\.+)(\w+(?:\.\w+)*)$/.exec(qualifier) : null;
-                    if (sibling) {
-                        // `from . import utils as u`: the module beside the caller (`..`: one level up).
-                        let dir = path.dirname(callerFile);
-                        for (let i = 1; i < sibling[1].length; i++) dir = path.dirname(dir);
-                        const base = toCanonical(path.join(dir, ...sibling[2].toLowerCase().split('.')));
-                        if (!(file === `${base}.py` || file === `${base}/__init__.py`)) continue;
-                    } else if (PYTHON_FILE.test(callerFile) && qualifier.includes('.')) {
-                        const wanted = qualifier.toLowerCase().replace(/\./g, '/');
-                        if (!(file.endsWith(`/${wanted}.py`) || file.endsWith(`/${wanted}/__init__.py`) || file === `${wanted}.py`)) continue;
-                    }
+                for (const file of filesOfModule(qualifier, callerFile, imports)) {
                     const id = lookup(`${file}#${name}`);
                     if (id !== undefined) return id;
                 }
+                const viaVariable = variableIn && this.resolveOnModuleVar(callerFile, qualifier, name, imports, variableIn);
+                if (viaVariable !== undefined) return viaVariable;
                 candidates = [];
             }
         }
@@ -1784,6 +1810,40 @@ export class UpdatePipeline {
         const memberPath = `${type.qualified_name.slice(type.qualified_name.indexOf('#') + 1)}.${member}`;
         return this.nodeRepo.findNodesBySymbolName(memberPath)
             .find(n => isCallable(n) && toCanonical(n.file_path) !== typeFile && this.importsOf(toCanonical(n.file_path)).has(typeFile))?.id;
+    }
+
+    private moduleVarsOf(file: string): Record<string, ModuleVar> {
+        return this.batchModuleVars.get(file) ?? this.storedFact<Record<string, ModuleVar>>(`pyvars:${file}`) ?? {};
+    }
+
+    /** The class of a Python module variable: constructed, declared, or what the called function is annotated to return. */
+    private typeOfModuleVar(file: string, variable: ModuleVar): CodeNode | undefined {
+        const scope = this.importsOf(file);
+        if (variable.type) return this.resolveBase(`${file}#`, variable.type, scope);
+        const result = this.callResult(file, `${variable.call}()`, new Map(), scope, 0);
+        if (!result) return undefined;
+        if ('type' in result) return result.type;
+        const name = returnTypeName(result.declared), home = toCanonical(result.callee.file_path);
+        return name ? this.typeInScope(name, home, this.importsOf(home)) : undefined;
+    }
+
+    /**
+     * `svc.run()` or `m.svc.run()` where `svc` is a module variable of the caller's own file, or
+     * of the file it imports the name from (RawCodeEdge.module_var), or of module `m`: the member of the variable's type.
+     */
+    private resolveOnModuleVar(callerFile: string, qualifier: string, member: string, imports: ReadonlySet<string>, sources: string[]): number | undefined {
+        if (!PYTHON_FILE.test(callerFile)) return undefined;
+        const [, module, name] = /^(?:(.*[^.])\.|(?=\.*\w+$))?\.*(\w+)$/s.exec(qualifier) ?? [];
+        if (!name) return undefined;
+        const has = (file: string) => Object.prototype.hasOwnProperty.call(this.moduleVarsOf(file), name);
+        // The file the name was imported from, or for a package what it passes on under that name.
+        const files = module ? filesOfModule(module, callerFile, imports)
+            : [...this.withPackageExports(new Set(sources), new Map(sources.map(f => [f, new Set([name])])))];
+        const owners = files.filter(f => PYTHON_FILE.test(f) && has(f));
+        if (owners.length !== 1) return undefined;
+        const type = this.typeOfModuleVar(owners[0], this.moduleVarsOf(owners[0])[name]);
+        if (!type || type.id === undefined) return undefined;
+        return this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id ?? this.resolveInherited(type, member, new Set());
     }
 
     /** The class or interface named `name` that the caller sees (see pickInScope). */

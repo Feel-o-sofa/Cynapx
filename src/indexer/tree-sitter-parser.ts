@@ -4,7 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import Parser from 'tree-sitter';
-import { CodeParser, DeltaGraph, RawCodeEdge, LanguageProvider, TestSpec } from './types';
+import { CodeParser, DeltaGraph, RawCodeEdge, LanguageProvider, ModuleVar, TestSpec } from './types';
 import { CodeNode, SymbolType, Visibility } from '../types';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -625,6 +625,87 @@ function boundIdentifiers(target: Parser.SyntaxNode): Parser.SyntaxNode[] {
     return target.namedChildren.flatMap(boundIdentifiers);
 }
 
+/** `Optional[Service]`, `Service | None`, `"Service"`, `pkg.Service` → `Service` / `pkg.Service`; anything else (generics, unions) → undefined. */
+function annotationType(text: string): string | undefined {
+    let t = text.trim().replace(/^["']|["']$/g, '');
+    const optional = /^Optional\[(.+)\]$/s.exec(t);
+    if (optional) t = optional[1].trim();
+    t = t.replace(/\s*\|\s*None$|^None\s*\|\s*/g, '');
+    return /^[A-Za-z_][\w.]*$/.test(t) ? t : undefined;
+}
+
+/**
+ * Python module-level variables with a provable type. Every binding of the name
+ * in the file (module level, a function that declares it `global`) must be `None`
+ * or the same typed value: a constructor or function call (`svc = Service()`,
+ * `svc = make()`) or an annotation (`svc: Service = ...`). Any other binding
+ * (a different call, a loop, an import, a def, `+=`) gives no type. The call is
+ * kept as written; whether it names a class or a function with a return
+ * annotation is decided when it is resolved against the whole index.
+ * `bound` has every name that the module binds other than by an import.
+ */
+function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, ModuleVar>; bound: Set<string> } {
+    const bindings = new Map<string, Array<ModuleVar | 'none' | 'other' | 'import'>>();
+    const bind = (name: string, what: ModuleVar | 'none' | 'other' | 'import') => {
+        const list = bindings.get(name);
+        if (list) list.push(what); else bindings.set(name, [what]);
+    };
+    const nested = (n: Parser.SyntaxNode, types: string[]) => { for (let p = n.parent; p; p = p.parent) if (types.includes(p.type)) return p; return null; };
+    const assignmentValue = (a: Parser.SyntaxNode): ModuleVar | 'none' | 'other' => {
+        const annotation = a.childForFieldName('type');
+        const right = a.childForFieldName('right');
+        if (annotation) {
+            const type = annotationType(annotation.text);
+            return type ? { type } : 'other';
+        }
+        if (!right) return 'other';
+        if (right.type === 'none') return 'none';
+        if (right.type === 'call') {
+            const fn = right.childForFieldName('function')?.text ?? '';
+            return /^[A-Za-z_][\w.]*$/.test(fn) ? { call: fn } : 'other';
+        }
+        return 'other';
+    };
+    const declaredGlobal = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
+        .filter(g => nested(g, ['function_definition']) === fn).flatMap(g => g.namedChildren.map(c => c.text)));
+    for (const a of root.descendantsOfType(['assignment', 'augmented_assignment', 'for_statement', 'named_expression'])) {
+        const fn = nested(a, ['function_definition']);
+        const owner = nested(a, ['function_definition', 'class_definition']);
+        if (owner && owner.type === 'class_definition' && !fn) continue; // a class attribute
+        const left = a.childForFieldName('left') ?? a.childForFieldName('name');
+        const ids = left ? boundIdentifiers(left) : [];
+        const globals = fn ? declaredGlobal(fn) : undefined;
+        for (const id of ids) {
+            if (owner && !(globals?.has(id.text) && nested(a, ['class_definition']) === null)) continue; // a local
+            bind(id.text, a.type === 'assignment' && left?.type === 'identifier' ? assignmentValue(a) : 'other');
+        }
+    }
+    for (const n of root.descendantsOfType(['import_statement', 'import_from_statement', 'function_definition', 'class_definition', 'as_pattern_target'])) {
+        if (nested(n, ['function_definition', 'class_definition'])) continue;
+        if (n.type === 'function_definition' || n.type === 'class_definition') {
+            const name = n.childForFieldName('name')?.text;
+            if (name) bind(name, 'other');
+        } else if (n.type === 'as_pattern_target') {
+            for (const id of boundIdentifiers(n.namedChildren[0])) bind(id.text, 'other');
+        } else {
+            for (let i = 0; i < n.childCount; i++) {
+                const child = n.child(i)!;
+                if (n.type === 'import_from_statement' && n.fieldNameForChild(i) !== 'name') continue;
+                const id = child.type === 'aliased_import' ? child.childForFieldName('alias') : child.type === 'dotted_name' ? child.namedChildren[0] : null;
+                if (id) bind(id.text, 'import');
+            }
+        }
+    }
+    const result: Record<string, ModuleVar> = {};
+    for (const [name, list] of bindings) {
+        const typed = list.filter((b): b is ModuleVar => typeof b !== 'string');
+        if (typed.length === 0 || list.includes('other') || list.includes('import')) continue;
+        if (typed.some(t => t.call !== typed[0].call || t.type !== typed[0].type)) continue;
+        result[name] = typed[0];
+    }
+    return { vars: result, bound: new Set([...bindings].filter(([, list]) => list.some(b => b !== 'import')).map(([name]) => name)) };
+}
+
 function hasErrorAncestor(node: Parser.SyntaxNode): boolean {
     for (let p = node.parent; p; p = p.parent) if (p.type === 'ERROR') return true;
     return false;
@@ -1144,6 +1225,21 @@ export class TreeSitterParser implements CodeParser {
             return names;
         };
 
+        const { vars: moduleVars, bound: moduleOwn } = provider.languageName === 'python' ? pythonModuleVars(tree.rootNode) : { vars: {}, bound: new Set<string>() };
+        /** `[x.run() for x in xs]`, `lambda x: x.run()`: names bound by an expression around the node. */
+        const boundByExpression = (n: Parser.SyntaxNode, name: string): boolean => {
+            for (let p = n.parent; p && p.type !== 'function_definition' && p.type !== 'class_definition'; p = p.parent) {
+                const targets = p.type === 'lambda' ? [p.childForFieldName('parameters')]
+                    : /_comprehension$|^generator_expression$/.test(p.type) ? p.namedChildren.filter(c => c.type === 'for_in_clause').map(c => c.childForFieldName('left')) : [];
+                if (targets.some(t => t && (t.text === name || t.descendantsOfType('identifier').some(i => i.text === name)))) return true;
+            }
+            return false;
+        };
+        /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
+        const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
+        const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
+            .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -1198,6 +1294,7 @@ export class TreeSitterParser implements CodeParser {
                     let localTarget: string | undefined;
                     let toQName = targetName;
                     let freeFallback: string | undefined;
+                    let localReceiver = false, aliased = false, asWritten: string | undefined;
                     if (callee.qualifier === undefined) {
                         if (!isReceiverQualifiedCall(targetNode)) {
                             localTarget = sameSpelling(resolveLocal(callee.name.toLowerCase(), fromQName), callee.name);
@@ -1261,7 +1358,12 @@ export class TreeSitterParser implements CodeParser {
                             // Python `import analyze as A`: `A.load()` calls `analyze.load`.
                             // Not for a name that stands for a type found above: `x: Loader` is a Loader, not an alias `Loader`.
                             const imported = qualifier === originalQualifier && /^[\w$]+$/.test(qualifier) ? aliasedModule(qualifier, callerNode) : undefined;
-                            if (imported) qualifier = imported;
+                            if (imported) { qualifier = imported; aliased = true; }
+                            // Python: a name that the caller, or a function around it, binds is neither a module nor a module variable.
+                            else if (provider.languageName === 'python' && qualifier === originalQualifier && /^[A-Za-z_]\w*$/.test(qualifier)) {
+                                localReceiver = boundByExpression(node, qualifier);
+                                for (let fn = callerNode; fn && !localReceiver; fn = enclosingFunction(fn.parent)) localReceiver = boundNamesOf(fn).has(qualifier) && !globalsOf(fn).has(qualifier);
+                            }
                             // Java `make().configure()`: a bare call in a chain is `this.make()`.
                             if (provider.implicitMemberCalls && owner && /^[\w$]+\(.*\)$/s.test(qualifier)) {
                                 qualifier = `${owner.name}.${qualifier}`;
@@ -1279,6 +1381,7 @@ export class TreeSitterParser implements CodeParser {
                             }
                         }
                         toQName = `${qualifier}.${callee.name}`;
+                        if (aliased || qualifier === originalQualifier) asWritten = qualifier;
                     }
                     edges.push({
                         from_qname: fromQName,
@@ -1286,8 +1389,15 @@ export class TreeSitterParser implements CodeParser {
                         edge_type: 'calls',
                         dynamic: localTarget === undefined,
                         call_site_line: node.startPosition.row + 1,
-                        ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {})
+                        ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {}),
+                        ...(localReceiver && !localTarget ? { local_receiver: true } : {}),
                     });
+                    if (provider.languageName === 'python' && asWritten && !localTarget && !localReceiver && /^\.*\w+(?:\.\w+)*$/.test(asWritten)) {
+                        const head = asWritten.split('.')[0];
+                        let local = !aliased && boundByExpression(node, head);
+                        for (let fn = callerNode; !aliased && fn && !local; fn = enclosingFunction(fn.parent)) local = boundNamesOf(fn).has(head) && !globalsOf(fn).has(head);
+                        if (!local) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
+                    }
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation
                     if (cName.startsWith('import')) {
@@ -1300,6 +1410,18 @@ export class TreeSitterParser implements CodeParser {
                     }
                 }
             }
+        }
+
+        // Where the name comes from is known once every import has been read.
+        for (const { edge, qualifier, aliased } of throughVariable) {
+            const [head, ...rest] = qualifier.split('.');
+            if (!aliased && moduleOwn.has(head)) {
+                if (rest.length === 0 && Object.prototype.hasOwnProperty.call(moduleVars, head)) edge.module_var = [canonicalFilePath];
+                continue;
+            }
+            const sources = edges.filter(e => e.edge_type === 'depends_on' && e.imported_names?.some(n => n === head || n === '*')).map(e => e.to_qname);
+            if (rest.length > 0) edge.module_var = [];
+            else if (sources.length > 0) edge.module_var = [...new Set(sources)];
         }
 
         // P8-1: Language-specific test-spec extraction (behavioral contracts).
@@ -1316,6 +1438,7 @@ export class TreeSitterParser implements CodeParser {
             nodes, edges,
             ...(testSpecs && testSpecs.length > 0 ? { testSpecs } : {}),
             ...(importWords.size > 0 ? { importWords: [...importWords] } : {}),
+            ...(Object.keys(moduleVars).length > 0 ? { moduleVars } : {}),
         };
     }
 

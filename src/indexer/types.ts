@@ -31,6 +31,10 @@ export interface RawCodeEdge {
      * instead: Kotlin `configure()` and `Client()`, a C++ free function.
      */
     free_fallback?: string;
+    /** The call is on a local variable of unknown type (Python): its name must not be taken for a module or a module variable. */
+    local_receiver?: boolean;
+    /** The call may go through a Python module variable: of these files for `v.run()`; empty for `m.v.run()`, where `m` names the file. */
+    module_var?: string[];
     /** Python `from m import a, b`: the names a `depends_on` edge to `m` (or to a module of it) takes; `*` for a wildcard. */
     imported_names?: string[];
 }
@@ -60,6 +64,11 @@ export interface DeltaGraph {
      */
     importWords?: string[];
     /**
+     * Python module-level variables whose type is provable from the file alone
+     * (see pythonModuleVars): `svc = Service()`, `svc: Service = ...`, `svc = make()`.
+     */
+    moduleVars?: Record<string, ModuleVar>;
+    /**
      * Other project files (importPathKey() form) whose code a value was
      * followed through: the factory whose result was called, the constant a
      * value was read from. A change of one of them can move an edge of this
@@ -78,6 +87,12 @@ export interface DeltaGraph {
      * them, and that no edge stands for. When one appears, the file is resolved again.
      */
     awaitedNames?: string[];
+}
+
+/** What a module variable is: the result of calling `call` (a class or a function with a return annotation), or declared `type`. */
+export interface ModuleVar {
+    call?: string;
+    type?: string;
 }
 
 /**

@@ -1060,3 +1060,85 @@ describe('Python packages: deletions in the same batch as a change', () => {
         expect(graph(db)).toEqual(await fresh());
     });
 });
+
+describe('Python module variables, with the importer unchanged', () => {
+    const classes = 'class Alpha:\n    def run(self):\n        return 1\n\nclass Beta:\n    def run(self):\n        return 2\n';
+    const importer = { 'use.py': 'from a import svc\n\ndef go():\n    return svc.run()\n' };
+    const edges = (db: any) => db.prepare(`SELECT t.qualified_name t FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+        WHERE e.edge_type = 'calls' AND f.qualified_name LIKE '%use.py#go'`).all().map((r: any) => r.t.slice(r.t.indexOf('#') + 1));
+    const stored = (db: any) => db.prepare("SELECT key, value FROM index_metadata WHERE key LIKE 'pyvars:%' ORDER BY key").all().map((r: any) => `${r.key.slice(r.key.lastIndexOf('/') + 1)}=${r.value}`);
+    const sameAsFresh = async (db: any) => {
+        const f = open();
+        await f.pipeline.syncWithGit(dir);
+        expect(graph(db)).toEqual(graph(f.db));
+        expect(stored(db)).toEqual(stored(f.db));
+    };
+
+    it('the variable changes type', async () => {
+        write({ ...importer, 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['alpha.run']);
+        write({ 'a.py': `${classes}\nsvc = Beta()\n` }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['beta.run']);
+        await sameAsFresh(db);
+    });
+
+    it('the variable is removed, rebound to something else, and comes back', async () => {
+        write({ ...importer, 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'a.py': `${classes}\nsvc = Alpha()\nsvc = Beta()\n` }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual([]);
+        await sameAsFresh(db);
+        write({ 'a.py': `${classes}\n` }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual([]);
+        write({ 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('four');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['alpha.run']);
+        await sameAsFresh(db);
+    });
+
+    it('the class is renamed and renamed back', async () => {
+        write({ ...importer, 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'a.py': `${classes.replace('class Alpha', 'class Alpha2')}\nsvc = Alpha()\n` }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual([]);
+        await sameAsFresh(db);
+        write({ 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('three');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['alpha.run']);
+        await sameAsFresh(db);
+    });
+
+    it('the variable moves to another file behind a package re-export', async () => {
+        write({
+            'pkg/__init__.py': 'from .a import svc\n',
+            'pkg/a.py': `${classes}\nsvc = Alpha()\n`,
+            'pkg/b.py': `${classes}\n`,
+            'use.py': 'from pkg import svc\n\ndef go():\n    return svc.run()\n',
+        }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['alpha.run']);
+        write({ 'pkg/__init__.py': 'from .b import svc\n', 'pkg/a.py': `${classes}\n`, 'pkg/b.py': `${classes}\nsvc = Beta()\n` }); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(edges(db)).toEqual(['beta.run']);
+        await sameAsFresh(db);
+    });
+
+    it('the importing file is deleted and the variable file with it', async () => {
+        write({ ...importer, 'a.py': `${classes}\nsvc = Alpha()\n` }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        fs.rmSync(path.join(dir, 'a.py')); commit('two');
+        await pipeline.syncWithGit(dir);
+        expect(stored(db)).toEqual([]);
+        await sameAsFresh(db);
+    });
+});

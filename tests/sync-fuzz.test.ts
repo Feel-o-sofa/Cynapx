@@ -135,13 +135,14 @@ const python: Project = {
             let out = '';
             for (let i = 0, n = r.int(3); i < n; i++) {
                 out += r.pick([`from ${any()} import helper\n`, `from ${any()} import M\n`, `from ${any()} import Base\n`, `from ${any()} import *\n`,
-                    'from . import sub\n', 'from .sub import helper\n', 'from pkg import sub\n', 'from .m import M\n', 'from .base import Base\n']);
+                    'from . import sub\n', 'from .sub import helper\n', 'from pkg import sub\n', 'from .m import M\n', 'from .base import Base\n', 'from .base import svc\n', `from ${any()} import svc\n`]);
             }
             return out;
         }
-        if (name === 'pkg/base.py') return `from ${any()} import M\n\nclass Base(M):\n    def other(self):\n        return self.run()\n`;
+        if (name === 'pkg/base.py') return `from ${any()} import M\n\nclass Base(M):\n    def other(self):\n        return self.run()\n` + r.pick(['', '\nsvc = M()\n', '\nsvc = None\n', '\nsvc: M = None\n', '\nsvc: Base = None\n', '\nsvc = Base()\n',
+            '\ndef make() -> M:\n    return M()\n\nsvc = make()\n']);
         if (MODULES.includes(name.slice(0, -3))) {
-            return (r.chance(0.8) ? 'def helper():\n    return 1\n\n' : '') + (r.chance(0.7) ? 'class M:\n    def run(self):\n        return 1\n' : 'x = 1\n');
+            return (r.chance(0.8) ? 'def helper():\n    return 1\n\n' : '') + (r.chance(0.7) ? 'class M:\n    def run(self):\n        return 1\n' : 'x = 1\n') + (r.chance(0.3) ? '\nsvc = M()\n' : '');
         }
         return r.pick([
             `from ${any()} import helper\n\ndef go():\n    return helper()\n`,
@@ -151,6 +152,9 @@ const python: Project = {
             `from ${any()} import Base\n\ndef go(b: Base):\n    return b.run()\n`,
             `from ${any()} import M\n\nclass Mine(M):\n    def go(self):\n        return self.run()\n`,
             `import ${any()} as p\n\ndef go():\n    return p.helper()\n`,
+            `from ${any()} import svc\n\ndef go():\n    return svc.run()\n`,
+            `from ${any()} import svc as s\n\ndef go():\n    return s.run()\n`,
+            `import ${any()} as p\n\ndef go():\n    return p.svc.run()\n`,
             `import ${any()} as p\n\nclass M(p.M):\n    def go(self):\n        return self.run()\n`,
         ]);
     },
@@ -173,7 +177,7 @@ function snapshot(db: any) {
         nodes: all('SELECT qualified_name, symbol_type, fan_in, fan_out FROM nodes'),
         edges: all('SELECT f.qualified_name f, t.qualified_name t, e.edge_type, e.call_site_line l FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id'),
         waiting: all('SELECT name, file_path FROM unresolved_refs'),
-        facts: all("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' OR key LIKE 'pyimp:%' OR key LIKE 'tsexp:%'"),
+        facts: all("SELECT key, value FROM index_metadata WHERE key LIKE 'pyexp:%' OR key LIKE 'pyimp:%' OR key LIKE 'tsexp:%' OR key LIKE 'pyvars:%'"),
     };
 }
 

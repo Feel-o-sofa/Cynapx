@@ -478,3 +478,92 @@ describe('review 3 of phase 56: relative aliases and closures', () => {
         for (const name of ['app', 'dev', 'docs']) expect(await used(toml, name), name).toBe(true);
     });
 });
+
+describe('module variables', () => {
+    const pkg = { 'app/__init__.py': '', 'app/services/__init__.py': '' };
+    const service = 'class OCRService:\n    def recognize(self):\n        return 1\n\nclass Other:\n    def recognize(self):\n        return 2\n\n';
+    const ocr = (tail: string) => ({ ...pkg, 'app/services/ocr.py': service + tail });
+    const use = 'from app.services.ocr import ocr_service\n\ndef handle():\n    return ocr_service.recognize()\n';
+    const RECOGNIZE = 'app/services/ocr.py#ocrservice.recognize';
+    const OTHER = 'app/services/ocr.py#other.recognize';
+
+    it('follows `v = Service()` through `from m import v` and `m.v`', async () => {
+        const out = await calls({
+            ...ocr('ocr_service = OCRService()\n'),
+            'app/routers.py': use,
+            'app/routers2.py': 'from app.services import ocr\n\ndef handle():\n    return ocr.ocr_service.recognize()\n',
+        });
+        expect(out).toContain(`app/routers.py#handle -> ${RECOGNIZE}`);
+        expect(out).toContain(`app/routers2.py#handle -> ${RECOGNIZE}`);
+    });
+
+    it('follows the variable inside its own file and a renamed import', async () => {
+        const out = await calls({
+            ...ocr('ocr_service = OCRService()\n\ndef warm():\n    return ocr_service.recognize()\n'),
+            'app/routers.py': 'from app.services.ocr import ocr_service as svc\n\ndef handle():\n    return svc.recognize()\n',
+        });
+        expect(out).toContain(`app/services/ocr.py#warm -> ${RECOGNIZE}`);
+        expect(out).toContain(`app/routers.py#handle -> ${RECOGNIZE}`);
+    });
+
+    it('takes the type from an annotation and from a function\'s return annotation', async () => {
+        const out = await calls({
+            ...ocr('def make():\n    return unknown()\n\ndef build() -> OCRService:\n    return OCRService()\n\nannotated: OCRService = make()\nbuilt = build()\n'),
+            'app/routers.py': 'from app.services.ocr import annotated, built\n\ndef a():\n    return annotated.recognize()\n\ndef b():\n    return built.recognize()\n',
+        });
+        expect(out).toContain(`app/routers.py#a -> ${RECOGNIZE}`);
+        expect(out).toContain(`app/routers.py#b -> ${RECOGNIZE}`);
+    });
+
+    it('`v = None` beside one typed assignment, also through `global`, is that type', async () => {
+        const out = await calls({
+            ...ocr('ocr_service = None\n\ndef init():\n    global ocr_service\n    ocr_service = OCRService()\n'),
+            'app/routers.py': use,
+        });
+        expect(out).toContain(`app/routers.py#handle -> ${RECOGNIZE}`);
+    });
+
+    it.each([
+        ['module level rebinding to another class', 'ocr_service = OCRService()\nocr_service = Other()\n'],
+        ['a `global` assignment of another class', 'ocr_service = OCRService()\n\ndef init():\n    global ocr_service\n    ocr_service = Other()\n'],
+        ['a call nothing shows the type of', 'ocr_service = unknown()\n'],
+        ['a loop variable of that name', 'ocr_service = OCRService()\nfor ocr_service in []:\n    pass\n'],
+        ['a def of that name', 'ocr_service = OCRService()\n\ndef ocr_service():\n    return 1\n'],
+    ])('gives no type for %s', async (_name, tail) => {
+        const out = await calls({ ...ocr(tail), 'app/routers.py': use });
+        expect(out.filter(e => e.startsWith('app/routers.py') && e.includes('.recognize'))).toEqual([]);
+    });
+
+    it.each([
+        ['another package', 'from ext import ocr_service\n\ndef handle():\n    return ocr_service.recognize()\n'],
+        ['a plain value of this file', 'ocr_service = 5\n\ndef handle():\n    return ocr_service.recognize()\n'],
+        ['a loop at module level', 'for ocr_service in []:\n    ocr_service.recognize()\n'],
+        ['a comprehension', 'def handle():\n    return [ocr_service.recognize() for ocr_service in []]\n'],
+        ['a lambda', 'handle = lambda ocr_service: ocr_service.recognize()\n'],
+        ['another project file, where it is a plain value', 'from app.other import ocr_service\n\ndef handle():\n    return ocr_service.recognize()\n'],
+    ])('is not used when the name comes from %s, though an imported file has a variable of that name', async (_name, body) => {
+        const out = await calls({
+            ...ocr('ocr_service = OCRService()\n'), 'app/other.py': 'ocr_service = 5\n',
+            'app/routers.py': `from app.services.ocr import Other\n${body}`,
+        });
+        expect(out.filter(e => e.startsWith('app/routers.py') && e.includes('.recognize'))).toEqual([]);
+    });
+
+    it('is not used where the caller binds the name itself', async () => {
+        const out = await calls({
+            ...ocr('ocr_service = OCRService()\n'),
+            'app/routers.py': 'from app.services.ocr import ocr_service\n\ndef handle(ocr_service):\n    return ocr_service.recognize()\n\ndef local():\n    ocr_service = make()\n    return ocr_service.recognize()\n\ndef make():\n    return None\n',
+        });
+        expect(out.filter(e => e.includes('.recognize'))).toEqual([]);
+    });
+
+    it('makes no edge when two imported files have a variable of that name', async () => {
+        const out = await calls({
+            ...pkg,
+            'app/services/a.py': 'class A:\n    def go(self):\n        return 1\n\nclient = A()\n',
+            'app/services/b.py': 'class B:\n    def go(self):\n        return 2\n\nclient = B()\n',
+            'app/main.py': 'from app.services import a, b\nfrom app.services.a import client\nfrom app.services.b import client\n\ndef run():\n    return client.go()\n',
+        });
+        expect(out.filter(e => e.includes('.go'))).toEqual([]);
+    });
+});
