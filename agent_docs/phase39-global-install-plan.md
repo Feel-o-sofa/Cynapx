@@ -3,7 +3,7 @@
 Status: DONE on 2026-12-20 (master `cab3f2f`). Requested in hub owner message #368, approved in #380 (inbox #16): channel **master**, and everything under "What needs the owner". Reviewed by gemini. The sections after "Result" are the plan as it was approved.
 
 ## Result
-- Installed in `~/.cynapx/app`, following GitHub `master`. Registered with Claude Code (user scope), Codex, Gemini CLI and agy. In ProjectAnalyzer, Claude Code uses the project's own `.mcp.json` (development source) instead.
+- Installed in `~/.cynapx/app`, following GitHub `master`. Registered with Claude Code (user scope), Codex, Gemini CLI and agy. Since 2026-12-23 also in ProjectAnalyzer: its own `.mcp.json`, which ran the source with tsx and hid the user's registration, is gone (owner's decision; a session had lost the server to the 30 s connection limit).
 - Verified on this PC: an update from GitHub after its CI passed, into an open session, without a failed call; calls from Claude Code and agy in Pixlato; Pixlato and LocalTranslator through the launcher. Codex lists the server, but a call needs the user's approval in an interactive session. Gemini CLI was not tried (its sign-in is refused, charter section 2).
 
 Different from the plan:

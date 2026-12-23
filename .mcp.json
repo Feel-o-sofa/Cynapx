@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "cynapx": {
-      "command": "npx",
-      "args": ["tsx", "src/bootstrap.ts", "--path", "."]
-    }
-  }
-}
