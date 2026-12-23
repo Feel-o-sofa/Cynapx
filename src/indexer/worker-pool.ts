@@ -154,8 +154,8 @@ export class WorkerPool implements Disposable {
         const fIdx = this.freeWorkers.indexOf(worker);
         if (fIdx !== -1) this.freeWorkers.splice(fIdx, 1);
 
-        // Terminate silently — the worker may already be dead
-        worker.terminate().catch(() => { /* ignore */ });
+        // Terminate silently — the worker may already be dead. A closing pool ends its threads itself (stopWorker).
+        if (!this._disposed) worker.terminate().catch(() => { /* ignore */ });
 
         // Reject the task that was running when the failure occurred
         if (active && !active.entry.settled) {
@@ -217,6 +217,7 @@ export class WorkerPool implements Disposable {
      * off while it loads the native parsers takes the whole process down with it.
      */
     private stopWorker(worker: Worker): Promise<unknown> {
+        if (worker.threadId === -1) return Promise.resolve(); // it has ended already
         return new Promise(resolve => {
             const timer = setTimeout(() => resolve(worker.terminate()), STOP_TIMEOUT_MS);
             worker.once('exit', () => { clearTimeout(timer); resolve(undefined); });

@@ -27,9 +27,7 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
   only): any code may write it. Cost on one project with 489 script files: 30 of 32,027 distinct call edges.
 - Measured against an independent checker (Python `ast`): recall 97.6% (LocalTranslator), 100% (Pixlato), 99.2%
   (PleaseCampYourself_01). The 43 sites where the checker named another target are two calls on one line; no wrong edge.
-- Left, all of it older than this batch: an `inherits` edge finds the base class by its name alone, so of two classes of
-  one name either is taken, whatever the file imports; a file that uses a class only as a type is not resolved again when
-  the class's base changes; a function that a plain Python module imports is not found through that module
+- Left, older than this batch: a function that a plain Python module imports is not found through that module
   (`import x as S; S.f()`).
 
 - Left from the reviews of this batch, each rare or a matter of cost: an exported table of more than 2,000 characters
@@ -39,6 +37,10 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
   TypeScript call, which `tests/sync-fuzz.test.ts` would show missing after an upgrade.
 - **Phase 58, start-up**: worker threads start with the first task or after 3 s; a thread that cannot be created fails
   its task, and the next task tries again.
+
+- **Phase 60, bases**: `inherits` and `implements` targets go through the scope rules of calls (`resolveBase`). Which files
+  use a class whose bases changed is known only after storing, so they are noted in the same transaction
+  (`pending_type_users`) and stored in a second one; a crash in between leaves the note for the next batch.
 
 ## 2026-12-22 — a day of fixes found by use (phases 42 to 52)
 

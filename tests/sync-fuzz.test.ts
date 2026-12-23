@@ -124,8 +124,6 @@ const constants = (seed: number): Project => ({
     },
 });
 
-// Left out, since a base class is still found by its name alone, whatever the file imports: two
-// classes of one name, and a class whose base changes while others use it only as a type.
 const PACKAGES = ['pkg', 'pkg/sub', 'pkg/mid'], MODULES = ['pkg/m', 'pkg/sub/n', 'pkg/base'];
 const python: Project = {
     names: [...PACKAGES.map(p => `${p}/__init__.py`), ...MODULES.map(m => `${m}.py`), 'app1.py', 'app2.py', 'pkg/app3.py'],
@@ -141,9 +139,9 @@ const python: Project = {
             }
             return out;
         }
-        if (name === 'pkg/base.py') return `from pkg import M\n\nclass Base(M):\n    def other(self):\n        return self.run()\n`;
+        if (name === 'pkg/base.py') return `from ${any()} import M\n\nclass Base(M):\n    def other(self):\n        return self.run()\n`;
         if (MODULES.includes(name.slice(0, -3))) {
-            return (r.chance(0.8) ? 'def helper():\n    return 1\n\n' : '') + (name === 'pkg/m.py' && r.chance(0.7) ? 'class M:\n    def run(self):\n        return 1\n' : 'x = 1\n');
+            return (r.chance(0.8) ? 'def helper():\n    return 1\n\n' : '') + (r.chance(0.7) ? 'class M:\n    def run(self):\n        return 1\n' : 'x = 1\n');
         }
         return r.pick([
             `from ${any()} import helper\n\ndef go():\n    return helper()\n`,
@@ -153,6 +151,7 @@ const python: Project = {
             `from ${any()} import Base\n\ndef go(b: Base):\n    return b.run()\n`,
             `from ${any()} import M\n\nclass Mine(M):\n    def go(self):\n        return self.run()\n`,
             `import ${any()} as p\n\ndef go():\n    return p.helper()\n`,
+            `import ${any()} as p\n\nclass M(p.M):\n    def go(self):\n        return self.run()\n`,
         ]);
     },
 };

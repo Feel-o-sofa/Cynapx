@@ -65,6 +65,8 @@ const PACKAGE_INIT = /\/__init__\.py$/;
 
 function pickInScope(candidates: CodeNode[], callerFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
     if (candidates.length === 0) return undefined;
+    // Of two in one scope, the same one whatever order the files were stored in.
+    candidates = [...candidates].sort((a, b) => a.qualified_name < b.qualified_name ? -1 : a.qualified_name > b.qualified_name ? 1 : 0);
     const fileOf = (n: CodeNode) => toCanonical(n.file_path);
     const callerDir = path.posix.dirname(callerFile);
     // Python has no package scope: a name is the file's own or imported. A same-named
@@ -127,6 +129,12 @@ function unwrapResultOption(declared: string): string {
     }
     return m[1].trim();
 }
+
+/** In index_metadata: files to resolve again because a type they use has other bases (noteTypeUsers). */
+const TYPE_USERS = 'pending_type_users';
+/** Rounds of that: a chain of classes, each found through the one before. */
+const MAX_TYPE_ROUNDS = 10;
+const INHERITANCE = new Set(['inherits', 'implements']);
 
 /** Base type names per class qname, from parsed `inherits` / `implements` edges. */
 function collectBases(deltas: DeltaGraph[]): Map<string, string[]> {
@@ -737,19 +745,6 @@ export class UpdatePipeline {
             const after = res.status !== 'success' || res.event.event === 'DELETE' ? {} : existingOf(reexportsOf(res.delta), exists);
             if (sorted(before) !== sorted(after)) for (const user of this.packageImporters(key)) have.add(user);
         }
-        // Files whose classes inherit from classes of those, through any chain: `self.on_change()`
-        // of a subclass of an importer's class resolves through the changed export too.
-        for (const file of have) for (const sub of this.subclassFiles(file)) have.add(sub);
-        // Whoever imports a file with a class may use it only as a type (`def go(b: Base): b.run()`),
-        // also through re-exporting packages. No cap: these can all be affected.
-        const queue = [...have].filter(file => this.definesClass(file));
-        const walked = new Set(queue);
-        for (const file of queue) {
-            for (const user of this.importersOfFile(file)) {
-                have.add(user);
-                if (PACKAGE_INIT.test(toCanonical(user)) && !walked.has(user)) { walked.add(user); queue.push(user); }
-            }
-        }
         return [...have];
     }
 
@@ -968,7 +963,77 @@ export class UpdatePipeline {
      */
     public async processBatch(
         events: FileChangeEvent[], version: number, targetCommit?: string,
-        { replaceAll = false }: { replaceAll?: boolean } = {}
+        options: { replaceAll?: boolean } = {}
+    ): Promise<SyncOutcome> {
+        const outcome = await this.storeBatch(events, version, targetCommit, options);
+        if (outcome.status === 'complete') await this.resolveTypeUsers(version);
+        return outcome;
+    }
+
+    /**
+     * Resolves the files again that use a type whose bases changed (noteTypeUsers).
+     * Storing them can change the bases of a class of theirs, so until none is left.
+     */
+    private async resolveTypeUsers(version: number): Promise<void> {
+        for (let round = 0; round < MAX_TYPE_ROUNDS; round++) {
+            const files = this.storedFact<string[]>(TYPE_USERS);
+            if (!files) return;
+            const events = files.flatMap(file_path => {
+                const commit = fs.existsSync(file_path) ? this.nodeRepo.getNodesByFilePath(file_path)[0]?.last_updated_commit : undefined;
+                return commit === undefined ? [] : [{ event: 'MODIFY' as const, file_path, commit }];
+            });
+            if ((await this.storeBatch(events, version, undefined, { typeUsers: true })).status !== 'complete') return;
+        }
+        log.warn('Some files that use a class whose base changed were left as they are. Run check_consistency with repair and force to resolve them.');
+    }
+
+    /** The bases of each class of the batch's files, as the index has them now. */
+    private basesByClass(results: BatchResult[]): Map<string, { file: string; bases: string }> {
+        const rows = this.db.prepare(`
+            SELECT f.qualified_name AS type, f.file_path AS file, t.qualified_name AS base FROM edges e
+            JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+            WHERE f.file_path = ? AND e.edge_type IN ('inherits', 'implements') ORDER BY t.qualified_name`);
+        const types = new Map<string, { file: string; bases: string }>();
+        for (const file of new Set(results.flatMap(r => r.status === 'success' ? this.pathsOf(r.event.file_path) : []))) {
+            for (const row of rows.all(file) as { type: string; file: string; base: string }[]) {
+                types.set(row.type, { file: row.file, bases: `${types.get(row.type)?.bases ?? ''}\n${row.base}` });
+            }
+        }
+        return types;
+    }
+
+    /**
+     * Notes the files that may call through a class whose bases are others than before:
+     * `b.run()` with `b: Base` leads to a base of Base, which the calling file does not name.
+     * They are the files with a subclass, and all that import one of these files, also through
+     * packages; where a folder is a scope (Java, Go, ...), its files too.
+     */
+    private noteTypeUsers(before: Map<string, { file: string; bases: string }>, after: Map<string, { file: string; bases: string }>, stored: ReadonlySet<string>): void {
+        const changed = new Set<string>();
+        for (const [one, other] of [[before, after], [after, before]]) {
+            for (const [type, { file, bases }] of one) if (other.get(type)?.bases !== bases) changed.add(file);
+        }
+        if (changed.size === 0) return;
+        const users = new Set(changed);
+        for (const file of users) for (const sub of this.subclassFiles(file)) users.add(sub);
+        const queue = [...users], walked = new Set(queue);
+        for (const file of queue) {
+            for (const user of this.importersOfFile(file)) {
+                users.add(user);
+                if (PACKAGE_INIT.test(toCanonical(user)) && !walked.has(user)) { walked.add(user); queue.push(user); }
+            }
+            if (PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e))) continue;
+            const folder = path.dirname(file) + path.sep;
+            const near = this.db.prepare("SELECT file_path FROM nodes WHERE symbol_type = 'file' AND substr(file_path, 1, ?) = ?").all(folder.length, folder) as { file_path: string }[];
+            for (const { file_path } of near) if (path.dirname(file_path) + path.sep === folder) users.add(file_path);
+        }
+        const waiting = new Set([...this.storedFact<string[]>(TYPE_USERS) ?? [], ...[...users].filter(f => !stored.has(toCanonical(f)))]);
+        if (waiting.size > 0) this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(TYPE_USERS, JSON.stringify([...waiting]));
+    }
+
+    private async storeBatch(
+        events: FileChangeEvent[], version: number, targetCommit?: string,
+        { replaceAll = false, typeUsers = false }: { replaceAll?: boolean; typeUsers?: boolean } = {}
     ): Promise<SyncOutcome> {
         log.error(`Processing batch of ${events.length} files...`);
         version = this.nextVersion(version);
@@ -1028,7 +1093,9 @@ export class UpdatePipeline {
         try {
             this.db.prepare('BEGIN').run();
             if (replaceAll) this.clearIndex();
+            if (typeUsers || replaceAll) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(TYPE_USERS);
 
+            const basesBefore = replaceAll ? undefined : this.basesByClass(results);
             const replacedFiles = new Set(results.filter(r => r.status === 'success').map(r => toCanonical(r.event.file_path)));
             const incoming: IncomingFileEdge[] = [];
 
@@ -1113,6 +1180,10 @@ export class UpdatePipeline {
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replaceImportFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
             }
+
+            // Calls through a type lead to its bases. Which files that concerns is known only
+            // now; they stay noted until they are done (resolveTypeUsers), also over a crash.
+            if (basesBefore) this.noteTypeUsers(basesBefore, this.basesByClass(results), replacedFiles);
 
             // A-4: reconcile fan_in / fan_out for the batch's changed nodes only
             // (the triggers already maintained them incrementally).
@@ -1401,6 +1472,9 @@ export class UpdatePipeline {
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
         let qname = side === 'from' ? edge.from_qname : edge.to_qname;
+        if (side === 'to' && INHERITANCE.has(edge.edge_type) && !ABSOLUTE_PATH.test(qname)) {
+            return this.resolveBase(edge.from_qname, qname, imports)?.id ?? this.crossProjectResolver?.resolve(qname, toCanonical(qname));
+        }
         let typeHint: string | undefined;
         // `class:Base`, `package:react`. The colon of an absolute path is not a
         // hint: cutting `c:` off made toCanonical() put the drive of
@@ -1725,8 +1799,9 @@ export class UpdatePipeline {
         const typeFile = toCanonical(type.file_path);
         // A base is named in the type's own file, so resolve it from there.
         const scope = this.importsOf(typeFile);
-        for (const baseName of this.baseNamesOf(type)) {
-            const base = this.typeInScope(baseName, typeFile, scope);
+        const written = this.batchBases.get(toCanonical(type.qualified_name));
+        const bases = written ? written.map(text => this.resolveBase(type.qualified_name, text, scope)) : this.storedBasesOf(type.id);
+        for (const base of bases) {
             if (!base) continue;
             const own = this.nodeRepo.getNodeByQualifiedName(toCanonical(`${base.qualified_name}.${member}`))?.id
                 ?? this.outOfLineMember(base, member);
@@ -1758,10 +1833,6 @@ export class UpdatePipeline {
             WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
         this.storedImportsCache.set(file, imports);
         return imports;
-    }
-
-    private definesClass(file: string): boolean {
-        return !!this.db.prepare("SELECT 1 FROM nodes WHERE symbol_type = 'class' AND file_path = ? LIMIT 1").get(file);
     }
 
     /** Files with an `import` edge to `file`. */
@@ -1836,12 +1907,36 @@ export class UpdatePipeline {
         return scope;
     }
 
-    private baseNamesOf(type: CodeNode): string[] {
-        const raw = this.batchBases.get(toCanonical(type.qualified_name))
-            ?? (this.db.prepare(`
-                SELECT t.symbol_name AS name FROM edges e JOIN nodes t ON t.id = e.to_id
-                WHERE e.from_id = ? AND e.edge_type IN ('inherits', 'implements')`).all(type.id) as { name: string }[]).map(r => r.name);
-        // `pkg.Base`, `Base<T>`, `Base[T]` → `Base`
-        return raw.map(b => b.replace(/[<\[].*$/s, '').split(/::|\./).pop() ?? '').filter(Boolean);
+    /** The bases a stored type has edges to. */
+    private storedBasesOf(id: number): (CodeNode | undefined)[] {
+        const rows = this.db.prepare("SELECT to_id AS id FROM edges WHERE from_id = ? AND edge_type IN ('inherits', 'implements') ORDER BY id").all(id) as { id: number }[];
+        return rows.map(r => this.nodeRepo.getNodeById(r.id) ?? undefined);
     }
+
+    /**
+     * The type a base is written as in the type's own file: `Base`, `Base<T>`, `pkg.Base`.
+     * It must be one that the file sees (pickInScope). With a qualifier it must be in an
+     * imported file, the one the qualifier names if there is one: `nn.Module` is not the
+     * project's `Module`, and `class Client(base.Client)` is not its own base.
+     */
+    private resolveBase(typeQName: string, text: string, imports: ReadonlySet<string>): CodeNode | undefined {
+        const exact = text.includes('#') ? this.nodeRepo.getNodeByQualifiedName(toCanonical(text)) : undefined;
+        if (exact) return exact;
+        const file = toCanonical(typeQName.split('#')[0]);
+        const parts = text.replace(/^\w+:(?!:)/, '').replace(/[<\[(].*$/s, '').trim().split(/::|\.|\\/).filter(Boolean);
+        const name = parts.pop();
+        if (!name) return undefined;
+        const types = (named: string) => this.nodeRepo.findNodesBySymbolName(named)
+            .filter(n => (n.symbol_type === 'class' || n.symbol_type === 'interface') && toCanonical(n.qualified_name) !== toCanonical(typeQName));
+        if (parts.length === 0) return pickInScope(types(name), file, imports);
+        const nested = pickInScope(types([...parts, name].join('.')), file, imports);
+        if (nested) return nested;
+        const module = parts[parts.length - 1].toLowerCase();
+        const candidates = types(name), seen = candidates.filter(n => imports.has(toCanonical(n.file_path)));
+        const named = seen.filter(n => moduleNames(toCanonical(n.file_path)).includes(module));
+        if (named.length > 0 || seen.length > 0) return pickInScope(named.length > 0 ? named : seen, file, imports);
+        // Elsewhere a qualifier is a package or a namespace, which files need not import.
+        return PYTHON_FILE.test(file) ? undefined : pickInScope(candidates, file, imports);
+    }
+
 }
