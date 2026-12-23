@@ -527,11 +527,23 @@ describe('module variables', () => {
         ['module level rebinding to another class', 'ocr_service = OCRService()\nocr_service = Other()\n'],
         ['a `global` assignment of another class', 'ocr_service = OCRService()\n\ndef init():\n    global ocr_service\n    ocr_service = Other()\n'],
         ['a call nothing shows the type of', 'ocr_service = unknown()\n'],
+        ['a `global` assignment in a method', 'ocr_service = OCRService()\n\nclass Switch:\n    def swap(self):\n        global ocr_service\n        ocr_service = Other()\n'],
+        ['a `global` import in a function', 'ocr_service = OCRService()\n\ndef swap():\n    global ocr_service\n    from ext import ocr_service\n'],
+        ['a `case` capture of that name', 'ocr_service = OCRService()\nmatch 1:\n    case ocr_service:\n        pass\n'],
         ['a loop variable of that name', 'ocr_service = OCRService()\nfor ocr_service in []:\n    pass\n'],
         ['a def of that name', 'ocr_service = OCRService()\n\ndef ocr_service():\n    return 1\n'],
     ])('gives no type for %s', async (_name, tail) => {
         const out = await calls({ ...ocr(tail), 'app/routers.py': use });
         expect(out.filter(e => e.startsWith('app/routers.py') && e.includes('.recognize'))).toEqual([]);
+    });
+
+    it.each([
+        ['an import in the function with None as its fallback', 'def go():\n    try:\n        import utils\n    except ImportError:\n        utils = None\n    return utils.run()\n', 'go'],
+        ['`global` in a function inside one with a parameter of that name', 'import utils\n\ndef outer(utils):\n    def inner():\n        global utils\n        return utils.run()\n    return inner\n', 'inner'],
+        ['an import in a function inside one with a local of that name', 'def outer():\n    utils = 1\n    def inner():\n        import utils\n        return utils.run()\n    return inner\n', 'inner'],
+    ])('a module is still found through %s', async (_name, body, from) => {
+        const out = await calls({ 'utils.py': 'def run():\n    return 1\n', 'app.py': body });
+        expect(out.filter(e => e.endsWith('utils.py#run') && e.split(' -> ')[0].endsWith(from))).toHaveLength(1);
     });
 
     it.each([

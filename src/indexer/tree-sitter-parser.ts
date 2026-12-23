@@ -646,7 +646,7 @@ function annotationType(text: string): string | undefined {
  */
 function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, ModuleVar>; bound: Set<string> } {
     const bindings = new Map<string, Array<ModuleVar | 'none' | 'other' | 'import'>>();
-    const bind = (name: string, what: ModuleVar | 'none' | 'other' | 'import') => {
+    const bindTo = (name: string, what: ModuleVar | 'none' | 'other' | 'import') => {
         const list = bindings.get(name);
         if (list) list.push(what); else bindings.set(name, [what]);
     };
@@ -676,17 +676,22 @@ function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, Modul
         const ids = left ? boundIdentifiers(left) : [];
         const globals = fn ? declaredGlobal(fn) : undefined;
         for (const id of ids) {
-            if (owner && !(globals?.has(id.text) && nested(a, ['class_definition']) === null)) continue; // a local
-            bind(id.text, a.type === 'assignment' && left?.type === 'identifier' ? assignmentValue(a) : 'other');
+            if (owner && !(owner.type === 'function_definition' && globals?.has(id.text))) continue; // a local
+            bindTo(id.text, a.type === 'assignment' && left?.type === 'identifier' ? assignmentValue(a) : 'other');
         }
     }
-    for (const n of root.descendantsOfType(['import_statement', 'import_from_statement', 'function_definition', 'class_definition', 'as_pattern_target'])) {
-        if (nested(n, ['function_definition', 'class_definition'])) continue;
+    for (const n of root.descendantsOfType(['import_statement', 'import_from_statement', 'function_definition', 'class_definition', 'as_pattern_target', 'case_pattern'])) {
+        const owner = nested(n, ['function_definition', 'class_definition']);
+        const globals = owner?.type === 'function_definition' ? declaredGlobal(owner) : undefined;
+        if (owner && !globals?.size) continue;
+        const bind = (name: string, what: 'other' | 'import') => { if (!owner || globals!.has(name)) bindTo(name, what); };
         if (n.type === 'function_definition' || n.type === 'class_definition') {
             const name = n.childForFieldName('name')?.text;
             if (name) bind(name, 'other');
         } else if (n.type === 'as_pattern_target') {
             for (const id of boundIdentifiers(n.namedChildren[0])) bind(id.text, 'other');
+        } else if (n.type === 'case_pattern') {
+            for (const id of n.descendantsOfType('identifier')) bind(id.text, 'other');
         } else {
             for (let i = 0; i < n.childCount; i++) {
                 const child = n.child(i)!;
@@ -1235,6 +1240,21 @@ export class TreeSitterParser implements CodeParser {
             }
             return false;
         };
+        /** Names that a Python function imports itself. */
+        const importedIn = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType(['import_statement', 'import_from_statement'])
+            .filter(i => enclosingFunction(i.parent)?.id === fn.id)
+            .flatMap(i => i.namedChildren.slice(i.type === 'import_from_statement' ? 1 : 0))
+            .map(c => c.type === 'aliased_import' ? c.childForFieldName('alias')?.text : c.type === 'dotted_name' ? c.namedChildren[0]?.text : undefined));
+        /** Whether a name in a call is a local variable: of the caller, a function around it, or an expression. The nearest scope that has the name decides. */
+        const isLocal = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode | null, name: string): boolean => {
+            if (boundByExpression(call, name)) return true;
+            for (let fn = caller; fn; fn = enclosingFunction(fn.parent)) {
+                // `try: import utils` / `except ImportError: utils = None` is the module.
+                if (globalsOf(fn).has(name) || importedIn(fn).has(name)) return false;
+                if (boundNamesOf(fn).has(name)) return true;
+            }
+            return false;
+        };
         /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
         const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
@@ -1361,8 +1381,7 @@ export class TreeSitterParser implements CodeParser {
                             if (imported) { qualifier = imported; aliased = true; }
                             // Python: a name that the caller, or a function around it, binds is neither a module nor a module variable.
                             else if (provider.languageName === 'python' && qualifier === originalQualifier && /^[A-Za-z_]\w*$/.test(qualifier)) {
-                                localReceiver = boundByExpression(node, qualifier);
-                                for (let fn = callerNode; fn && !localReceiver; fn = enclosingFunction(fn.parent)) localReceiver = boundNamesOf(fn).has(qualifier) && !globalsOf(fn).has(qualifier);
+                                localReceiver = isLocal(node, callerNode, qualifier);
                             }
                             // Java `make().configure()`: a bare call in a chain is `this.make()`.
                             if (provider.implicitMemberCalls && owner && /^[\w$]+\(.*\)$/s.test(qualifier)) {
@@ -1394,9 +1413,7 @@ export class TreeSitterParser implements CodeParser {
                     });
                     if (provider.languageName === 'python' && asWritten && !localTarget && !localReceiver && /^\.*\w+(?:\.\w+)*$/.test(asWritten)) {
                         const head = asWritten.split('.')[0];
-                        let local = !aliased && boundByExpression(node, head);
-                        for (let fn = callerNode; !aliased && fn && !local; fn = enclosingFunction(fn.parent)) local = boundNamesOf(fn).has(head) && !globalsOf(fn).has(head);
-                        if (!local) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
+                        if (aliased || !isLocal(node, callerNode, head)) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
                     }
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation
