@@ -8,26 +8,26 @@ import * as path from 'path';
 import { isTestFilePath } from './languages/test-spec-helpers';
 
 /** Directory segment (lowercase) → inferred architectural layer. Deepest match wins. */
-const DIR_TO_LAYER: Record<string, string> = {
-    db: 'layer:data',
-    repository: 'layer:data',
-    repositories: 'layer:data',
-    models: 'layer:data',
-    server: 'layer:api',
-    api: 'layer:api',
-    routers: 'layer:api',
-    routes: 'layer:api',
-    controllers: 'layer:api',
-    indexer: 'layer:core',
-    engine: 'layer:core',
-    services: 'layer:core',
-    core: 'layer:core',
-    utils: 'layer:utility',
-    shared: 'layer:utility',
-    lib: 'layer:utility',
-    types: 'layer:domain',
-    domain: 'layer:domain',
-};
+const DIR_TO_LAYER: ReadonlyMap<string, string> = new Map([
+    ['db', 'layer:data'],
+    ['repository', 'layer:data'],
+    ['repositories', 'layer:data'],
+    ['models', 'layer:data'],
+    ['server', 'layer:api'],
+    ['api', 'layer:api'],
+    ['routers', 'layer:api'],
+    ['routes', 'layer:api'],
+    ['controllers', 'layer:api'],
+    ['indexer', 'layer:core'],
+    ['engine', 'layer:core'],
+    ['services', 'layer:core'],
+    ['core', 'layer:core'],
+    ['utils', 'layer:utility'],
+    ['shared', 'layer:utility'],
+    ['lib', 'layer:utility'],
+    ['types', 'layer:domain'],
+    ['domain', 'layer:domain'],
+]);
 
 const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__']);
 
@@ -35,9 +35,11 @@ const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__']);
  * Top-level project directories that frequently name a whole deployable
  * component/package in multi-part repos (e.g. `server/` alongside `gui/` or
  * `extension/`, `api/` alongside `web/`) rather than a single architectural
- * layer. Skipped at depth 0 when `projectRoot` is known so shared files like
- * `server/app/config.py` or `server/run.py` are not mis-tagged `layer:api`.
- * Nested layer folders (e.g. `src/server/...`, `server/app/routers/...`) still match.
+ * layer. Skipped only at depth 0 (`i === 0`) when `projectRoot` is known so
+ * shared files like `server/app/config.py` or `server/run.py` are not
+ * mis-tagged `layer:api`. Workspace subpaths such as `packages/server/config.ts`
+ * still match `layer:api` unless overridden via `cynapx.architecture.json`, and
+ * nested layer folders (e.g. `src/server/...`, `server/app/routers/...`) still match.
  */
 const ROOT_CONTAINER_NAMES = new Set(['server', 'api']);
 
@@ -139,7 +141,7 @@ export class StructuralTagger {
         if (!isTest) {
             for (let i = dirParts.length - 1; i >= 0; i--) {
                 if (projectRoot && i === 0 && ROOT_CONTAINER_NAMES.has(dirParts[i])) continue;
-                const layer = DIR_TO_LAYER[dirParts[i]];
+                const layer = DIR_TO_LAYER.get(dirParts[i]);
                 if (layer) {
                     tags.add(layer);
                     break;

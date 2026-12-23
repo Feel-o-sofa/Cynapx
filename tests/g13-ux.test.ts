@@ -208,6 +208,48 @@ describe('G13 (A): get_project_overview layout, inferred layers, README priority
         expect(logIdx).toBeGreaterThan(readmeIdx);
         expect(text).toContain('…');
     });
+
+    it('finds production hotspots even when more than 32 test symbols have higher fan_in', async () => {
+        const testFile = path.join(dir, 'tests', 'helpers.test.ts');
+        const testCanon = toCanonical(testFile);
+        for (let i = 0; i < 40; i++) {
+            nodeRepo.createNode({
+                qualified_name: `${testCanon}#testHelper${i}`,
+                symbol_type: 'function',
+                language: 'typescript',
+                file_path: testFile,
+                start_line: i + 1,
+                end_line: i + 2,
+                visibility: 'public',
+                is_generated: false,
+                last_updated_commit: 'abc',
+                version: 1,
+                fan_in: 100 + i,
+            });
+        }
+        const prodFile = path.join(dir, 'src', 'core', 'engine.ts');
+        const prodCanon = toCanonical(prodFile);
+        nodeRepo.createNode({
+            qualified_name: `${prodCanon}#runEngine`,
+            symbol_type: 'function',
+            language: 'typescript',
+            file_path: prodFile,
+            start_line: 1,
+            end_line: 20,
+            visibility: 'public',
+            is_generated: false,
+            last_updated_commit: 'abc',
+            version: 1,
+            fan_in: 5,
+        });
+
+        const res = await executeTool('get_project_overview', {}, deps);
+        expect(res.isError).toBeUndefined();
+        const text = res.content[0].text;
+        expect(text).toContain('## Most-Referenced Symbols');
+        expect(text).toContain('#runEngine');
+        expect(text).not.toContain('#testHelper');
+    });
 });
 
 describe('G13 (B): StructuralTagger relative deepest-dir layer tagging and re_tag_project parity', () => {
@@ -239,6 +281,14 @@ describe('G13 (B): StructuralTagger relative deepest-dir layer tagging and re_ta
         expect(StructuralTagger.tagNode(makeNode('server/tests/test_config.py', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
         expect(StructuralTagger.tagNode(makeNode('src/server/foo.test.ts', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
         expect(StructuralTagger.tagNode(makeNode('tests/setup/helper.ts', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+
+        // Object.prototype keys like "constructor" or "toString" must never leak as tags
+        const ctorTags = StructuralTagger.tagNode(makeNode('src/constructor/a.ts'), projectRoot);
+        expect(ctorTags.every(t => typeof t === 'string')).toBe(true);
+        expect(ctorTags.filter(t => t.startsWith('layer:'))).toEqual([]);
+        const toStrTags = StructuralTagger.tagNode(makeNode('src/toString/b.ts'), projectRoot);
+        expect(toStrTags.every(t => typeof t === 'string')).toBe(true);
+        expect(toStrTags.filter(t => t.startsWith('layer:'))).toEqual([]);
     });
 
     it('produces identical tags between incremental update (applyDelta) and re_tag_project (reTagAll)', async () => {

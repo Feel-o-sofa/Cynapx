@@ -83,14 +83,14 @@ export const getProjectOverviewHandler: ToolHandler = {
 
         // 3b. Directory layout (always shown, top 8 buckets up to depth 2)
         const layoutRows = db.prepare(
-            "SELECT file_path, symbol_type FROM nodes WHERE symbol_type != 'section'"
-        ).all() as { file_path: string; symbol_type: string }[];
+            "SELECT file_path, SUM(CASE WHEN symbol_type = 'file' THEN 1 ELSE 0 END) as files, SUM(CASE WHEN symbol_type != 'file' THEN 1 ELSE 0 END) as symbols FROM nodes WHERE symbol_type != 'section' GROUP BY file_path"
+        ).all() as { file_path: string; files: number; symbols: number }[];
         const dirStats = new Map<string, { files: number; symbols: number }>();
         for (const row of layoutRows) {
             const bucket = dirBucket(row.file_path, ctx.projectPath);
             const stat = dirStats.get(bucket) ?? { files: 0, symbols: 0 };
-            if (row.symbol_type === 'file') stat.files++;
-            else stat.symbols++;
+            stat.files += row.files;
+            stat.symbols += row.symbols;
             dirStats.set(bucket, stat);
         }
         const topDirs = Array.from(dirStats.entries())
@@ -119,11 +119,16 @@ export const getProjectOverviewHandler: ToolHandler = {
             "SELECT qualified_name, symbol_type FROM nodes WHERE tags LIKE '%trait:entrypoint%' LIMIT 10"
         ).all() as { qualified_name: string; symbol_type: string }[];
 
-        // 6. Top hotspots (highest fan_in, excluding test files)
-        const hotspotCandidates = db.prepare(
-            "SELECT qualified_name, symbol_type, file_path, fan_in FROM nodes WHERE fan_in > 0 AND symbol_type NOT IN ('file','section') ORDER BY fan_in DESC LIMIT 32"
-        ).all() as { qualified_name: string; symbol_type: string; file_path: string; fan_in: number }[];
-        const hotspots = hotspotCandidates.filter(r => !isTestFilePath(r.file_path)).slice(0, 8);
+        // 6. Top hotspots (highest fan_in, excluding test files; iterate until 8 found)
+        const hotspots: { qualified_name: string; symbol_type: string; file_path: string; fan_in: number }[] = [];
+        const hotspotStmt = db.prepare(
+            "SELECT qualified_name, symbol_type, file_path, fan_in FROM nodes WHERE fan_in > 0 AND symbol_type NOT IN ('file','section') ORDER BY fan_in DESC"
+        );
+        for (const row of hotspotStmt.iterate() as IterableIterator<{ qualified_name: string; symbol_type: string; file_path: string; fan_in: number }>) {
+            if (isTestFilePath(row.file_path)) continue;
+            hotspots.push(row);
+            if (hotspots.length >= 8) break;
+        }
 
         // 7. Clusters
         let clusterInfo = '';
@@ -138,15 +143,28 @@ export const getProjectOverviewHandler: ToolHandler = {
             }
         }
 
-        // 8. Documentation sections from markdown (README* prioritized, with file source)
-        const rawDocSections = db.prepare(
-            "SELECT file_path, signature, docstring FROM nodes WHERE symbol_type = 'section' AND language = 'markdown' AND signature IS NOT NULL ORDER BY qualified_name"
-        ).all() as { file_path: string; signature: string; docstring: string | null }[];
+        // 8. Documentation sections from markdown (README* prioritized, fetch docstrings only for chosen sections)
+        const docMeta = db.prepare(
+            "SELECT id, file_path, signature FROM nodes WHERE symbol_type = 'section' AND language = 'markdown' AND signature IS NOT NULL ORDER BY qualified_name"
+        ).all() as { id: number; file_path: string; signature: string }[];
         const isReadme = (fp: string) => /^readme(\b|[._-])/i.test(path.basename(fp));
-        const docSections = [
-            ...rawDocSections.filter(s => isReadme(s.file_path)),
-            ...rawDocSections.filter(s => !isReadme(s.file_path)),
+        const chosenDocs = [
+            ...docMeta.filter(s => isReadme(s.file_path)),
+            ...docMeta.filter(s => !isReadme(s.file_path)),
         ].slice(0, MAX_DOC_SECTIONS);
+        const docById = new Map<number, string | null>();
+        if (chosenDocs.length > 0) {
+            const placeholders = chosenDocs.map(() => '?').join(',');
+            const docRows = db.prepare(
+                `SELECT id, docstring FROM nodes WHERE id IN (${placeholders})`
+            ).all(...chosenDocs.map(d => d.id)) as { id: number; docstring: string | null }[];
+            for (const r of docRows) docById.set(r.id, r.docstring);
+        }
+        const docSections = chosenDocs.map(d => ({
+            file_path: d.file_path,
+            signature: d.signature,
+            docstring: docById.get(d.id) ?? null,
+        }));
 
         // Compose the briefing
         const lines: string[] = ['# Project Overview\n'];
