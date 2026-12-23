@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { GraphEngine } from './graph-engine';
 import { CodeNode, OptimizationReport } from '../types';
+import { toCanonical } from '../utils/paths';
 
 /** Files larger than this are not scanned for name references (generated bundles, data dumps). */
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
@@ -56,7 +57,7 @@ function listUnindexedSources(root: string, indexed: Set<string>): string[] {
             const full = path.join(dir, entry.name);
             if (entry.isDirectory()) {
                 if (!entry.name.startsWith('.') && !SKIPPED_DIRS.has(entry.name)) walk(full);
-            } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) && !indexed.has(path.resolve(full))) {
+            } else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase()) && !indexed.has(toCanonical(full))) {
                 found.push(full);
             }
         }
@@ -113,7 +114,7 @@ export class OptimizationEngine {
         // Markdown describes code, it does not call it: a function that only the docs mention is still unused.
         const files = (db.prepare("SELECT DISTINCT file_path FROM nodes WHERE language != 'markdown'").all() as { file_path: string }[]).map(r => r.file_path);
         if (this.projectRoot) {
-            const indexed = new Set((db.prepare('SELECT DISTINCT file_path FROM nodes').all() as { file_path: string }[]).map(r => path.resolve(r.file_path)));
+            const indexed = new Set((db.prepare('SELECT DISTINCT file_path FROM nodes').all() as { file_path: string }[]).map(r => toCanonical(r.file_path)));
             files.push(...listUnindexedSources(this.projectRoot, indexed));
         }
         const occurrences = countIdentifiers(files);

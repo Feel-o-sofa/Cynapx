@@ -5,6 +5,43 @@
  */
 import { CodeNode } from '../types';
 import * as path from 'path';
+import { isTestFilePath } from './languages/test-spec-helpers';
+
+/** Directory segment (lowercase) → inferred architectural layer. Deepest match wins. */
+const DIR_TO_LAYER: ReadonlyMap<string, string> = new Map([
+    ['db', 'layer:data'],
+    ['repository', 'layer:data'],
+    ['repositories', 'layer:data'],
+    ['models', 'layer:data'],
+    ['server', 'layer:api'],
+    ['api', 'layer:api'],
+    ['routers', 'layer:api'],
+    ['routes', 'layer:api'],
+    ['controllers', 'layer:api'],
+    ['indexer', 'layer:core'],
+    ['engine', 'layer:core'],
+    ['services', 'layer:core'],
+    ['core', 'layer:core'],
+    ['utils', 'layer:utility'],
+    ['shared', 'layer:utility'],
+    ['lib', 'layer:utility'],
+    ['types', 'layer:domain'],
+    ['domain', 'layer:domain'],
+]);
+
+const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__']);
+
+/**
+ * Top-level project directories that frequently name a whole deployable
+ * component/package in multi-part repos (e.g. `server/` alongside `gui/` or
+ * `extension/`, `api/` alongside `web/`) rather than a single architectural
+ * layer. Skipped only at depth 0 (`i === 0`) when `projectRoot` is known so
+ * shared files like `server/app/config.py` or `server/run.py` are not
+ * mis-tagged `layer:api`. Workspace subpaths such as `packages/server/config.ts`
+ * still match `layer:api` unless overridden via `cynapx.architecture.json`, and
+ * nested layer folders (e.g. `src/server/...`, `server/app/routers/...`) still match.
+ */
+const ROOT_CONTAINER_NAMES = new Set(['server', 'api']);
 
 /**
  * StructuralTagger extracts physical and structural characteristics of symbols.
@@ -79,17 +116,38 @@ export class StructuralTagger {
 
     /**
      * Extracts and assigns baseline tags to a node based on its properties.
+     * When `projectRoot` is given, layer detection inspects only path segments
+     * beneath `projectRoot` (so parent workspace directories never leak in).
+     * Deepest matching directory wins; test files receive no `layer:*` tag.
      */
-    public static tagNode(node: CodeNode): string[] {
-        const tags: Set<string> = new Set(node.tags || []);
+    public static tagNode(node: CodeNode, projectRoot?: string): string[] {
+        // Recompute layer:* from scratch so re_tag_project matches fresh/incremental indexing.
+        const tags: Set<string> = new Set((node.tags || []).filter(t => !t.startsWith('layer:')));
 
-        // 1. Layer Detection (based on directory structure)
-        const parts = node.file_path.toLowerCase().split(/[\\/]/);
-        if (parts.includes('db') || parts.includes('repository')) tags.add('layer:data');
-        if (parts.includes('server') || parts.includes('api')) tags.add('layer:api');
-        if (parts.includes('indexer') || parts.includes('engine')) tags.add('layer:core');
-        if (parts.includes('utils') || parts.includes('shared')) tags.add('layer:utility');
-        if (parts.includes('types') || parts.includes('domain')) tags.add('layer:domain');
+        // 1. Layer Detection (deepest matching directory wins; skip test files)
+        let dirParts: string[] = [];
+        if (projectRoot) {
+            const rel = path.relative(projectRoot, node.file_path).replace(/\\/g, '/');
+            if (rel && !rel.startsWith('../') && rel !== '..' && !path.isAbsolute(rel)) {
+                const dir = path.posix.dirname(rel.toLowerCase());
+                if (dir && dir !== '.') dirParts = dir.split('/').filter(Boolean);
+            }
+        } else {
+            const dir = path.posix.dirname(node.file_path.replace(/\\/g, '/').toLowerCase());
+            if (dir && dir !== '.') dirParts = dir.split('/').filter(Boolean);
+        }
+
+        const isTest = isTestFilePath(node.file_path) || dirParts.some(p => TEST_DIR_NAMES.has(p));
+        if (!isTest) {
+            for (let i = dirParts.length - 1; i >= 0; i--) {
+                if (projectRoot && i === 0 && ROOT_CONTAINER_NAMES.has(dirParts[i])) continue;
+                const layer = DIR_TO_LAYER.get(dirParts[i]);
+                if (layer) {
+                    tags.add(layer);
+                    break;
+                }
+            }
+        }
 
         // 2. Role Detection (based on naming conventions)
         const fullName = node.qualified_name.toLowerCase();

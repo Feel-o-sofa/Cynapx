@@ -39,6 +39,11 @@ export const getCalleesHandler: ToolHandler = {
                 type: 'text',
                 text: `Showing ${shown.length} of ${total} callees (${total - shown.length} more omitted). Raise limit (at most ${MAX_LIMIT}) to see more.`
             });
+        } else if (total === 0 && node.symbol_type === 'file') {
+            content.push({
+                type: 'text',
+                text: 'Note: this is a file node; get_callees only returns direct calls. To inspect functions or methods defined in this file, use search_symbols with the filename.'
+            });
         }
         return { content };
     }
