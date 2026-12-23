@@ -167,7 +167,21 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
         visit(expr);
         return found;
     };
-    const taken = (expr: ts.Node, seen: Set<string> = new Set()): string => {
+    /** The named types an expression is declared or asserted to have: a call of its methods leads to them. */
+    const typesOf = (...parts: (ts.Node | undefined)[]): string => {
+        const found = new Set<string>();
+        const visit = (n: ts.Node): void => {
+            if (ts.isTypeReferenceNode(n) || ts.isImportTypeNode(n)) {
+                const root = /^\w+/.exec(text(n))?.[0] ?? '';
+                found.add(`${brief(n)}${imported.has(root) ? `: ${imported.get(root)}` : ''}`);
+            }
+            if (!ts.isFunctionLike(n) || ts.isTypeNode(n)) ts.forEachChild(n, visit);
+        };
+        for (const part of parts) if (part) visit(part);
+        return found.size > 0 ? ` typed ${[...found].join('; ')}` : '';
+    };
+    const taken = (expr: ts.Node, seen: Set<string> = new Set(), declared?: ts.TypeNode): string => originOf(expr, seen) + typesOf(declared, expr);
+    const originOf = (expr: ts.Node, seen: Set<string>): string => {
         const sources = sourcesOf(expr, seen);
         if (sources.length > 0) return `${brief(expr)} from ${sources.join('; ')}`;
         let e = expr;
@@ -178,7 +192,7 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
     const local = (name: string): string => {
         const from = imported.get(name), value = values.get(name);
         if (from || !value?.initializer) return from ?? 'here';
-        const origin = taken(value.initializer, new Set([name]));
+        const origin = taken(value.initializer, new Set([name]), value.type);
         return origin === 'here' || ts.isIdentifier(value.name) ? origin : `${text(value.name)} = ${origin}`;
     };
     const has = (n: ts.Node, kind: ts.SyntaxKind) => ts.canHaveModifiers(n) && !!ts.getModifiers(n)?.some(m => m.kind === kind);

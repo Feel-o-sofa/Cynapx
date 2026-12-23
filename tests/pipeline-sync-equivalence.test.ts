@@ -613,6 +613,8 @@ describe('an export that appears where the caller cannot ask for it by name', ()
     it.each([
         ['a renamed re-export', 'export {};\n', 'export function fn() { return 1; }\n', "export { fn as run } from './a';\n", 'run', './b'],
         ['a renamed default', 'export {};\n', 'export default function fn() { return 1; }\n', "export { default as run } from './a';\n", 'run', './b'],
+        ['a renamed re-export of a file that exports something', 'export const other = 1;\n', 'export const other = 1;\nexport function fn() { return 1; }\n', "export { fn as run } from './a';\n", 'run', './b'],
+        ['a member of a namespace', 'export const other = 1;\n', 'export const other = 1;\nexport function fn() { return 1; }\n', "import * as a from './a';\nexport const run = (a.fn);\n", 'run', './b'],
         ['a script that becomes a module', 'const x = 1;\n', 'export function fn() { return 1; }\n', 'export {};\n', 'fn', './a'],
     ])('%s', async (_, before, after, b, name, from) => {
         write({ 'a.ts': before, 'b.ts': b, 'c1.ts': viaImport(name, from), 'c2.ts': viaValue(name, from) }); commit('one');
@@ -622,6 +624,23 @@ describe('an export that appears where the caller cannot ask for it by name', ()
         await pipeline.syncWithGit(dir);
         const g = graph(db);
         expect(g.edges.filter(e => e.includes('"edge_type":"calls"')).length).toBe(2);
+        expect(g).toEqual(await fresh());
+    });
+
+    it.each([
+        ['annotation', (t: string) => `export const runner: ${t} = { run() { return 1; } };\n`],
+        ['assertion', (t: string) => `function make(): any { return {}; }\nexport const runner = make() as ${t};\n`],
+        ['annotation of an unexported constant', (t: string) => `function make(): any { return {}; }\nconst r: ${t} = make();\nexport { r as runner };\n`],
+    ])('the type of an exported constant changes: %s', async (_, body) => {
+        const file = (t: string) => `import { Runner1 } from './r1';\nimport { Runner2 } from './r2';\n${body(t)}`;
+        write({ 'r1.ts': 'export interface Runner1 { run(): number; }\n', 'r2.ts': 'export interface Runner2 { run(): number; }\n', 'b.ts': file('Runner1'),
+            'caller.ts': "import { runner } from './b';\nexport function go() { return runner.run(); }\n" }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'b.ts': file('Runner2') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#go') && e.includes('r2.ts#runner2.run'))).toBe(true);
         expect(g).toEqual(await fresh());
     });
 

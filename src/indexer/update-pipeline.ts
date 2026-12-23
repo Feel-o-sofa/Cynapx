@@ -808,8 +808,8 @@ export class UpdatePipeline {
 
     /** Whether a script file other than `file` exports a name (lowercase), or takes it from somewhere (`export { run as go } from`). */
     private exportedElsewhere(name: string, file: string): boolean {
-        return !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsexp:%' AND key != ? AND (instr(lower(value), ?) > 0 OR instr(lower(value), ?) > 0) LIMIT 1")
-            .get(`tsexp:${toCanonical(file)}`, `"${name} = `, ` ${name} from `);
+        return !!this.db.prepare("SELECT 1 FROM index_metadata WHERE key LIKE 'tsexp:%' AND key != ? AND (instr(lower(value), ?) > 0 OR instr(lower(value), ?) > 0 OR instr(lower(value), ?) > 0) LIMIT 1")
+            .get(`tsexp:${toCanonical(file)}`, `"${name} = `, ` ${name} from `, `.${name}`);
     }
 
     /**
