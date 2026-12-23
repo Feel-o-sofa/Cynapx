@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `get_related_tests` also lists the tests that call a symbol directly, as `calling_tests`.
 - `get_recent_changes` lists at most 20 symbols a commit, and an architecture violation names its two symbols without their history: a small repository's answer was 131 KB.
 - "Symbol not found" offers up to five candidates.
+- **`get_project_overview` describes the project, not its tests and logs.** It shows the directory layout, starts the documentation with the README, names the file of each section and leaves test helpers out of the most-referenced symbols. Layers that are only inferred from folder names say so.
+- **Inferred layers come from the innermost folder inside the project.** Everything below a top-level `server/` or `api/` counted as `layer:api`, as did a project inside a folder of that name. Test files have no layer. `get_callees` on a file says where to look instead of returning nothing.
 - A Python docstring is preferred over a comment line above the function; headings in Korean and other scripts have a name in the index.
 - **TypeScript import aliases resolve** (`@/components/x`): `paths` and `baseUrl` of the nearest `tsconfig.json` or `jsconfig.json`, with `extends` and references, and workspace packages linked inside the repository. Aliases written only in a bundler's config are not read.
 - Changing the module resolution settings of a `tsconfig.json` (or of one it extends) resolves the imports of the files under it again; other options do not. Annotations on a heading with accents or other non-ASCII letters move to its new name when that is unambiguous.
