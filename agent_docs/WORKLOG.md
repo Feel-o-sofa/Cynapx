@@ -8,7 +8,7 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ## 2026-12-23 — batch C: import aliases, faster updates, Python and JavaScript calls (phases 53 to 57)
 
-What changed is in `CHANGELOG.md`; seven reviews (Gemini) shaped it, and each found blockers.
+What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each found blockers.
 
 - **Who a changed re-export concerns is found from the stored imports.** Callers used to record the barrels a name went
   through (`through/`), and every review found a path that was not recorded. Now a script file stores every name it
@@ -20,6 +20,9 @@ What changed is in `CHANGELOG.md`; seven reviews (Gemini) shaped it, and each fo
 - **`tests/sync-fuzz.test.ts`** compares random edits of random small projects with a fresh index, bookkeeping rows
   included. It failed for 32 of 120 cases on the code that three reviews had seen. `CYNAPX_FUZZ=1-200` runs other seeds.
   Use it before asking for a review of anything that decides what is parsed again.
+  An edit in it must change one thing: a large one wakes everybody and hides what is missing.
+- **An export line leaves out only function bodies and literal values** (`exportsOf`). Two attempts to note just the parts
+  that seemed to matter each missed some; everything else a value is declared with, types included, is written out.
 - **No property of an object held by a variable is followed**, unless it is a module or `Object.freeze(...)` (first level
   only): any code may write it. Cost on one project with 489 script files: 30 of 32,027 distinct call edges.
 - Measured against an independent checker (Python `ast`): recall 97.6% (LocalTranslator), 100% (Pixlato), 99.2%

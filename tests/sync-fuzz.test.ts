@@ -91,6 +91,39 @@ const typescript: Project = {
     },
 };
 
+/**
+ * One module that exports a value and a function in some way, and its callers. The way is fixed by
+ * the seed, and an edit changes only the type or the function: a larger edit wakes everybody anyway.
+ */
+const constants = (seed: number): Project => ({
+    names: ['r1.ts', 'r2.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'bar.ts', 'u1.ts', 'u2.ts', 'u3.ts'],
+    text(name, r) {
+        const form = rng(seed * 31 + 7);
+        if (name === 'r1.ts' || name === 'r2.ts') return `export interface Runner { run(): number; }\nexport function fn() { return ${r.int(3)}; }\nexport type Fn = () => number;\n`;
+        if (name === 'bar.ts') return r.pick(["export * from './b';\n", "export { runner, act } from './b';\n", "import * as b from './b';\nexport const runner = b.runner;\nexport const act = b.act;\n"]);
+        if (name !== 'b.ts') {
+            const from = r.pick(['./b', './bar']);
+            return r.pick([
+                `import { runner } from '${from}';\nexport function go() { return runner.run(); }\n`, `import { act } from '${from}';\nexport function go() { return act(); }\n`,
+                `import d from './b';\nexport function go() { return d.run(); }\n`, `import * as b from '${from}';\nexport function go() { b.runner.run(); return b.act(); }\n`,
+                `import * as b from '${from}';\nexport function go() { const f = b.act; return f(); }\n`, `export async function go() { const { act } = await import('${from}'); return act(); }\n`,
+            ]);
+        }
+        const T = r.pick(['R1', 'R2', 'Own']), f = r.pick(['f1', 'f2', 'g1', 'g2', 'h1', 'h2']);
+        const which = r.pick(['o', 'p']);
+        const value = form.pick([
+            `const v: ${T} = make();\n`, `const v = make() as ${T};\n`, `const v = <${T}>make();\n`, `const v = { run() { return 1; } } satisfies ${T};\n`, `const v: ${T} = { run() { return 1; } };\n`,
+            `let v: ${T};\n`, `declare const v: ${T};\n`, `const w: ${T} = make();\nconst v = w;\n`, `const w = make() as ${T};\nconst v = (w);\n`,
+            `type A = ${T};\nconst v: A = make();\n`, `const o = { run() { return 1; } }, p = { run() { return 2; } };\nconst v = ${which};\n`, `const { v } = make() as { v: ${T} };\n`,
+        ]);
+        const text = `import { Runner as R1, fn as g1 } from './r1';\nimport { Runner as R2, fn as g2 } from './r2';\n`
+            + `interface Own { run(): number; }\nfunction make(): any { return {}; }\nfunction f1() { return 1; }\nfunction f2() { return 2; }\n`
+            + `const h1: () => number = () => 1;\nconst h2: () => number = () => 2;\n${value}`;
+        return text + form.pick(['export { v as runner };\n', 'export const runner = v;\n', 'export { v as runner };\nexport default v;\n', 'export default (v);\nexport const runner = v;\n'])
+            + form.pick([`export { ${f} as act };\n`, `export const act = ${f};\n`, `const act = ${f};\nexport { act };\n`, `export const act = Object.freeze({ x: ${f} }).x;\n`]);
+    },
+});
+
 // Left out, since a base class is still found by its name alone, whatever the file imports: two
 // classes of one name, and a class whose base changes while others use it only as a type.
 const PACKAGES = ['pkg', 'pkg/sub', 'pkg/mid'], MODULES = ['pkg/m', 'pkg/sub/n', 'pkg/base'];
@@ -186,5 +219,6 @@ const [first, last] = (process.env.CYNAPX_FUZZ ?? '1-12').split('-').map(Number)
 const seeds = Array.from({ length: last - first + 1 }, (_, i) => first + i);
 describe('random edits leave the index equal to a fresh one', () => {
     it.each(seeds)('TypeScript re-exports, seed %i', seed => run('ts', typescript, seed));
+    it.each(seeds)('TypeScript constants, seed %i', seed => run('const', constants(seed), seed));
     it.each(seeds)('Python packages, seed %i', seed => run('py', python, seed));
 });

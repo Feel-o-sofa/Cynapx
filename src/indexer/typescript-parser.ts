@@ -119,15 +119,18 @@ function holdsFixedObject(init: ts.Expression, depth: number): boolean {
 
 /**
  * Every name a file exports and where it comes from, one line each, sorted: `run = here` for
- * a function, class or plain value of its own, otherwise the module or expression it is taken
- * from, with whatever local names that goes through (`const sub = ns; export { sub }`). A star
- * export is `* = * from './x'`. See DeltaGraph.exports.
+ * a function or class of its own, `run = run from './x'` for a re-export, `* = * from './x'` for
+ * a star. A value is written out as it is declared, types included, without function bodies
+ * and literal values, and in brackets the imports, constants and type aliases it draws on.
+ * Nothing else may be left out: what is not in the line can change without waking an importer.
+ * See DeltaGraph.exports.
  */
 function exportsOf(sourceFile: ts.SourceFile): string[] {
     const lines = new Set<string>();
     const text = (n: ts.Node) => n.getText(sourceFile).replace(/\s+/g, ' ');
     const imported = new Map<string, string>();
     const values = new Map<string, ts.VariableDeclaration>();
+    const aliases = new Map<string, ts.TypeNode>();
     const namesIn = (name: ts.BindingName): string[] => ts.isIdentifier(name) ? [name.text]
         : name.elements.flatMap(e => ts.isBindingElement(e) ? namesIn(e.name) : []);
     for (const statement of sourceFile.statements) {
@@ -141,59 +144,55 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
             imported.set(statement.name.text, text(statement.moduleReference));
         } else if (ts.isVariableStatement(statement)) {
             for (const d of statement.declarationList.declarations) for (const name of namesIn(d.name)) values.set(name, d);
-        }
+        } else if (ts.isTypeAliasDeclaration(statement)) aliases.set(statement.name.text, statement.type);
     }
-    // Long literals are told apart by a hash: the line is only compared.
-    const brief = (n: ts.Node) => { const t = text(n); return t.length > 200 ? createHash('sha1').update(t).digest('hex') : t; };
-    /** The sources an expression draws on; empty when all of it is written here. Function bodies are code of their own, and types pass nothing on. */
-    const sourcesOf = (expr: ts.Node, seen: Set<string>): string[] => {
+    const isBody = (n: ts.Node) => (ts.isFunctionLike(n) && !ts.isTypeNode(n) && !ts.isTypeElement(n)) || ts.isClassLike(n);
+    const isImportCall = (n: ts.Node) => ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'));
+    /** The text of a node without function bodies, literal values and comments. */
+    const outline = (n: ts.Node): string => {
+        if (isBody(n)) return ts.isMethodDeclaration(n) || ts.isAccessor(n) ? `${text(n.name)}()` : 'function';
+        if (isImportCall(n)) return text(n);
+        if (ts.isLiteralExpression(n) || ts.isJsxText(n) || ts.isTemplateHead(n) || ts.isTemplateMiddleOrTemplateTail(n)) {
+            const isName = ts.isElementAccessExpression(n.parent) || ts.isLiteralTypeNode(n.parent) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n);
+            return isName ? text(n) : '0';
+        }
+        let out = '', at = n.getStart(sourceFile), children = 0;
+        const between = (to: number) => sourceFile.text.slice(at, to).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '').replace(/\s+/g, ' ');
+        ts.forEachChild(n, child => { children++; out += between(child.getStart(sourceFile)) + outline(child); at = child.getEnd(); });
+        return children === 0 ? text(n) : out + between(n.getEnd());
+    };
+    /** What the names in a node stand for, through constants and type aliases of the file, to its imports. */
+    const originsOf = (node: ts.Node, seen: Set<string>): string[] => {
         const found: string[] = [];
         const visit = (n: ts.Node): void => {
-            if (ts.isFunctionLike(n) || ts.isClassLike(n) || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))) return;
+            if (isBody(n)) return;
             if (ts.isPropertyAccessExpression(n)) return visit(n.expression);
-            if (ts.isPropertyAssignment(n)) { if (ts.isComputedPropertyName(n.name)) visit(n.name); return visit(n.initializer); }
-            if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) found.push(text(n));
+            if (ts.isPropertyAssignment(n) && !ts.isComputedPropertyName(n.name)) return visit(n.initializer);
             if (ts.isIdentifier(n) && !seen.has(n.text)) {
-                const from = imported.get(n.text), value = values.get(n.text);
+                const from = imported.get(n.text), declared = values.get(n.text) ?? aliases.get(n.text);
+                if (from || declared) seen.add(n.text);
                 if (from) found.push(`${n.text}: ${from}`);
-                else if (value?.initializer) {
-                    seen.add(n.text);
-                    const inner = sourcesOf(value.initializer, seen);
-                    if (inner.length > 0) found.push(`${text(value.name)} = ${brief(value.initializer)} (${inner.join('; ')})`);
-                }
+                else if (declared) found.push(`${n.text}: ${outline(declared)}`, ...originsOf(declared, seen));
             }
             ts.forEachChild(n, visit);
         };
-        visit(expr);
+        visit(node);
         return found;
     };
-    /** The named types an expression is declared or asserted to have: a call of its methods leads to them. */
-    const typesOf = (...parts: (ts.Node | undefined)[]): string => {
-        const found = new Set<string>();
-        const visit = (n: ts.Node): void => {
-            if (ts.isTypeReferenceNode(n) || ts.isImportTypeNode(n)) {
-                const root = /^\w+/.exec(text(n))?.[0] ?? '';
-                found.add(`${brief(n)}${imported.has(root) ? `: ${imported.get(root)}` : ''}`);
-            }
-            if (!ts.isFunctionLike(n) || ts.isTypeNode(n)) ts.forEachChild(n, visit);
-        };
-        for (const part of parts) if (part) visit(part);
-        return found.size > 0 ? ` typed ${[...found].join('; ')}` : '';
+    const written = (node: ts.Node, seen: Set<string> = new Set()): string => {
+        const origins = originsOf(node, seen), shown = outline(node);
+        const whole = shown + (origins.length > 0 ? ` [${origins.join('; ')}]` : '');
+        if (whole.length <= 2000) return whole;
+        // A large table: told apart by a hash; the imports and the members taken are still looked up by name.
+        const members = [...new Set(whole.match(/\.\w+/g) ?? [])].join(' ');
+        return `${createHash('sha1').update(whole).digest('hex')} ${members} [${[...originsOf(node, new Set())].filter(o => / from /.test(o) && o.length < 200).join('; ')}]`;
     };
-    const taken = (expr: ts.Node, seen: Set<string> = new Set(), declared?: ts.TypeNode): string => originOf(expr, seen) + typesOf(declared, expr);
-    const originOf = (expr: ts.Node, seen: Set<string>): string => {
-        const sources = sourcesOf(expr, seen);
-        if (sources.length > 0) return `${brief(expr)} from ${sources.join('; ')}`;
-        let e = expr;
-        while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e)) e = e.expression;
-        // Which of the file's own symbols a name stands for can change too.
-        return ts.isIdentifier(e) ? `${e.text} of here` : 'here';
-    };
+    const taken = (expr: ts.Node): string => { const w = written(expr); return w === 'function' || w === '0' ? 'here' : w; };
     const local = (name: string): string => {
         const from = imported.get(name), value = values.get(name);
-        if (from || !value?.initializer) return from ?? 'here';
-        const origin = taken(value.initializer, new Set([name]), value.type);
-        return origin === 'here' || ts.isIdentifier(value.name) ? origin : `${text(value.name)} = ${origin}`;
+        if (from || !value) return from ?? 'here';
+        if (!value.type && value.initializer && ts.isIdentifier(value.name)) return taken(value.initializer);
+        return written(value, new Set(namesIn(value.name)));
     };
     const has = (n: ts.Node, kind: ts.SyntaxKind) => ts.canHaveModifiers(n) && !!ts.getModifiers(n)?.some(m => m.kind === kind);
     for (const statement of sourceFile.statements) {
@@ -205,7 +204,8 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
             for (const e of clause.elements) {
                 const source = (e.propertyName ?? e.name).text, kind = type || e.isTypeOnly ? 'type ' : '';
                 const origin = from ? `${source} from ${from}` : local(source);
-                lines.add(`${e.name.text} = ${kind}${origin === 'here' && source !== e.name.text ? `${source} of here` : origin}`);
+                // Which of the file's own symbols a name stands for can change too.
+                lines.add(`${e.name.text} = ${kind}${!from && source !== e.name.text ? `${source} of ${origin}` : origin}`);
             }
         } else if (ts.isExportAssignment(statement)) {
             lines.add(`default = ${taken(statement.expression)}`);

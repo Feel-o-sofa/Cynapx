@@ -223,6 +223,8 @@ const topLevelNames = (nodes: readonly CodeNode[]) => new Set(nodes.flatMap(n =>
 /** Of DeltaGraph.exports, the names (lowercase), and the lines that do not end in the file itself. */
 const exportedNames = (lines: readonly string[]) => new Set(lines.map(l => l.slice(0, l.indexOf(' = ')).toLowerCase()));
 const passesOn = (lines: readonly string[]) => lines.filter(l => !l.endsWith(' = here'));
+/** Whether what a file exports can change because another file does. */
+const drawsOnOthers = (lines: readonly string[]) => lines.some(l => / from |\b(?:require|import) ?\(/.test(l));
 
 /** Of what a package exports, the files that exist. */
 function existingOf(exports: Record<string, string[]>, exists: (file: string) => boolean): Record<string, string[]> {
@@ -767,7 +769,7 @@ export class UpdatePipeline {
             const queue = [start];
             for (const file of queue) {
                 for (const user of this.importersOfFile(file)) {
-                    const goesOn = passesOn(storedExports(user)).length > 0;
+                    const goesOn = drawsOnOthers(storedExports(user));
                     if (goesOn || direct || file !== start) users.add(user);
                     if (goesOn && !walked.has(user)) { walked.add(user); queue.push(user); }
                 }
@@ -793,13 +795,13 @@ export class UpdatePipeline {
                 for (const f of paths) addUsersOf(f, true);
             // A name that two files have can hide or be hidden: `export *` of both gives neither.
             } else if (moved.some(n => this.exportedElsewhere(n, file))) {
-                for (const f of paths) addUsersOf(f, passesOn(after).length > 0);
+                for (const f of paths) addUsersOf(f, drawsOnOthers(after));
             }
             // A new file: nobody has an import edge to it yet, but the ones that wait for it may pass it on.
             if (stored.length === 0 && !deleted) {
                 for (const user of this.filesWaitingFor(new Set(importNames(file).map(importKey)), false)) {
                     users.add(user);
-                    if (passesOn(storedExports(user)).length > 0) addUsersOf(user, true);
+                    if (drawsOnOthers(storedExports(user))) addUsersOf(user, true);
                 }
             }
         }

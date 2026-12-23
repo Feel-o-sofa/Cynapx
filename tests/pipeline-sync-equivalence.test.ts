@@ -631,6 +631,9 @@ describe('an export that appears where the caller cannot ask for it by name', ()
         ['annotation', (t: string) => `export const runner: ${t} = { run() { return 1; } };\n`],
         ['assertion', (t: string) => `function make(): any { return {}; }\nexport const runner = make() as ${t};\n`],
         ['annotation of an unexported constant', (t: string) => `function make(): any { return {}; }\nconst r: ${t} = make();\nexport { r as runner };\n`],
+        ['a variable without a value', (t: string) => `export let runner: ${t};\n`],
+        ['a constant behind another', (t: string) => `function make(): any { return {}; }\nconst r = make() as ${t};\nexport const runner = r;\n`],
+        ['a type alias', (t: string) => `function make(): any { return {}; }\ntype R = ${t};\nexport const runner: R = make();\n`],
     ])('the type of an exported constant changes: %s', async (_, body) => {
         const file = (t: string) => `import { Runner1 } from './r1';\nimport { Runner2 } from './r2';\n${body(t)}`;
         write({ 'r1.ts': 'export interface Runner1 { run(): number; }\n', 'r2.ts': 'export interface Runner2 { run(): number; }\n', 'b.ts': file('Runner1'),
@@ -641,6 +644,18 @@ describe('an export that appears where the caller cannot ask for it by name', ()
         await pipeline.syncWithGit(dir);
         const g = graph(db);
         expect(g.edges.some(e => e.includes('caller.ts#go') && e.includes('r2.ts#runner2.run'))).toBe(true);
+        expect(g).toEqual(await fresh());
+    });
+
+    it('another of two typed constants is exported under the name', async () => {
+        const file = (which: string) => `type Fn = () => number;\nconst f1: Fn = () => 1;\nconst f2: Fn = () => 2;\nexport { ${which} as run };\n`;
+        write({ 'b.ts': file('f1'), 'caller.ts': "import { run } from './b';\nexport function go() { return run(); }\n" }); commit('one');
+        const { db, pipeline } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'b.ts': file('f2') }); commit('two');
+        await pipeline.syncWithGit(dir);
+        const g = graph(db);
+        expect(g.edges.some(e => e.includes('caller.ts#go') && e.includes('b.ts#f2'))).toBe(true);
         expect(g).toEqual(await fresh());
     });
 
