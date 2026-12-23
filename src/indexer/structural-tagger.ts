@@ -32,6 +32,16 @@ const DIR_TO_LAYER: Record<string, string> = {
 const TEST_DIR_NAMES = new Set(['test', 'tests', '__tests__']);
 
 /**
+ * Top-level project directories that frequently name a whole deployable
+ * component/package in multi-part repos (e.g. `server/` alongside `gui/` or
+ * `extension/`, `api/` alongside `web/`) rather than a single architectural
+ * layer. Skipped at depth 0 when `projectRoot` is known so shared files like
+ * `server/app/config.py` or `server/run.py` are not mis-tagged `layer:api`.
+ * Nested layer folders (e.g. `src/server/...`, `server/app/routers/...`) still match.
+ */
+const ROOT_CONTAINER_NAMES = new Set(['server', 'api']);
+
+/**
  * StructuralTagger extracts physical and structural characteristics of symbols.
  */
 export class StructuralTagger {
@@ -128,6 +138,7 @@ export class StructuralTagger {
         const isTest = isTestFilePath(node.file_path) || dirParts.some(p => TEST_DIR_NAMES.has(p));
         if (!isTest) {
             for (let i = dirParts.length - 1; i >= 0; i--) {
+                if (projectRoot && i === 0 && ROOT_CONTAINER_NAMES.has(dirParts[i])) continue;
                 const layer = DIR_TO_LAYER[dirParts[i]];
                 if (layer) {
                     tags.add(layer);

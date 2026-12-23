@@ -229,6 +229,11 @@ describe('G13 (B): StructuralTagger relative deepest-dir layer tagging and re_ta
         });
 
         expect(StructuralTagger.tagNode(makeNode('src/plain/app.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('server/app/config.py', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('server/run.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('api/app/config.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
+        expect(StructuralTagger.tagNode(makeNode('src/server/mcp-server.ts'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:api']);
+        expect(StructuralTagger.tagNode(makeNode('src/api/routes.ts'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:api']);
         expect(StructuralTagger.tagNode(makeNode('server/app/services/llm.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:core']);
         expect(StructuralTagger.tagNode(makeNode('server/app/routers/translate.py'), projectRoot).filter(t => t.startsWith('layer:'))).toEqual(['layer:api']);
         expect(StructuralTagger.tagNode(makeNode('server/tests/test_config.py', ['layer:api']), projectRoot).filter(t => t.startsWith('layer:'))).toEqual([]);
