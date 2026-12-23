@@ -12,7 +12,7 @@ import * as path from 'path';
 import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
-import { GitService, DiffFailedError, ListFilesFailedError } from './git-service';
+import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
 import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
@@ -506,21 +506,7 @@ export class UpdatePipeline {
 
         log.error(`[UpdatePipeline] Fetching git history for ${filePaths.length} files...`);
 
-        // Parallel fetch in chunks of 20 to avoid spawning too many git processes
-        const CHUNK_SIZE = 20;
-        const allHistory: Array<{ filePath: string; history: any[] }> = [];
-
-        for (let i = 0; i < filePaths.length; i += CHUNK_SIZE) {
-            const chunk = filePaths.slice(i, i + CHUNK_SIZE);
-            const results = await Promise.all(
-                chunk.map(fp =>
-                    this.gitService!.getHistoryForFile(fp)
-                        .then(history => ({ filePath: fp, history }))
-                        .catch(() => ({ filePath: fp, history: [] }))
-                )
-            );
-            allHistory.push(...results);
-        }
+        const allHistory = await this.gitService.getHistories(filePaths);
 
         const previousLock = this.writeLock;
         let resolveLock: () => void;
@@ -529,7 +515,7 @@ export class UpdatePipeline {
 
         try {
             this.db.transaction(() => {
-                for (const { filePath, history } of allHistory) {
+                for (const [filePath, history] of allHistory) {
                     if (history && history.length > 0) {
                         const historyJson = JSON.stringify(history);
                         this.db.prepare('UPDATE nodes SET history = ? WHERE file_path = ?').run(historyJson, filePath);
@@ -545,8 +531,7 @@ export class UpdatePipeline {
 
     /**
      * H-4: Pre-fetches git history for the given file paths BEFORE any
-     * transaction is opened, using the same chunked-parallel pattern as
-     * mapHistoryToProject() (CHUNK_SIZE=20). Returns a Map keyed by file path.
+     * transaction is opened. Returns a Map keyed by file path.
      *
      * This is the mechanism that lets the transaction body in processBatch()
      * and applyDelta() be purely synchronous: all `await`-ing git subprocess
@@ -572,22 +557,8 @@ export class UpdatePipeline {
             const hit = headBefore ? this.historyCache.get(fp) : undefined;
             if (hit) result.set(fp, hit); else missing.push(fp);
         }
-        const CHUNK_SIZE = 20;
-        const fetchedNow: [string, any[]][] = [];
-        for (let i = 0; i < missing.length; i += CHUNK_SIZE) {
-            const chunk = missing.slice(i, i + CHUNK_SIZE);
-            const fetched = await Promise.all(
-                chunk.map(fp =>
-                    this.gitService!.getHistoryForFile(fp)
-                        .then(history => ({ filePath: fp, history }))
-                        .catch(() => ({ filePath: fp, history: [] as any[] }))
-                )
-            );
-            for (const { filePath, history } of fetched) {
-                result.set(filePath, history);
-                fetchedNow.push([filePath, history]);
-            }
-        }
+        const fetchedNow = missing.length > 0 ? await this.gitService.getHistories(missing) : new Map<string, FileCommit[]>();
+        for (const [fp, history] of fetchedNow) result.set(fp, history);
         // An empty history may be a failed `git log`, which looks the same: not kept.
         if (headBefore && this.historyHead === headBefore && this.gitService.readHeadSync?.() === headBefore) {
             for (const [fp, history] of fetchedNow) if (history.length > 0) this.historyCache.set(fp, history);

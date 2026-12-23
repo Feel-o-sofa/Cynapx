@@ -167,9 +167,9 @@ describe('UpdatePipeline.processBatch() — H-4 git prefetch before transaction'
         parser = { parse: vi.fn().mockResolvedValue({ nodes: [], edges: [] }), supports: vi.fn().mockReturnValue(true) } as any;
 
         gitService = {
-            getHistoryForFile: vi.fn().mockImplementation(async (fp: string) => {
-                callLog.push(`getHistoryForFile:${fp}`);
-                return [{ hash: 'h1', message: 'm', author: 'a', date: 'd' }];
+            getHistories: vi.fn().mockImplementation(async (files: string[]) => {
+                for (const fp of files) callLog.push(`getHistories:${fp}`);
+                return new Map(files.map(fp => [fp, [{ hash: 'h1', message: 'm', author: 'a', date: 'd' }]]));
             }),
         };
 
@@ -185,12 +185,12 @@ describe('UpdatePipeline.processBatch() — H-4 git prefetch before transaction'
 
         await pipeline.processBatch(events, Date.now(), 'new-head');
 
-        // BEGIN must appear in the call log, and every getHistoryForFile call
-        // must come strictly before it (no git subprocess under an open txn).
+        // BEGIN must appear in the call log, and every file's history
+        // must be read strictly before it (no git subprocess under an open txn).
         const beginIndex = callLog.indexOf('BEGIN');
         expect(beginIndex).toBeGreaterThanOrEqual(0);
         const historyIndices = callLog
-            .map((entry, i) => (entry.startsWith('getHistoryForFile:') ? i : -1))
+            .map((entry, i) => (entry.startsWith('getHistories:') ? i : -1))
             .filter(i => i >= 0);
         expect(historyIndices.length).toBe(2);
         for (const hi of historyIndices) {
@@ -200,7 +200,7 @@ describe('UpdatePipeline.processBatch() — H-4 git prefetch before transaction'
 
     it('prefetched history maps to the same nodes the per-file fetch would have', async () => {
         const history = [{ hash: 'hX', message: 'msg', author: 'auth', date: 'date' }];
-        gitService.getHistoryForFile.mockResolvedValue(history);
+        gitService.getHistories.mockImplementation(async (files: string[]) => new Map(files.map(fp => [fp, history])));
         (parser.parse as any).mockResolvedValue({
             nodes: [{ qualified_name: 'a#foo', symbol_type: 'function', language: 'ts', file_path: '/mock/project/src/a.ts', start_line: 1, end_line: 2, visibility: 'public', is_generated: false, last_updated_commit: 'c1', version: 1 }],
             edges: [],
@@ -227,6 +227,6 @@ describe('UpdatePipeline.processBatch() — H-4 git prefetch before transaction'
         await pipeline.processBatch(events, Date.now(), 'new-head');
 
         // Same path appears twice but git history is fetched once.
-        expect(gitService.getHistoryForFile).toHaveBeenCalledTimes(1);
+        expect(gitService.getHistories.mock.calls).toEqual([[['/mock/project/src/a.ts']]]);
     });
 });

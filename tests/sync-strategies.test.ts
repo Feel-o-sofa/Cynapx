@@ -15,7 +15,7 @@ function mockGit(overrides: Partial<Record<keyof GitService, unknown>> = {}): Gi
     getLatestCommitsForFiles: vi.fn().mockResolvedValue(new Map<string, string>()),
     commitExists: vi.fn().mockResolvedValue(true),
     getDiffFiles: vi.fn().mockResolvedValue([]),
-    getHistoryForFile: vi.fn().mockResolvedValue([]),
+    getHistories: vi.fn().mockResolvedValue(new Map()),
     ...overrides,
   } as unknown as GitService;
 }

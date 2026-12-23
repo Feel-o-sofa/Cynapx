@@ -116,3 +116,63 @@ describe('history of the files of a batch', () => {
         expect(stored('new.py')).toEqual([]);
     });
 });
+
+describe('GitService.getHistories', () => {
+    const write = (name: string, text: string) => { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), text); };
+    const body = (seed: string) => Array.from({ length: 12 }, (_, i) => `${seed} line ${i}\n`).join('');
+    /** Messages by file, read in one pass (many files) and file by file; both must agree. */
+    async function histories(files: string[], project = root): Promise<Record<string, string[]>> {
+        const service = new GitService(project);
+        const paths = files.map(f => path.join(root, f));
+        const many = await service.getHistories([...paths, ...Array.from({ length: 25 }, (_, i) => path.join(project, `none${i}.py`))]);
+        const raw = vi.spyOn((service as any).git, 'raw');
+        const few = await service.getHistories(paths);
+        expect(raw.mock.calls.length).toBeGreaterThanOrEqual(paths.length);
+        for (const file of paths) expect(few.get(file)).toEqual(many.get(file));
+        return Object.fromEntries(files.map(f => [f, many.get(path.join(root, f))!.map(c => c.message)]));
+    }
+
+    it('reads many files with one log', async () => {
+        const service = new GitService(root);
+        const raw = vi.spyOn((service as any).git, 'raw');
+        const files = [path.join(root, 'a.py'), ...Array.from({ length: 30 }, (_, i) => path.join(root, `none${i}.py`))];
+        const result = await service.getHistories(files);
+        expect(raw).toHaveBeenCalledTimes(1);
+        expect(result.get(files[0])).toEqual([{ hash: git(root, 'rev-parse', 'HEAD'), message: 'one', author: 't', date: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) }]);
+        expect(result.get(files[1])).toEqual([]);
+    });
+
+    it('goes on under the old name after a rename, with a change in the same commit, and after two', async () => {
+        write('b.py', body('b')); commitAll('add b');
+        git(root, 'mv', 'b.py', 'c.py'); write('c.py', `${body('b')}more\n`); commitAll('b to c');
+        fs.mkdirSync(path.join(root, 'sub')); git(root, 'mv', 'c.py', 'sub/d.py'); commitAll('c to d');
+        expect(await histories(['sub/d.py'])).toEqual({ 'sub/d.py': ['c to d', 'b to c', 'add b'] });
+        // The project is a subfolder: the old name is outside it.
+        expect(await histories(['sub/d.py'], path.join(root, 'sub'))).toEqual({ 'sub/d.py': ['c to d', 'b to c', 'add b'] });
+    });
+
+    it('does not give a copy the history of its original', async () => {
+        write('b.py', body('b')); commitAll('add b');
+        write('copy.py', body('b')); commitAll('copy b');
+        expect(await histories(['copy.py', 'b.py'])).toEqual({ 'copy.py': ['copy b'], 'b.py': ['add b'] });
+    });
+
+    it('keeps a new file of an old name apart from the renamed one', async () => {
+        write('b.py', body('b')); commitAll('add b');
+        git(root, 'mv', 'b.py', 'c.py'); commitAll('b to c');
+        write('b.py', body('other')); commitAll('new b');
+        expect(await histories(['b.py', 'c.py'])).toEqual({ 'b.py': ['new b', 'b to c', 'add b'], 'c.py': ['b to c', 'add b'] });
+    });
+
+    it('stops at five commits and reads names and messages git would quote', async () => {
+        for (let i = 0; i < 7; i++) { write('폴더/한 글.py', `x = ${i}\n`); commitAll(`"변경" ${i}`); }
+        expect(await histories(['폴더/한 글.py'])).toEqual({ '폴더/한 글.py': [6, 5, 4, 3, 2].map(i => `"변경" ${i}`) });
+    });
+
+    it('has the commits of a merged branch, not the merge', async () => {
+        git(root, 'checkout', '-qb', 'side'); write('s.py', 'x = 1\n'); commitAll('on side');
+        git(root, 'checkout', '-q', '-'); write('m.py', 'y = 1\n'); commitAll('on main');
+        git(root, 'merge', '-q', '--no-ff', '-m', 'merge', 'side');
+        expect(await histories(['s.py', 'm.py'])).toEqual({ 's.py': ['on side'], 'm.py': ['on main'] });
+    });
+});

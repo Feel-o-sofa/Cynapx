@@ -124,7 +124,8 @@ describe('stdio MCP startup order', () => {
     });
 
     afterAll(() => {
-        fs.rmSync(indexedProject, { recursive: true, force: true });
+        // The server ends in the middle of its sync; a git process it had started may hold the folder a moment longer.
+        fs.rmSync(indexedProject, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     it('connects the stdio transport before the initial index sync starts', async () => {
