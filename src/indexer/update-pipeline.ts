@@ -1671,7 +1671,15 @@ export class UpdatePipeline {
             // module. Without it, a parameter `c: Client` would make `Client.run`
             // match module `client`, and a variable `logger` type `Logger`.
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
-            if (/^[A-Z]/.test(last)) {
+            const written = PYTHON_FILE.test(callerFile) ? /^(\.*[a-z_]\w*(?:\.[a-z_]\w*)*)\.([A-Z]\w*(?:\.[A-Z]\w*)*)$/.exec(qualifier) : null;
+            if (written) {
+                // Python `concurrent.futures.Future`: the class of that module, or one that a package of that name passes on.
+                const files = filesOfModule(written[1], callerFile, imports);
+                const scope = this.withPackageExports(new Set(files), new Map(files.map(f => [f, new Set([written[2].split('.')[0]])])));
+                const type = this.nodeRepo.findNodesBySymbolName(written[2]).find(n => n.symbol_type === 'class' && scope.has(toCanonical(n.file_path)));
+                if (type) return lookup(`${type.qualified_name}.${name}`) ?? this.resolveInherited(type, name, new Set());
+                candidates = [];
+            } else if (/^[A-Z]/.test(last)) {
                 // Find the type first, then the member on it or its bases. Matching
                 // `Type.member` by name alone would take a same-named member of a
                 // different type that happens to share the type's name.

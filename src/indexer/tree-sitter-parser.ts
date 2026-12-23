@@ -108,7 +108,7 @@ export function parameterTypes(defNode: Parser.SyntaxNode): Map<string, string> 
     // Elsewhere brackets mean a collection (Python `List[X]`), which is not typed here.
     const isGo = defNode.childForFieldName('parameters')?.namedChildren.some(c => c.type === 'parameter_declaration') ?? false;
     for (const [name, raw] of parameterRawTypes(defNode)) {
-        const typeName = namedType(isGo ? raw.replace(/^(\*?\w+(?:\.\w+)?)\[.*\]$/s, '$1') : raw);
+        const typeName = defNode.type === 'function_definition' && defNode.childForFieldName('name')?.type === 'identifier' ? pythonType(raw) : namedType(isGo ? raw.replace(/^(\*?\w+(?:\.\w+)?)\[.*\]$/s, '$1') : raw);
         // `r: &R` with `R: Repo`: a type parameter is typed by its bound.
         if (typeName) types.set(name, bounds.get(typeName) ?? typeName);
     }
@@ -206,6 +206,24 @@ export function elementType(raw: string): string | undefined {
     return generic ? namedType(generic[1].trim()) : undefined;
 }
 
+const OWN_SCOPE = new Set(['function_definition', 'class_definition', 'function_item']);
+/**
+ * The nodes of these types that belong to a definition itself, not to a function or class
+ * inside it (Python, Rust): `c` there is another variable. One that the inner function
+ * declares `nonlocal` is the outer one.
+ */
+function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNode[] {
+    const nodes = defNode.descendantsOfType(types);
+    if (!OWN_SCOPE.has(defNode.type)) return nodes;
+    return nodes.filter(n => {
+        let p = n.parent;
+        while (p && p.id !== defNode.id && !OWN_SCOPE.has(p.type)) p = p.parent;
+        if (!p || p.id === defNode.id) return true;
+        const name = n.childForFieldName('left')?.text;
+        return p.descendantsOfType('nonlocal_statement').some(s => s.namedChildren.some(c => c.text === name));
+    });
+}
+
 /**
  * Local variables typed by how they are assigned in a definition's body:
  * `c = Client()` (Python), `Client c = new Client()` / `var c = new Client()`
@@ -224,7 +242,7 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
         const raw = /identifier$/.test(iterable.type) ? paramRaw.get(iterable.text) ?? localRaw.get(iterable.text) : fieldRawType?.(iterable);
         return raw ? elementType(raw) : undefined;
     };
-    for (const n of defNode.descendantsOfType(LOCAL_DECLARATIONS)) {
+    for (const n of ownNodes(defNode, LOCAL_DECLARATIONS)) {
         switch (n.type) {
             case 'assignment': // Python
             case 'assignment_expression': // PHP `$c = new Client()`, C#, C++
@@ -404,7 +422,7 @@ export function localRawTypes(defNode: Parser.SyntaxNode): Map<string, string> {
     const set = (name: Parser.SyntaxNode | null | undefined, raw: string | undefined) => {
         if (name && raw && /identifier$/.test(name.type) && !types.has(name.text)) types.set(name.text, raw);
     };
-    for (const n of defNode.descendantsOfType(['assignment', 'short_var_declaration', 'let_declaration', 'local_variable_declaration', 'variable_declaration', 'declaration'])) {
+    for (const n of ownNodes(defNode, ['assignment', 'short_var_declaration', 'let_declaration', 'local_variable_declaration', 'variable_declaration', 'declaration'])) {
         switch (n.type) {
             case 'declaration': { // C++ `std::vector<Client> cs;`
                 const raw = cppDeclaredType(n.childForFieldName('type'));
@@ -498,7 +516,7 @@ function constructedType(expr: Parser.SyntaxNode | null | undefined): string | u
     switch (expr.type) {
         case 'call': { // Python: calling a class constructs it
             const f = expr.childForFieldName('function');
-            return f && (f.type === 'identifier' || f.type === 'attribute') ? namedType(f.text) : undefined;
+            return f && (f.type === 'identifier' || f.type === 'attribute') ? pythonType(f.text) : undefined;
         }
         case 'new_expression': // C++ `new Client()`
             return namedType(expr.childForFieldName('type')?.text ?? '');
@@ -554,6 +572,13 @@ function namedType(text: string): string | undefined {
     const outer: string[] = [];
     while (segments.length > 0 && /^[A-Z]\w*$/.test(segments[segments.length - 1])) outer.unshift(segments.pop()!);
     return [...outer, name].join('.');
+}
+
+/** namedType for Python, with the module as written: `futures.Future`. The update pipeline looks for the class in that module only. */
+function pythonType(text: string): string | undefined {
+    const type = namedType(text);
+    const module = type && /^(?:["']|Optional\[)*((?:[a-z_]\w*\.)+)[A-Z]/.exec(text.trim());
+    return module ? `${module[1]}${type}` : type;
 }
 
 /** `a::B<K, C>::D` → [`a`, `B`, `D`]; type arguments of the last segment are kept. */
@@ -1245,15 +1270,15 @@ export class TreeSitterParser implements CodeParser {
             .filter(i => enclosingFunction(i.parent)?.id === fn.id)
             .flatMap(i => i.namedChildren.slice(i.type === 'import_from_statement' ? 1 : 0))
             .map(c => c.type === 'aliased_import' ? c.childForFieldName('alias')?.text : c.type === 'dotted_name' ? c.namedChildren[0]?.text : undefined));
-        /** Whether a name in a call is a local variable: of the caller, a function around it, or an expression. The nearest scope that has the name decides. */
-        const isLocal = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode | null, name: string): boolean => {
-            if (boundByExpression(call, name)) return true;
+        /** Whose local variable a name in a call is: the caller's, a function's around it, or an expression's. The nearest scope that has the name decides. */
+        const localScope = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode | null, name: string): Parser.SyntaxNode | 'expression' | undefined => {
+            if (boundByExpression(call, name)) return 'expression';
             for (let fn = caller; fn; fn = enclosingFunction(fn.parent)) {
                 // `try: import utils` / `except ImportError: utils = None` is the module.
-                if (globalsOf(fn).has(name) || importedIn(fn).has(name)) return false;
-                if (boundNamesOf(fn).has(name)) return true;
+                if (globalsOf(fn).has(name) || importedIn(fn).has(name)) return undefined;
+                if (boundNamesOf(fn).has(name)) return fn;
             }
-            return false;
+            return undefined;
         };
         /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
         const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
@@ -1368,12 +1393,18 @@ export class TreeSitterParser implements CodeParser {
                             }
                             // A parameter, a local, or (where `foo` means `this.foo`) a field.
                             if (callerNode && /^[\w$]+$/.test(qualifier)) {
-                                qualifier = parameterTypes(callerNode).get(qualifier)
-                                    ?? localTypesOf(callerNode).get(qualifier)
+                                // Python: a function inside another also sees the outer one's names.
+                                const scope = provider.languageName === 'python' ? localScope(node, callerNode, qualifier) ?? callerNode : callerNode;
+                                if (scope !== 'expression') qualifier = parameterTypes(scope).get(qualifier)
+                                    ?? localTypesOf(scope).get(qualifier)
                                     ?? (provider.implicitMemberCalls && owner ? memberTypesOf(owner.name).get(qualifier) : undefined)
                                     ?? qualifier;
                                 // Python `R = TypeVar("R", bound=Repo)`: a parameter `r: R` is a Repo.
                                 qualifier = typeVarBounds.get(qualifier) ?? qualifier;
+                                // `c = m.Client()` with `import pkg.mod as m`: the class is in `pkg.mod`.
+                                const written = qualifier !== originalQualifier && /^([a-z_]\w*)\.((?:\w+\.)*[A-Z]\w*)$/.exec(qualifier);
+                                const module = written && provider.languageName === 'python' ? aliasedModule(written[1], callerNode) : undefined;
+                                if (written && module) qualifier = `${module}.${written[2]}`;
                             }
                             // Python `import analyze as A`: `A.load()` calls `analyze.load`.
                             // Not for a name that stands for a type found above: `x: Loader` is a Loader, not an alias `Loader`.
@@ -1381,7 +1412,7 @@ export class TreeSitterParser implements CodeParser {
                             if (imported) { qualifier = imported; aliased = true; }
                             // Python: a name that the caller, or a function around it, binds is neither a module nor a module variable.
                             else if (provider.languageName === 'python' && qualifier === originalQualifier && /^[A-Za-z_]\w*$/.test(qualifier)) {
-                                localReceiver = isLocal(node, callerNode, qualifier);
+                                localReceiver = localScope(node, callerNode, qualifier) !== undefined;
                             }
                             // Java `make().configure()`: a bare call in a chain is `this.make()`.
                             if (provider.implicitMemberCalls && owner && /^[\w$]+\(.*\)$/s.test(qualifier)) {
@@ -1413,7 +1444,7 @@ export class TreeSitterParser implements CodeParser {
                     });
                     if (provider.languageName === 'python' && asWritten && !localTarget && !localReceiver && /^\.*\w+(?:\.\w+)*$/.test(asWritten)) {
                         const head = asWritten.split('.')[0];
-                        if (aliased || !isLocal(node, callerNode, head)) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
+                        if (aliased || !localScope(node, callerNode, head)) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
                     }
                 } else if (cName.includes('relation') || cName.includes('import')) {
                     // Import or OOP Relation

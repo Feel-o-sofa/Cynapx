@@ -579,3 +579,42 @@ describe('module variables', () => {
         expect(out.filter(e => e.includes('.go'))).toEqual([]);
     });
 });
+
+describe('a type written with its module', () => {
+    const client = 'class Client:\n    def run(self):\n        return 1\n';
+    const files = { 'ours/__init__.py': '', 'ours/client.py': client, 'other/__init__.py': 'from .impl import Client\n', 'other/impl.py': client, 'other/client.py': client };
+    const target = async (body: string) => (await calls({ ...files, 'm.py': body })).filter(e => e.startsWith('m.py#go') && e.endsWith('.run')).map(e => e.split(' -> ')[1].split('#')[0]);
+
+    it.each([
+        ['another project module of that last name', 'from ours import client\nimport other.client\n\ndef go():\n    c = other.client.Client()\n    return c.run()\n', ['other/client.py']],
+        ['a module outside the project', 'from ours.client import Client\nimport ext.client\n\ndef go():\n    c = ext.client.Client()\n    return c.run()\n', []],
+        ['the same in an annotation', 'from ours.client import Client\nimport ext.client\n\ndef go(c: ext.client.Client):\n    return c.run()\n', []],
+        ['a module imported from its package', 'from ours import client\n\ndef go():\n    c = client.Client()\n    return c.run()\n', ['ours/client.py']],
+        ['an alias', 'import ours.client as oc\nimport other.client\n\ndef go(c: oc.Client):\n    return c.run()\n', ['ours/client.py']],
+        ['a package that passes the class on', 'import other\nfrom other import Client as C\n\ndef go():\n    c = other.Client()\n    return c.run()\n', ['other/impl.py']],
+    ])('%s', async (_name, body, expected) => {
+        expect(await target(body)).toEqual(expected);
+    });
+});
+
+describe('the type of a local variable, with functions inside functions', () => {
+    const types = 'class A:\n    def run(self):\n        return 1\n\nclass B:\n    def run(self):\n        return 2\n\n';
+    /** What `run` the function `from` calls. */
+    const runs = async (body: string, from: string) => (await calls({ 'm.py': types + body }))
+        .filter(e => e.split(' -> ')[0].endsWith(from) && e.endsWith('.run')).map(e => /#(\w)\.run$/.exec(e)?.[1]);
+
+    it.each([
+        ['an inner function binds the name to another type', 'def outer():\n    c = A()\n    def inner():\n        c = B()\n        return c\n    return c.run()\n', 'outer', ['a']],
+        ['only an inner function binds the name', 'def outer(c):\n    def inner():\n        c = B()\n        return c\n    return c.run()\n', 'outer', []],
+        ['a class inside binds the name', 'def outer():\n    c = A()\n    class K:\n        c = B()\n    return c.run()\n', 'outer', ['a']],
+        ['the inner function reads the outer local', 'def outer():\n    c = A()\n    def inner():\n        return c.run()\n    return inner\n', 'inner', ['a']],
+        ['the inner function reads the outer parameter', 'def outer(c: A):\n    def inner():\n        return c.run()\n    return inner\n', 'inner', ['a']],
+        ['the inner function has its own', 'def outer():\n    c = A()\n    def inner(c: B):\n        return c.run()\n    return inner\n', 'inner', ['b']],
+        ['the inner function has its own of unknown type', 'def outer():\n    c = A()\n    def inner(c):\n        return c.run()\n    return inner\n', 'inner', []],
+        ['`nonlocal` in the inner function gives the outer name a second type', 'def outer():\n    c = A()\n    def inner():\n        nonlocal c\n        c = B()\n    inner()\n    return c.run()\n', 'outer', []],
+        ['a comprehension has a variable of that name', 'def outer(c: A, cs):\n    return [c.run() for c in cs]\n', 'outer', []],
+        ['a method does not see a name of its class body', 'def outer():\n    c = A()\n    class K:\n        c = B()\n        def go(self):\n            return c.run()\n    return K\n', 'go', ['a']],
+    ])('%s', async (_name, body, from, expected) => {
+        expect(await runs(body, from)).toEqual(expected);
+    });
+});

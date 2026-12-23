@@ -41,6 +41,9 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
 - **Phase 60, bases**: `inherits` and `implements` targets go through the scope rules of calls (`resolveBase`). Which files
   use a class whose bases changed is known only after storing, so they are noted in the same transaction
   (`pending_type_users`) and stored in a second one; a crash in between leaves the note for the next batch or start.
+- **Phase 62, types of Python locals**: `ownNodes` leaves out what a function or class inside binds, `localScope` finds the
+  function whose variable a name is. `pythonType` keeps the module a type is written with. On 8 packages of the standard
+  library 1 wrong call is gone and 11 are found; the three projects are unchanged.
 - **Phase 61, history in one pass**: `GitService.getHistories` reads more than 20 files from one `git log --name-status -M`, fewer
   one by one with the same rules, so an update stores what a full index would. Compared on 4 repositories (about 270
   files): no difference between the two; 2 files differ from `git log --follow`, which had taken a copy for a rename.

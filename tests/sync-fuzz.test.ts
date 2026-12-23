@@ -155,6 +155,9 @@ const python: Project = {
             `from ${any()} import svc\n\ndef go():\n    return svc.run()\n`,
             `from ${any()} import svc as s\n\ndef go():\n    return s.run()\n`,
             `import ${any()} as p\n\ndef go():\n    return p.svc.run()\n`,
+            `import ${any()} as p\n\ndef go():\n    c = p.M()\n    return c.run()\n`,
+            (m => `import ${m}\n\ndef go(c: ${m}.M):\n    def inner():\n        return c.run()\n    return inner\n`)(any()),
+            `from ${pkg()} import base\n\ndef go():\n    c = base.Base()\n    return c.run()\n`,
             `import ${any()} as p\n\nclass M(p.M):\n    def go(self):\n        return self.run()\n`,
         ]);
     },
