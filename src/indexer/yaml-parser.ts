@@ -86,9 +86,10 @@ export class YamlParser implements CodeParser {
             }
         };
 
+        const { load } = require('js-yaml') as typeof yaml; // at the first YAML file, not at start-up
         let doc: unknown;
         try {
-            doc = (require('js-yaml') as typeof yaml).load(content, { listener }); // loaded at the first YAML file, not at start-up
+            doc = load(content, { listener });
         } catch {
             // Malformed YAML (YAMLException) — emit only the file node, no throw.
             return { nodes, edges };

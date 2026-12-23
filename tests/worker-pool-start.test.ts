@@ -35,6 +35,18 @@ describe('WorkerPool start', () => {
         await pool.dispose();
     });
 
+    it('a thread that cannot be created fails the task, and the next task tries again', async () => {
+        const pool = new WorkerPool(1, { warmUpMs: 60_000 });
+        const spawn = (pool as any).spawnWorker;
+        (pool as any).spawnWorker = () => { throw new Error('EAGAIN'); };
+        await expect(pool.runTask({ filePath: 'x', commit: 'c', version: 1 })).rejects.toThrow('EAGAIN');
+        (pool as any).spawnWorker = spawn;
+        const task = pool.runTask({ filePath: 'x', commit: 'c', version: 1 });
+        task.catch(() => {});
+        expect(threads(pool)).toBe(1);
+        await pool.dispose();
+    });
+
     it('starts none when it is disposed before the delay ends', async () => {
         const pool = new WorkerPool(2, { warmUpMs: 30 });
         await pool.dispose();

@@ -72,17 +72,20 @@ export class WorkerPool implements Disposable {
         // them: each loads the parsers (TypeScript alone is 9 MB) while the
         // main thread syncs. They start with the first task, or after
         // WARM_UP_MS when none came, so that the first save finds them ready.
-        this.warmUpTimer = setTimeout(() => this.startWorkers(), warmUpMs);
+        this.warmUpTimer = setTimeout(() => {
+            // Nobody waits for this start: the first task tries again and reports the reason.
+            try { this.startWorkers(); } catch (err) { log.error('Worker threads did not start:', { detail: err }); }
+        }, warmUpMs);
         this.warmUpTimer.unref();
     }
 
     private startWorkers(): void {
         if (this.started || this._disposed) return;
-        this.started = true;
         clearTimeout(this.warmUpTimer);
-        for (let i = 0; i < this.size; i++) {
+        for (let i = this.workers.length; i < this.size; i++) {
             this.spawnWorker();
         }
+        this.started = true;
     }
 
     /**
@@ -179,8 +182,8 @@ export class WorkerPool implements Disposable {
             ));
         }
 
-        this.startWorkers();
         return new Promise((resolve, reject) => {
+            this.startWorkers(); // throws, and so rejects, when the system gives no thread
             const entry: QueueEntry = { task, resolve, reject, settled: false };
             this.queue.push(entry);
             this.processNext();

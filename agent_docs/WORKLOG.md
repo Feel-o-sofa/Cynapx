@@ -32,6 +32,14 @@ What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each fo
   the class's base changes; a function that a plain Python module imports is not found through that module
   (`import x as S; S.f()`).
 
+- Left from the reviews of this batch, each rare or a matter of cost: an exported table of more than 2,000 characters
+  that takes a value from `require()` does not count as passing on; a constant hides a type alias of the same name;
+  `export type R = X` is recorded as the file's own; re-exports inside a `namespace` are not seen; `new b.Client()`,
+  `<b.Card />` and nested destructuring do not wait for a name the module lacks; `resolvedFileOf` uses an internal
+  TypeScript call, which `tests/sync-fuzz.test.ts` would show missing after an upgrade.
+- **Phase 58, start-up**: worker threads start with the first task or after 3 s; a thread that cannot be created fails
+  its task, and the next task tries again.
+
 ## 2026-12-22 — a day of fixes found by use (phases 42 to 52)
 
 What changed is in `CHANGELOG.md`; this lists decisions and what is left. Work went into integration branches
