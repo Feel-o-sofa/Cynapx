@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { noHistoryHint, symbolNotFoundResult } from './_utils.js';
 
 /** The commits listed for a symbol. */
 const HISTORY_SHOWN = 10;
@@ -35,7 +35,7 @@ export const getSymbolHistoryHandler: ToolHandler = {
         const history = lines ?? node.history;
         const ofFile = !lines && node.symbol_type !== 'file';
         if (!history || history.length === 0) {
-            return { content: [{ type: 'text', text: `## History: \`${node.qualified_name}\`\n\nNo history recorded. Run \`backfill_history\` first to populate commit history.` }] };
+            return { content: [{ type: 'text', text: `## History: \`${node.qualified_name}\`\n\nNo history recorded. ${noHistoryHint(ctx.gitService)}` }] };
         }
 
         let text = `## History: \`${node.qualified_name}\`\n\n`;

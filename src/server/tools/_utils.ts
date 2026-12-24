@@ -101,6 +101,12 @@ export interface StructuredSymbolResult {
     score?: number;
 }
 
+/** What to say where no commit is recorded: outside git there is none to be had. */
+export function noHistoryHint(gitService?: { isRepository(): boolean }): string {
+    return gitService && !gitService.isRepository() ? 'This project is not in a git repository, so it has no commit history.'
+        : 'Run `backfill_history` first to populate commit history.';
+}
+
 /** A list as JSON with one entry on each line: half the size of indented JSON, and still easy to read. */
 export function jsonLines(entries: readonly unknown[]): string {
     return entries.length === 0 ? '[]' : `[\n${entries.map(e => JSON.stringify(e)).join(',\n')}\n]`;

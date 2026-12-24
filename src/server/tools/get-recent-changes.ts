@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { noHistoryHint } from './_utils.js';
 import type { GitService } from '../../indexer/git-service.js';
 import type { NodeRepository } from '../../db/node-repository.js';
 import type { CodeNode } from '../../types/index.js';
@@ -156,7 +157,7 @@ export const getRecentChangesHandler: ToolHandler = {
         }
 
         if (sorted.length === 0) {
-            return { content: [{ type: 'text', text: 'No recent changes found. Run `backfill_history` first to populate commit history.' }] };
+            return { content: [{ type: 'text', text: `No recent changes found. ${noHistoryHint(ctx.gitService)}` }] };
         }
 
         let text = `## Recent Changes\n`;

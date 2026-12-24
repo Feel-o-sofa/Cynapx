@@ -100,6 +100,19 @@ describe('history by line', () => {
         expect(await churn('calm')).toMatchObject({ value: 1, impact: 0.02 });
     }, 60_000);
 
+    it('says that there is no history outside git, and gives no advice that cannot help', async () => {
+        const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-nogit-'));
+        try {
+            const ctx = { ...deps.getContext(), gitService: new GitService(outside), graphEngine: { nodeRepo: engine.nodeRepo, getNodeByQualifiedName: () => ({ qualified_name: 'x#y', symbol_type: 'function', file_path: path.join(outside, 'x.py'), start_line: 1, end_line: 2 }) } };
+            const ask = async (tool: string) => (await executeTool(tool, { qualified_name: 'x#y' }, { ...deps, getContext: () => ctx })).content[0].text;
+            for (const tool of ['get_symbol_history', 'get_recent_changes']) {
+                const answer = await ask(tool);
+                expect(answer).toContain('not in a git repository');
+                expect(answer).not.toContain('backfill_history');
+            }
+        } finally { fs.rmSync(outside, { recursive: true, force: true }); }
+    });
+
     it('says that the commits are those of the file when git cannot tell the lines', async () => {
         const node = engine.getNodeByQualifiedName(`${toCanonical(path.join(project, 'new.py'))}#alpha`)!;
         const without = { ...deps, getContext: () => ({ ...deps.getContext(), gitService: undefined, graphEngine: { getNodeByQualifiedName: () => ({ ...node, history: [{ hash: 'a'.repeat(40), message: 'm', author: 'T', date: '2026-01-01' }] }) } }) };
