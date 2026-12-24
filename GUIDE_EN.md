@@ -237,7 +237,7 @@ node dist/bootstrap.js check_consistency --path ./app --repair --force
 
 **Authentication (REST only):** the API Bearer token is read from the `KNOWLEDGE_TOOL_TOKEN` environment variable. When that variable is unset, a token is auto-generated and written to `~/.cynapx/api-token` (file mode `0600`) — it is **not** printed to stdout/stderr. Send it as `Authorization: Bearer <token>` on REST requests. The MCP server (stdio) does not use the token — it is REST-only. `GET /healthz` is always unauthenticated.
 
-**Environment variables:** `CYNAPX_LOG_LEVEL` (`debug`\|`info`\|`warn`\|`error`\|`silent`) tunes log verbosity (logs go to stderr); `CYNAPX_LOG_PAYLOADS=1` enables redacted request-payload logging; `NODE_ENV=production` disables the Swagger UI at `/api/docs`. Embedding-provider variables are covered in [§2.6](#26-model-agnostic-embeddings).
+**Environment variables:** `CYNAPX_LOG_LEVEL` (`debug`\|`info`\|`warn`\|`error`\|`silent`) tunes log verbosity (logs go to stderr); `CYNAPX_READY_WAIT_MS` (default `20000`) is how long a tool call waits for an index that is being built before it answers that it is not ready; `CYNAPX_LOG_PAYLOADS=1` enables redacted request-payload logging; `NODE_ENV=production` disables the Swagger UI at `/api/docs`. Embedding-provider variables are covered in [§2.6](#26-model-agnostic-embeddings).
 
 ---
 

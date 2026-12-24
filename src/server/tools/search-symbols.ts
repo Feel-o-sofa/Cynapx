@@ -44,6 +44,10 @@ export const searchSymbolsHandler: ToolHandler = {
         // reach SQLite as LIMIT -1 (= unlimited).
         const limit = Math.min(Math.max(Math.floor(args.limit) || 10, 1), 200);
         const contexts = deps.visibleContexts?.() ?? deps.workspaceManager.getAllContexts();
+        // Not an empty list: that would say the code has no such symbol.
+        if (contexts.length === 0) {
+            return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
+        }
         // P9-4: wrap keyword-only nodes with a positional confidence score so
         // every code path produces uniform `{ node, score }` pairs. The top
         // keyword hit scores 1, the next 1/2, then 1/3, ... mirroring the

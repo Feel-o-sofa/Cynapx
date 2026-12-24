@@ -29,7 +29,7 @@ class Session {
     constructor(cwd: string) {
         this.child = spawn(process.execPath, [TSX_CLI, path.join(REPO_ROOT, 'src', 'bootstrap.ts'), '--no-watch'], {
             cwd,
-            env: { ...process.env, HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), CYNAPX_EMBED_PROVIDER: 'null' },
+            env: { ...process.env, HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_READY_WAIT_MS: '170000' },
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         this.child.stderr!.on('data', d => { this.stderr += d; });

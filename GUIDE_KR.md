@@ -237,7 +237,7 @@ node dist/bootstrap.js check_consistency --path ./app --repair --force
 
 **인증 (REST 전용):** API Bearer 토큰은 `KNOWLEDGE_TOOL_TOKEN` 환경변수에서 읽습니다. 이 변수가 설정되지 않으면 토큰이 자동 생성되어 `~/.cynapx/api-token` 파일(모드 `0600`)에 기록됩니다 — stdout/stderr로는 출력되지 **않습니다**. REST 요청 시 `Authorization: Bearer <token>`으로 전송합니다. MCP 서버(stdio)는 토큰을 사용하지 않습니다(REST 전용). `GET /healthz`는 항상 인증 없이 접근 가능합니다.
 
-**환경변수:** `CYNAPX_LOG_LEVEL`(`debug`\|`info`\|`warn`\|`error`\|`silent`)로 로그 상세도 조정(로그는 stderr로 출력); `CYNAPX_LOG_PAYLOADS=1`로 마스킹된 요청 페이로드 로깅 활성화; `NODE_ENV=production`이면 `/api/docs`의 Swagger UI 비활성화. 임베딩 제공자 변수는 [§2.6](#26-모델-비종속-임베딩) 참고.
+**환경변수:** `CYNAPX_LOG_LEVEL`(`debug`\|`info`\|`warn`\|`error`\|`silent`)로 로그 상세도 조정(로그는 stderr로 출력); `CYNAPX_READY_WAIT_MS`(기본값 `20000`)는 인덱스를 만드는 동안 도구 호출이 기다리는 시간이며, 지나면 아직 준비되지 않았다고 답함; `CYNAPX_LOG_PAYLOADS=1`로 마스킹된 요청 페이로드 로깅 활성화; `NODE_ENV=production`이면 `/api/docs`의 Swagger UI 비활성화. 임베딩 제공자 변수는 [§2.6](#26-모델-비종속-임베딩) 참고.
 
 ---
 

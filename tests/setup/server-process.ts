@@ -33,7 +33,7 @@ export class ServerProcess {
         // HOME is the test file's own (tests/setup/isolate-home.ts).
         this.child = spawn(process.execPath, [...ENTRY, ...args], {
             cwd: REPO_ROOT,
-            env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'info', ...env },
+            env: { ...process.env, CYNAPX_EMBED_PROVIDER: 'null', CYNAPX_LOG_LEVEL: 'info', CYNAPX_READY_WAIT_MS: '170000', ...env },
             stdio: ['pipe', 'pipe', 'pipe'],
         });
         running.add(this);
