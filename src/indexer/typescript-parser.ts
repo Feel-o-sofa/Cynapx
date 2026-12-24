@@ -186,6 +186,9 @@ function holdsFixedObject(init: ts.Expression, depth: number): boolean {
         && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'Object';
 }
 
+/** Stands for all of a type alias among DeltaGraph.members: a file that imports the alias is resolved again when it changes. */
+const aliasMember = (name: string): string => `type ${name}`;
+
 /**
  * Every name a file exports and where it comes from, one line each, sorted: `run = here` for
  * a function or class of its own, `run = run from './x'` for a re-export, `* = * from './x'` for
@@ -193,7 +196,7 @@ function holdsFixedObject(init: ts.Expression, depth: number): boolean {
  * and literal values, and in brackets the imports, constants and type aliases it draws on.
  * Nothing else may be left out: what is not in the line can change without waking an importer.
  * See DeltaGraph.exports. The members of its classes and interfaces are written out the same way
- * (DeltaGraph.members), each as a hash.
+ * (DeltaGraph.members), each as a hash, and so is what a type alias stands for (see aliasMember).
  */
 function outlineOf(sourceFile: ts.SourceFile): { exports: string[]; members: Record<string, string> } {
     const lines = new Set<string>();
@@ -303,13 +306,16 @@ function outlineOf(sourceFile: ts.SourceFile): { exports: string[]; members: Rec
     }
     const members: Record<string, string> = {};
     const collect = (n: ts.Node): void => {
-        if ((ts.isClassLike(n) || ts.isInterfaceDeclaration(n)) && n.name) {
+        const holder = ts.isTypeAliasDeclaration(n) && ts.isTypeLiteralNode(n.type) ? n.type : ts.isClassLike(n) || ts.isInterfaceDeclaration(n) ? n : undefined;
+        if (ts.isTypeAliasDeclaration(n)) members[`${n.name.text}.${aliasMember(n.name.text)}`.toLowerCase()] = createHash('sha1').update(text(n)).digest('hex').slice(0, 12);
+        const owner = ts.isTypeAliasDeclaration(n) || ts.isClassLike(n) || ts.isInterfaceDeclaration(n) ? n.name : undefined;
+        if (holder && owner) {
             const add = (name: ts.Node, member: ts.Node) => {
-                const key = `${n.name!.text}.${text(name)}`.toLowerCase();
+                const key = `${owner.text}.${text(name)}`.toLowerCase();
                 const isStatic = has(member, ts.SyntaxKind.StaticKeyword) ? 'static ' : '';
                 members[key] = createHash('sha1').update(`${members[key] ?? ''}${isStatic}${member.kind} ${written(member)}`).digest('hex').slice(0, 12);
             };
-            for (const member of n.members) {
+            for (const member of holder.members) {
                 if (member.name) add(member.name, member);
                 else if (ts.isConstructorDeclaration(member)) for (const p of member.parameters) if (ts.isParameterPropertyDeclaration(p, member)) add(p.name, p);
             }
@@ -743,6 +749,18 @@ export class TypeScriptParser implements CodeParser {
 
             this.resolveAccessorUse(node, sourceFile, canonicalFilePath, edges, awaitedNames);
 
+            if (ts.isImportSpecifier(node)) {
+                // A type leaves no edge: without this nobody would tell the file that it is there now, another one, or gone.
+                // Whatever the name stands for today, it may be a type tomorrow.
+                const imported = this.typeChecker?.getSymbolAtLocation(node.name), target = imported && this.resolveAlias(imported);
+                const declared = target !== imported ? target?.declarations?.[0] : undefined;
+                if (declared ? !this.isLibraryFile(declared.getSourceFile()) : this.mayBeProjectModule(node.parent.parent.parent.moduleSpecifier)) {
+                    const name = declared ? target!.getName() : (node.propertyName ?? node.name).text;
+                    if (!declared) awaitedNames.add(name.toLowerCase());
+                    awaitedNames.add(memberKey(aliasMember(name).toLowerCase()));
+                }
+            }
+
             const missing = this.missingExport(node);
             if (missing) awaitedNames.add(missing.toLowerCase());
 
@@ -800,6 +818,11 @@ export class TypeScriptParser implements CodeParser {
             return (from.getSymbol()?.flags ?? 0) & ts.SymbolFlags.ValueModule && !from.getProperty(name.text) ? name.text : undefined;
         }
         return undefined;
+    }
+
+    /** Whether a specifier can lead to a file of the project, there or not: a package that is not installed cannot. */
+    private mayBeProjectModule(specifier: ts.Expression): boolean {
+        return ts.isStringLiteral(specifier) && (/^\.{1,2}(\/|$)/.test(specifier.text) || this.resolution.candidates(specifier.text).length > 0);
     }
 
     /** The string a node imports from: `import`, `export … from`, `import x = require()`, `import()`, `require()`, `import('x')` types. */
@@ -1321,7 +1344,8 @@ export class TypeScriptParser implements CodeParser {
         // `const log = makeLogger()`), but the compiler knows which function it is.
         // From the callee as written, not from the declaration the checker reduced it to:
         // `obj.run` is the property of whatever `obj` is, a conditional or a parameter included.
-        const target = namesNode || !symbol || !ts.isCallExpression(node) || !ts.isExpression(callee) ? undefined : this.followedFunction(callee);
+        const target = namesNode || !symbol || !ts.isCallExpression(node) || !ts.isExpression(callee) ? undefined
+            : this.followedFunction(callee) ?? this.takenMember(symbol)?.declarations![0];
         if (target) {
             edges.push({
                 from_qname: fromQName,
@@ -1416,7 +1440,8 @@ export class TypeScriptParser implements CodeParser {
         } else if ((ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && isHandedOver(node)) {
             found = this.typeChecker.getSymbolAtLocation(node);
         }
-        const symbol = found && this.resolveAlias(found);
+        const local = found && this.resolveAlias(found);
+        const symbol = (local && this.takenMember(local)) ?? local;
         const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
         if (declaration && (this.isLibraryFile(declaration.getSourceFile()) || isLocalValue(declaration))) return;
         // A constant, a class or a missing export today, a function perhaps tomorrow.
@@ -1458,6 +1483,25 @@ export class TypeScriptParser implements CodeParser {
         if (!ts.isArrowFunction(raw) && !ts.isFunctionExpression(raw)) return undefined;
         const owner = functionOwner(raw);
         return owner && definedFunction(owner) === raw ? owner : undefined;
+    }
+
+    /**
+     * The method an interface asks for that a local name was taken from: `onChange` of `({ onChange }: Props)` or of
+     * `const { onChange } = props`. A call of it says what `props.onChange()` says. Not with a default value, which
+     * may be what runs, nor where the types leave more than one such method.
+     */
+    private takenMember(symbol: ts.Symbol): ts.Symbol | undefined {
+        const element = symbol.declarations?.length === 1 ? symbol.declarations[0] : undefined;
+        if (!element || !ts.isBindingElement(element) || element.dotDotDotToken || element.initializer || !ts.isObjectBindingPattern(element.parent)) return undefined;
+        const key = element.propertyName ?? element.name, holder = element.parent.parent;
+        if (!ts.isIdentifier(key) && !ts.isStringLiteralLike(key)) return undefined;
+        if (!ts.isParameter(holder)) {
+            if (!ts.isVariableDeclaration(holder) || !holder.initializer || !(ts.getCombinedNodeFlags(holder) & ts.NodeFlags.Const)) return undefined;
+            const from = withoutWrapping(holder.initializer);
+            if (!ts.isIdentifier(from) && !ts.isPropertyAccessExpression(from) && from.kind !== ts.SyntaxKind.ThisKeyword) return undefined;
+        }
+        const member = this.typeChecker?.getTypeAtLocation(element.parent).getProperty(key.text), declared = member?.declarations;
+        return declared?.length === 1 && isDeclaredMethod(declared[0]) && !this.isLibraryFile(declared[0].getSourceFile()) ? member : undefined;
     }
 
     private followDeclaration(declaration: ts.Node, path: string[], depth: number, active: Set<ts.Node>): ts.FunctionLikeDeclaration | undefined {

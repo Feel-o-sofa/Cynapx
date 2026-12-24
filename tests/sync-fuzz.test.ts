@@ -199,6 +199,12 @@ const others: Record<string, Project> = {
         'u1.ts': ["import { Box } from './box';\nexport function go(b: Box) { b.size = b.size; use(b.run); }\n", "import { Box, helper } from './box';\nexport const go = () => { new Box(); return { helper }; };\n", "import * as b from './box';\nexport function go({ size }: b.Box) { use(b.helper, size); }\n"],
         'u2.ts': ["import { Box } from './box';\nexport class Kid extends Box { constructor() { super(); use(this.run); } }\n", "import { Box } from './box';\nexport class Kid extends Box { get size() { return super.size; } }\n", "import { Base } from './base';\nexport function go(b: Base) { return b.size; }\n"],
     }),
+    'typescript props': variants({
+        'props.ts': ["import { Base } from './base';\nexport interface Props extends Base { save: () => void; }\n", "export type Props = { change: (v: string) => void; save(): void };\n", "export interface Props { change: string; save?: () => void; }\n", "export class Props { change() {} save = () => 1; }\n", "export { Base as Props } from './base';\n"],
+        'base.ts': ['export interface Base { change(v: string): void; }\n', 'export interface Base { change: number; save: (() => void) | undefined; }\n', 'export type Base = { save: () => void };\n', 'export const other = 1;\n'],
+        'u1.ts': ["import { Props } from './props';\nexport function go({ change, save: s }: Props) { change('x'); s(); }\n", "import { Props } from './props';\nexport function go(p: Props) { const { change, save } = p; change('x'); use(save); }\n", "import { Props } from './props';\nexport const go = ({ change, save }: Props) => { [1].map(() => save()); return { change }; };\n"],
+        'u2.ts': ["import { Base } from './base';\nexport function go({ change, save }: Base) { change('x'); save(); }\n", "import type { Props } from './props';\nimport type { Base } from './base';\nexport function go({ change, save = () => {} }: Props | Base) { change('x'); save(); }\n"],
+    }),
     go: variants({
         'go.mod': ['module example.com/app\n'],
         'util/a.go': ['package util\n\ntype Client struct{}\n\nfunc (c *Client) Run() int { return 1 }\n', 'package util\n\ntype Client struct{ Base }\n', 'package util\n\nfunc Format() int { return 1 }\n'],

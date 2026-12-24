@@ -194,6 +194,37 @@ describe('a member of an interface with a function type', () => {
     });
 });
 
+describe('a member taken out of an object by its name', () => {
+    const props = 'export interface Props { onChange: (v: string) => void; onSave(): void; label: string; }\nexport interface Other { onChange: (v: string) => void; }\n';
+    const of = async (code: string) => {
+        const g = await parse({ 'props.ts': props, 'a.ts': `import { Props, Other } from './props';\n${code}` });
+        return { calls: g.calls.filter(c => c.includes('props.ts')), asValues: g.asValues.filter(c => c.includes('props.ts')) };
+    };
+
+    it.each([
+        ['a parameter', 'export function Editor({ onChange, onSave: save }: Props) { onChange("x"); save(); }'],
+        ['a const', 'export function Editor(props: Props) { const { onChange, onSave: save } = props; onChange("x"); save(); }'],
+        ['a function inside', 'export function Editor({ onChange, onSave: save }: Props) { [1].forEach(() => { onChange("x"); save(); }); }'],
+    ])('leads to the member, from %s', async (_, code) => {
+        expect(await of(code)).toEqual({ calls: ['#editor -> props.ts#props.onchange', '#editor -> props.ts#props.onsave'], asValues: [] });
+    });
+
+    it('is handed over as the member', async () => {
+        expect(await of('export function Editor({ onChange }: Props) { setTimeout(onChange); return { onChange }; }'))
+            .toEqual({ calls: [], asValues: ['#editor -> props.ts#props.onchange', '#editor -> props.ts#props.onchange'] });
+    });
+
+    it.each([
+        ['a default value may run instead', 'export function Editor({ onChange = () => {} }: Partial<Props>) { onChange("x"); }'],
+        ['one of two interfaces is meant', 'export function Editor({ onChange }: Props | Other) { onChange("x"); }'],
+        ['the value is one of two', 'export function Editor(a: Props, b: Props, c: boolean) { const { onChange } = c ? a : b; onChange("x"); }'],
+        ['a parameter only has the name', 'export function Editor(onChange: () => void) { onChange(); }'],
+        ['the rest holds it', 'export function Editor({ label, ...onChange }: any) { onChange("x"); }'],
+    ])('leads nowhere when %s', async (_, code) => {
+        expect(await of(code)).toEqual({ calls: [], asValues: [] });
+    });
+});
+
 describe('functions made by a wrapper', () => {
     it('are symbols with their callers and calls: useCallback, debounce, nested wrappers', async () => {
         const g = await parse({ 'a.tsx': `
