@@ -125,7 +125,7 @@ Cynapx never writes to your project directory. All persistent data lives in `~/.
 | Requirement | Version | Notes |
 |-------------|---------|-------|
 | Node.js | >= 22 | Required |
-| Git | Any recent | Required for `backfill_history` and churn metrics |
+| Git | Any recent | Required for history, recent changes and churn |
 | Python | 3.9+ | Optional — runs the Jina embedding sidecar, the default provider under the `full` profile (§2.7). Needs `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx is **not published to npm**. Installation is via `git clone` only.
@@ -332,7 +332,7 @@ Unknown values fall back to `frontier` with a warning on stderr.
 | Step | When |
 |------|------|
 | `initialize_project` | First time you work with a project, or after `purge_index` |
-| `backfill_history` | After initial indexing — unlocks churn metrics in `get_risk_profile` and `get_hotspots` |
+| `backfill_history` | Fills in the latest commits of files indexed without a history (shown by `get_symbol_details`) |
 | `re_tag_project` | After upgrading Cynapx, or after manually editing structural tag rules |
 | `check_consistency` | Before a major analysis session; use `repair: true` if drift is detected |
 | `purge_index` | When you want a clean slate — e.g., after a major rename or restructuring |
@@ -526,7 +526,7 @@ Duration: 2.1s
 
 #### `backfill_history`
 
-Walk the Git log for all indexed files and map each commit to the symbols it touched. This populates the `churn` metric used by `get_risk_profile` and `get_hotspots`.
+Walk the Git log for all indexed files and store the latest commits of each file, at most 5. `get_symbol_details` shows them. `get_symbol_history`, `get_recent_changes` and `get_risk_profile` ask git themselves and use them only without a repository.
 
 **Parameters:** none
 
@@ -1216,7 +1216,7 @@ Calculate a composite risk score for a symbol, combining cyclomatic complexity, 
 |------|------|-------------|
 | `qualified_name` | string | Symbol to profile |
 
-**Returns:** `{ symbol, score, level, factors[] }` where `level` is `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"` and each factor has `{ metric, value, impact }`.
+**Returns:** `{ symbol, score, level, factors[] }` where `level` is `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"` and each factor has `{ metric, value, impact }`. Churn is the number of commits that changed the lines of the symbol, read from git; without a repository it is that of its file in the index (`counted` says which).
 
 **Example call:**
 
@@ -1227,20 +1227,17 @@ qualified_name: "OrderService.processCheckout"
 
 **Example output:**
 
-```
-Risk Profile: OrderService.processCheckout
-
-  Risk Score:  87 / 100  (HIGH)
-  Complexity:  34 (cyclomatic)  — top 2% of codebase
-  Churn:       42 commits in last 90 days  — very high
-  Coupling:    fan_in=8, fan_out=14  — high coupling
-
-Recommendations:
-  1. Decompose processCheckout into smaller single-responsibility methods
-     (target: CC < 10 per method)
-  2. Introduce a CheckoutOrchestrator to reduce fan_out
-  3. Add integration tests before any refactor — current test coverage: 2 related tests
-  4. Backlog: review 42 recent commits for recurring bug patterns
+```json
+{
+  "symbol": "c:/app/src/order-service.ts#orderservice.processcheckout",
+  "score": 0.63,
+  "level": "HIGH",
+  "factors": [
+    { "metric": "Git Churn", "value": 14, "impact": 0.28, "counted": "commits that changed the symbol, at most 20" },
+    { "metric": "Complexity", "value": 34, "impact": 0.3 },
+    { "metric": "Coupling (Fan-in)", "value": 8, "impact": 0.05 }
+  ]
+}
 ```
 
 ---

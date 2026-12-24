@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { CHURN_FULL } from '../../graph/refactoring-engine.js';
 import { requireEngine, symbolNotFoundResult } from './_utils.js';
 
 export const getRiskProfileHandler: ToolHandler = {
@@ -16,7 +17,11 @@ export const getRiskProfileHandler: ToolHandler = {
         if (!ctx) {
             return { content: [{ type: 'text', text: 'Error: No active project. Run initialize_project first.' }], isError: true };
         }
-        const profile = await requireEngine(ctx, 'refactorEngine').getRiskProfile(args.qualified_name);
+        const node = ctx.graphEngine?.getNodeByQualifiedName(args.qualified_name);
+        // The index keeps five commits of each file; git knows those of the symbol.
+        const commits = node && node.symbol_type !== 'file'
+            ? await ctx.gitService?.getLineHistory(node.file_path, node.start_line, node.end_line, CHURN_FULL) : undefined;
+        const profile = await requireEngine(ctx, 'refactorEngine').getRiskProfile(args.qualified_name, commits?.length);
         if (!profile) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         return { content: [{ type: "text", text: JSON.stringify(profile, null, 2) }] };
     }

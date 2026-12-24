@@ -125,7 +125,7 @@ Cynapx는 프로젝트 디렉토리에 절대 쓰지 않습니다. 모든 영속
 | 요구사항 | 버전 | 비고 |
 |----------|------|------|
 | Node.js | >= 22 | 필수 |
-| Git | 최신 버전 | `backfill_history` 및 churn 메트릭에 필요 |
+| Git | 최신 버전 | 변경 이력, 최근 변경, churn에 필요 |
 | Python | 3.9+ | 선택 — `full` 프로파일의 기본 임베딩 제공자인 Jina 사이드카 실행 (§2.7). `torch`와 `transformers` 4.53 이상 필요 (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx는 **npm에 게시되지 않습니다**. `git clone`으로만 설치합니다.
@@ -332,7 +332,7 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 | 단계 | 시점 |
 |------|------|
 | `initialize_project` | 프로젝트 최초 작업 시, 또는 `purge_index` 이후 |
-| `backfill_history` | 초기 인덱싱 후 — `get_risk_profile`과 `get_hotspots`의 churn 메트릭을 활성화 |
+| `backfill_history` | 이력 없이 색인된 파일의 최근 커밋을 채움 (`get_symbol_details`에 표시) |
 | `re_tag_project` | Cynapx 업그레이드 후, 또는 구조적 태그 규칙을 수동으로 편집한 후 |
 | `check_consistency` | 주요 분석 세션 전. 드리프트가 감지되면 `repair: true` 사용 |
 | `purge_index` | 깨끗한 상태를 원할 때 — 예: 대규모 이름 변경이나 구조 개편 후 |
@@ -515,7 +515,7 @@ Duration: 2.1s
 
 #### `backfill_history`
 
-인덱싱된 모든 파일의 Git 로그를 순회하고 각 커밋을 그것이 수정한 심볼에 매핑합니다. `get_risk_profile`과 `get_hotspots`에서 사용되는 `churn` 메트릭을 채웁니다.
+인덱싱된 모든 파일의 Git 로그를 순회하고 파일마다 최근 커밋을 최대 5개 저장합니다. `get_symbol_details`가 이를 보여 줍니다. `get_symbol_history`, `get_recent_changes`, `get_risk_profile`은 git에 직접 물어보며, 저장소가 없을 때만 이 기록을 씁니다.
 
 **파라미터:** 없음
 
@@ -1180,7 +1180,7 @@ Rank  Symbol                              CC   LOC  Fan-in  File
 |------|------|------|
 | `qualified_name` | string | 프로파일링할 심볼 |
 
-**반환값:** `{ symbol, score, level, factors[] }` (`level`은 `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"`, 각 factor는 `{ metric, value, impact }`).
+**반환값:** `{ symbol, score, level, factors[] }` (`level`은 `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"`, 각 factor는 `{ metric, value, impact }`). Churn은 그 심볼의 줄을 바꾼 커밋 수로, git에서 직접 읽습니다. 저장소가 없으면 색인에 있는 파일의 커밋 수를 쓰며, 어느 쪽인지는 `counted`에 나옵니다.
 
 **호출 예시:**
 
@@ -1191,20 +1191,17 @@ qualified_name: "OrderService.processCheckout"
 
 **출력 예시:**
 
-```
-Risk Profile: OrderService.processCheckout
-
-  Risk Score:  87 / 100  (HIGH)
-  Complexity:  34 (cyclomatic)  — 코드베이스 상위 2%
-  Churn:       최근 90일간 42회 커밋  — 매우 높음
-  Coupling:    fan_in=8, fan_out=14  — 높은 커플링
-
-Recommendations:
-  1. processCheckout을 더 작은 단일 책임 메서드들로 분해
-     (목표: 메서드당 CC < 10)
-  2. fan_out 감소를 위해 CheckoutOrchestrator 도입
-  3. 리팩토링 전 통합 테스트 추가 — 현재 관련 테스트: 2개
-  4. 백로그: 반복적인 버그 패턴을 위한 최근 42개 커밋 검토
+```json
+{
+  "symbol": "c:/app/src/order-service.ts#orderservice.processcheckout",
+  "score": 0.63,
+  "level": "HIGH",
+  "factors": [
+    { "metric": "Git Churn", "value": 14, "impact": 0.28, "counted": "commits that changed the symbol, at most 20" },
+    { "metric": "Complexity", "value": 34, "impact": 0.3 },
+    { "metric": "Coupling (Fan-in)", "value": 8, "impact": 0.05 }
+  ]
+}
 ```
 
 ---

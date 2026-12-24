@@ -17,6 +17,7 @@ import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { GitService } from '../src/indexer/git-service';
 import { GraphEngine } from '../src/graph/graph-engine';
+import { RefactoringEngine } from '../src/graph/refactoring-engine';
 import { OptimizationEngine } from '../src/graph/optimization-engine';
 import { executeTool } from '../src/server/tool-dispatcher';
 import { toCanonical } from '../src/utils/paths';
@@ -56,7 +57,7 @@ describe('history by line', () => {
         (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
         engine = new GraphEngine(nodeRepo, edgeRepo);
         (pipeline as any).graphEngine = engine; // as in the server: an update empties the engine's caches
-        const ctx: any = { graphEngine: engine, dbManager: manager, gitService: new GitService(project), projectPath: project };
+        const ctx: any = { graphEngine: engine, refactorEngine: new RefactoringEngine(engine), dbManager: manager, gitService: new GitService(project), projectPath: project };
         deps = { waitUntilReady: async () => {}, getContext: () => ctx, isTerminal: () => false, getTerminalCoordinator: () => undefined, workspaceManager: { getAllContexts: () => [ctx] } };
         await index('new.py');
     });
@@ -88,6 +89,16 @@ describe('history by line', () => {
         expect([...(await history('beta')).matchAll(/"(\w+):.*" —/g)].map(m => m[1])).toEqual(['two', 'one']);
         expect(await history('fresh')).toContain('Not committed yet');
     });
+
+    it('get_risk_profile counts the commits of the symbol, and all 20 that count', async () => {
+        const qname = `${toCanonical(path.join(project, 'busy.py'))}#`;
+        const busy = (i: number) => `def busy(x):\n    return x + ${i}\n\ndef calm(x):\n    return x\n`;
+        for (let i = 0; i < 22; i++) { write('busy.py', busy(i)); commit(`busy ${i}`); }
+        await index('busy.py');
+        const churn = async (name: string) => JSON.parse(await run('get_risk_profile', { qualified_name: qname + name })).factors[0];
+        expect(await churn('busy')).toMatchObject({ value: 20, impact: 0.4 });
+        expect(await churn('calm')).toMatchObject({ value: 1, impact: 0.02 });
+    }, 60_000);
 
     it('says that the commits are those of the file when git cannot tell the lines', async () => {
         const node = engine.getNodeByQualifiedName(`${toCanonical(path.join(project, 'new.py'))}#alpha`)!;

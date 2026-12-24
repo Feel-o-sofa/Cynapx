@@ -85,6 +85,8 @@ export interface RiskProfile {
         metric: string;
         value: number | string;
         impact: number;
+        /** What `value` counts, where that is not plain. */
+        counted?: string;
     }[];
 }
 

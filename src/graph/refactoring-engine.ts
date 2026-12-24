@@ -6,6 +6,9 @@
 import { GraphEngine, TraversalResult } from './graph-engine';
 import { CodeNode, RiskProfile } from '../types';
 
+/** From this many commits on, churn counts in full. */
+export const CHURN_FULL = 20;
+
 export type RefactorRisk = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
 
 export interface RefactoringProposal {
@@ -23,19 +26,20 @@ export class RefactoringEngine {
     constructor(private graphEngine: GraphEngine) {}
 
     /**
-     * Calculates a comprehensive Risk Profile for a symbol.
+     * Calculates a comprehensive Risk Profile for a symbol. `commits`: how many commits changed
+     * its lines (CHURN_FULL is enough); without it, the few commits the index keeps of its file count.
      */
-    public async getRiskProfile(qualifiedName: string): Promise<RiskProfile | null> {
+    public async getRiskProfile(qualifiedName: string, commits?: number): Promise<RiskProfile | null> {
         const node = this.graphEngine.getNodeByQualifiedName(qualifiedName);
         if (!node || node.id === undefined) return null;
 
-        const gitChurn = node.history ? node.history.length : 0;
+        const gitChurn = commits ?? node.history?.length ?? 0;
         const complexity = node.cyclomatic || 0;
         const fanIn = node.fan_in || 0;
 
         // Weights: Churn (0.4), Complexity (0.3), Coupling (0.3)
         // Normalized scores (roughly)
-        const churnScore = Math.min(gitChurn / 20, 1.0) * 0.4;
+        const churnScore = Math.min(gitChurn / CHURN_FULL, 1.0) * 0.4;
         const complexityScore = Math.min(complexity / 30, 1.0) * 0.3;
         const couplingScore = Math.min(fanIn / 50, 1.0) * 0.3;
 
@@ -51,7 +55,7 @@ export class RefactoringEngine {
             score: parseFloat(totalScore.toFixed(2)),
             level,
             factors: [
-                { metric: 'Git Churn', value: gitChurn, impact: parseFloat(churnScore.toFixed(2)) },
+                { metric: 'Git Churn', value: gitChurn, impact: parseFloat(churnScore.toFixed(2)), counted: commits === undefined ? 'latest commits of the file, at most 5' : `commits that changed the symbol, at most ${CHURN_FULL}` },
                 { metric: 'Complexity', value: complexity, impact: parseFloat(complexityScore.toFixed(2)) },
                 { metric: 'Coupling (Fan-in)', value: fanIn, impact: parseFloat(couplingScore.toFixed(2)) }
             ]

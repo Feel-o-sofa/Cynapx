@@ -6,7 +6,7 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
-## 2026-12-25 — answers of the tools, tried as an agent on two projects (phases 67 to 70)
+## 2026-12-25 — answers of the tools, tried as an agent on two projects (phases 67 to 71)
 
 What changed is in `CHANGELOG.md`. The tools were run over MCP on LocalTranslator and on the agent hub; what was wrong got fixed.
 
@@ -14,7 +14,8 @@ What changed is in `CHANGELOG.md`. The tools were run over MCP on LocalTranslato
   as those of each symbol. `getLineHistory` (`git log -L`) needs the lines of HEAD, so `committedLines` maps the range on
   disk through `git diff -U0`. `get_recent_changes` uses blame: it shows what still stands of a commit, not what it deleted
   or what was rewritten since, and says so. About 0.5 to 1.5 s per answer; at most 40 files are read. `backfill_history`
-  is left for churn in `get_risk_profile`, which is still that of the file.
+  is left for `get_symbol_details` and for projects without a repository. Churn in `get_risk_profile` is counted the same
+  way; its scale (20 commits) was written for more than the 5 that the index keeps.
 - **`get_related_tests` follows calls upwards**, 8 deep, and names what each test calls. Lists stop at 30 with a total.
 - **Dead code**: a class with a base the project does not have leaves a note (`extbase/<qname>` in `unresolved_refs`), and its
   methods are not judged. Exceptions, enums, protocols and data classes are exempt (`NEUTRAL_BASE`), or little would be judged.
