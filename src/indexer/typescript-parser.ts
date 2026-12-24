@@ -11,7 +11,7 @@ import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
-import { TS_EXTENSIONS, declarationName, accessorPair, definedFunction, functionOwner, isLocalValue, mainDeclaration, typedObjectOwner, typedObjectType } from './typescript-names';
+import { TS_EXTENSIONS, declarationName, accessorPair, declaredRange, definedFunction, functionOwner, isLocalValue, mainDeclaration, typedObjectOwner, typedObjectType } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
 import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
@@ -95,6 +95,17 @@ function retainingRegistry(): { registry: ts.DocumentRegistry; retained: () => n
  * a new service (its first parses read the shared files again).
  */
 const MAX_RETAINED_FILES = 2000;
+
+/** Whether an object literal is the left side of a destructuring assignment, `({ a, b: { c } } = x)`, or of a `for ... of`. */
+function isAssignmentPattern(literal: ts.Node): boolean {
+    let node = literal;
+    while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+    const parent = node.parent;
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === node;
+    if (ts.isForOfStatement(parent)) return parent.initializer === node;
+    if (ts.isPropertyAssignment(parent)) return isAssignmentPattern(parent.parent);
+    return ts.isArrayLiteralExpression(parent) && isAssignmentPattern(parent);
+}
 
 /** Whether a declaration is one the graph has a node for. */
 function isSymbolDeclaration(declaration: ts.Node): boolean {
@@ -1292,6 +1303,10 @@ export class TypeScriptParser implements CodeParser {
                 if (!symbol && this.isOfProjectType(node.parent)) awaited.add(key.text.toLowerCase());
             }
         }
+        else if ((ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) && ts.isIdentifier(node.name) && isAssignmentPattern(node.parent)) {
+            // `({ size } = box)`
+            symbol = checker.getPropertySymbolOfDestructuringAssignment(node.name);
+        }
         if (!symbol) return;
         for (const declaration of symbol.declarations ?? []) {
             if (ts.isPropertyDeclaration(declaration) || ts.isParameterPropertyDeclaration(declaration, declaration.parent)) {
@@ -1483,8 +1498,9 @@ export class TypeScriptParser implements CodeParser {
         commit: string,
         version: number
     ): CodeNode {
-        const { line: startLine } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
-        const { line: endLine } = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
+        const [first, last] = declaredRange(node);
+        const { line: startLine } = sourceFile.getLineAndCharacterOfPosition(first.getStart());
+        const { line: endLine } = sourceFile.getLineAndCharacterOfPosition(last.getEnd());
 
         let signature: string | undefined;
         let returnType: string | undefined;

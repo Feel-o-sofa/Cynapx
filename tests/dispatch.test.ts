@@ -122,6 +122,28 @@ describe('dispatch-aware callers and impact', () => {
         }
     });
 
+    it('typescript: a constructor is called via its class, and never through a subclass', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-dispatch-'));
+        try {
+            fs.writeFileSync(path.join(dir, 'a.ts'), [
+                'function low() {}',
+                'class Base { constructor() { low(); } get size() { return 1; } }',
+                'class Kid extends Base { constructor() { super(); } get size() { return 2; } }',
+                'function useBase() { return new Base().size; }',
+                'function useKid() { new Kid(); }',
+            ].join('\n'));
+            const ix = await index(dir);
+            expect((await ix.callersOf('a.ts#base.constructor')).filter(c => c.qname?.includes('.') && c.via)).toEqual([
+                { qname: 'a.ts#kid.constructor', via: 'a.ts#base' }, { qname: 'a.ts#usebase', via: 'a.ts#base' },
+            ]);
+            expect((await ix.callersOf('a.ts#kid.constructor')).filter(c => c.via)).toEqual([{ qname: 'a.ts#usekid', via: 'a.ts#kid' }]);
+            expect(await ix.callersOf('a.ts#kid.size')).toContainEqual({ qname: 'a.ts#usebase', via: 'a.ts#base.size' });
+            expect((await ix.impactOf('a.ts#low')).map(r => ix.rel(r.node))).toEqual(expect.arrayContaining(['a.ts#usebase', 'a.ts#usekid']));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('an interface method\'s own callers carry no via marker', async () => {
         const ix = await index(path.join(GOLDSET, 'java'));
         // (get_callers also lists the defining file's `defines` edge.)

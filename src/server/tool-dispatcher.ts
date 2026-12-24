@@ -131,7 +131,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_callers",
-        description: "Get direct callers of a symbol, plus callers through an interface or base method it implements or overrides (marked via).",
+        description: "Get direct callers of a symbol, plus callers through an interface or base method it implements or overrides, and for a constructor whoever creates its class (marked via).",
         inputSchema: {
             type: "object",
             properties: {

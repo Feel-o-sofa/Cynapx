@@ -214,7 +214,7 @@ describe('getters and setters', () => {
         ` });
         expect(g.symbols).toEqual(['function #load', 'function #save', 'class #box', 'method #box.size', 'method #box.only']);
         expect(g.calls).toEqual(['#box.size -> #load', '#box.size -> #save', '#box.only -> #save']);
-        expect(g.node('#box.size')).toMatchObject({ signature: 'get/set size: number', return_type: 'number', visibility: 'private', start_line: 6, end_line: 6, cyclomatic: 3, docstring: 'How big it is.' });
+        expect(g.node('#box.size')).toMatchObject({ signature: 'get/set size: number', return_type: 'number', visibility: 'private', start_line: 6, end_line: 7, cyclomatic: 3, docstring: 'How big it is.' });
     });
 
     it('are called by whoever reads or writes the property', async () => {
@@ -227,12 +227,21 @@ describe('getters and setters', () => {
             function unpack(b: Box) { const { size, plain } = b; return size; }
             function param({ size: s }: Box) { return s; }
             function maybe(b?: Box) { return b?.size; }
+            function assign(b: Box) { let size; ({ size } = b); return size; }
+            function nested(b: Box) { let s; ({ b: { size: s } } = { b }); return { size: s }; }
             function run(b: Box) { return b.maker(); }
             function field(b: Box) { return b.plain; }
             type Size = Box['size'];
         ` });
-        expect(g.calls).toEqual(['read', 'write', 'both', 'text', 'unpack', 'param', 'maybe'].map(f => `#${f} -> box.ts#box.size`)
+        expect(g.calls).toEqual(['read', 'write', 'both', 'text', 'unpack', 'param', 'maybe', 'assign', 'nested'].map(f => `#${f} -> box.ts#box.size`)
             .concat('#run -> box.ts#box.maker'));
+    });
+
+    it('are shown together when nothing stands between them', async () => {
+        const g = await parse({ 'box.ts': BOX.replace('Box {', 'Box {\n            get near() { return 1; }\n\n            set near(n) {}') });
+        expect(g.node('#box.near')).toMatchObject({ start_line: 5, end_line: 7 });
+        const size = g.node('#box.size')!;
+        expect(size.end_line).toBe(size.start_line);
     });
 
     it('of a library are not symbols of the project', async () => {

@@ -37,6 +37,14 @@ export const getCallersHandler: ToolHandler = {
                 callers.push({ qname: r.qualified_name, line: r.call_site_line, via: parent.qualified_name });
             }
         }
+        // `new Foo()` names the class, which runs its constructor: those are the
+        // constructor's callers, listed `via` the class.
+        if (node.qualified_name.endsWith('.constructor')) {
+            const owner = ctx.graphEngine.getNodeByQualifiedName(node.qualified_name.slice(0, -'.constructor'.length));
+            for (const r of owner?.symbol_type === 'class' ? ctx.graphEngine.getIncomingEdgesWithCallerNames(owner.id!) : []) {
+                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: owner!.qualified_name });
+            }
+        }
         // Stable call-site order so truncation is deterministic.
         callers.sort((a, b) =>
             (a.qname ?? '').localeCompare(b.qname ?? '')

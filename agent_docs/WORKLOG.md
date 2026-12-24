@@ -6,6 +6,26 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — TypeScript accessors and constructors (phase 64)
+
+What changed is in `CHANGELOG.md`.
+
+- **`new Foo()` still targets the class**, and `Foo` calls `Foo.constructor`. A direct edge to the constructor would have to
+  find inherited ones, and impact analysis of what a constructor calls would stop there for every other way to reach the
+  class. Compared on this repository: of 1,535 symbols none lost a dependent. The constructor of a class expression is no
+  symbol, since the class is none; its calls belong to what is around it, as before.
+- **An accessor use is a `calls` edge**, not `reads`: only calls count for callers, fan-in and dead code.
+- **A getter and its setter are one node**, because they have one name. Its lines cover both when they stand next to each
+  other, otherwise the getter alone (lines in between belong to other members). An unused setter behind a used getter is
+  therefore not reported.
+- `overriddenMethods` skips constructors: `new Base()` does not run a subclass's.
+- **A file waits for names it uses on a class without having found them** (`awaitedNames`), and for class fields, which may
+  become accessors. Parsing takes about 5% more CPU time.
+- Left: a read through an interface's property signature has no node to lead to. In the other languages `Foo()` does not
+  lead to its constructor (`__init__`, Java constructors), so impact analysis of what one calls stops there.
+
+---
+
 ## 2026-12-24 — declared architecture rules (phase 63)
 
 What changed is in `CHANGELOG.md`. It came from bug-hunt tests of 2026-12-22 that had stayed uncommitted in worktrees.
@@ -17,8 +37,6 @@ What changed is in `CHANGELOG.md`. It came from bug-hunt tests of 2026-12-22 tha
   it holds characters that only a regular expression uses (`layerMatcher`). A backslash is one of those, so a Windows
   path (`src\api`) is not understood; its rule shows as `unmatched`.
 - `GraphEngine.traverse(…, 'DFS')` lost nodes within `maxDepth` that it met first on a longer way. No tool uses DFS.
-- Left: calls in a TypeScript getter, setter or constructor belong to the class, which has no symbol for them. Giving them
-  one needs edges from property reads too, or `find_dead_code` would report every accessor; it rebuilds every index.
 
 ---
 

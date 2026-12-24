@@ -262,6 +262,19 @@ export function accessorPair(node: ts.AccessorDeclaration): ts.AccessorDeclarati
     return [...same.filter(ts.isGetAccessorDeclaration).slice(0, 1), ...same.filter(ts.isSetAccessorDeclaration).slice(0, 1)];
 }
 
+/**
+ * The first and last node of what a symbol's declaration covers: a getter and its
+ * setter written next to each other are shown together. With other members in
+ * between it is the main declaration alone: the lines between are not its own.
+ */
+export function declaredRange(node: ts.Node): [ts.Node, ts.Node] {
+    if (!ts.isAccessor(node)) return [node, node];
+    const pair = accessorPair(node).sort((a, b) => a.pos - b.pos);
+    return pair.length === 2 && pair[0].end === pair[1].pos ? [pair[0], pair[1]]
+        : pair.length === 2 && ts.isObjectLiteralExpression(node.parent) && pair[1].pos - pair[0].end === 1 ? [pair[0], pair[1]]
+        : [node, node];
+}
+
 const hasStatic = (node: ts.AccessorDeclaration) => !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
 
 function holdsFunction(member: ts.ObjectLiteralElementLike): boolean {
