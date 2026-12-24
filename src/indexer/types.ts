@@ -31,6 +31,8 @@ export interface RawCodeEdge {
      * instead: Kotlin `configure()` and `Client()`, a C++ free function.
      */
     free_fallback?: string;
+    /** What the called name was imported as, where an import names a function or class and its package (Kotlin `import p.help as h`, PHP `use function P\help`). */
+    imported_from?: ImportedName;
     /** The call creates an object (`new Client()`): the target is a class, written as its name is in the source.
      * A list names the packages whose classes the file sees without a qualifier (Java). */
     constructs?: true | string[];
@@ -141,7 +143,13 @@ export interface LanguageProvider {
     /** The type a `new` expression creates, when it is not simply the one written; undefined when that is not known. */
     createdType?: (expression: Parser.SyntaxNode, written: Parser.SyntaxNode | undefined, absFilePath: string) => string | { type: string; packages: string[] } | undefined;
     visibilityOf?: (defNode: Parser.SyntaxNode, name: string, modifiers: readonly string[]) => Visibility | undefined;
+    /** The functions and classes a file imports by name, by the name it calls them (lowercase in PHP). */
+    importedNames?: (root: Parser.SyntaxNode) => Map<string, ImportedName>;
 }
+
+/** A symbol as an import writes it: its own name, and the segments of its package. */
+export interface ImportedName { name: string; package: string[] }
+
 /**
  * The key for a name that was looked up to resolve a file's references, whether it was found or not:
  * a symbol's name as findNodesBySymbolName takes it (`helper`, `Client`, `Client.run`), or `.run`
