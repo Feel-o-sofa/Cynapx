@@ -92,6 +92,24 @@ describe('WorkerPool start', () => {
         expect([good.cutOff, stuck.cutOff]).toEqual([false, true]);
     });
 
+    it('gives a thread more time for its first task, in which it loads', async () => {
+        const { EventEmitter } = await import('events');
+        const thread = Object.assign(new EventEmitter(), { threadId: -1, postMessage() {}, terminate: async () => {} });
+        const pool = new WorkerPool(1, { warmUpMs: 60_000 });
+        (pool as any).workers = [thread];
+        (pool as any).freeWorkers = [thread];
+        const limits: unknown[] = [];
+        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((_: unknown, ms: number) => { limits.push(ms); return { unref() {} }; }) as any);
+        try {
+            for (const loaded of [false, true]) {
+                if (loaded) { (pool as any).loaded.add(thread); (pool as any).freeWorkers = [thread]; }
+                pool.runTask({ filePath: 'x' }).catch(() => {});
+            }
+        } finally { timer.mockRestore(); }
+        expect(limits).toEqual([180_000, 30_000]);
+        await pool.dispose();
+    });
+
     it('starts none when it is disposed before the delay ends', async () => {
         const pool = new WorkerPool(2, { warmUpMs: 30 });
         await pool.dispose();

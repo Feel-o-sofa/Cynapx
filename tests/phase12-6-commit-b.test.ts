@@ -318,7 +318,7 @@ describe('O-10: WorkerPool task timeout/message settle guard', () => {
         const taskPromise = pool.runTask({ filePath: 'a.ts', commit: 'abc', version: 1 });
         const expectation = expect(taskPromise).rejects.toThrow(/timed out/);
 
-        await vi.advanceTimersByTimeAsync(30_001);
+        await vi.advanceTimersByTimeAsync(180_001);
         await expectation;
 
         // A replacement worker should have been spawned.

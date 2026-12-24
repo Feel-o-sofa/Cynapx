@@ -15,6 +15,11 @@ import { STOP_WORKER } from './worker-messages';
 const log = new Logger('WorkerPool');
 /** How long (ms) a single task may run before it is forcibly cancelled. */
 const TASK_TIMEOUT_MS = 30_000;
+/**
+ * The same for the first task of a thread, which waits until the thread has loaded: seconds, and
+ * much longer on a busy computer. Cutting off a thread that loads can end the process (stopWorker).
+ */
+const FIRST_TASK_TIMEOUT_MS = 180_000;
 /** After this time without a task all threads but the one used last end; after the longer one, that one too. */
 const IDLE_MS = 60_000;
 const LAST_IDLE_MS = 15 * 60_000;
@@ -52,6 +57,8 @@ export class WorkerPool implements Disposable {
     private workerSourceBootstrap?: string;
     private _disposed = false;
 
+    /** Threads that have answered once, and so have loaded. */
+    private readonly loaded = new WeakSet<Worker>();
     private readonly idleMs: number;
     private readonly lastIdleMs: number;
     private idleTimer?: ReturnType<typeof setTimeout>;
@@ -141,6 +148,7 @@ export class WorkerPool implements Disposable {
 
             clearTimeout(active.timeoutHandle);
             this.taskMap.set(worker, null);
+            this.loaded.add(worker);
 
             // Return worker to the free pool before processing the next item
             this.freeWorkers.push(worker);
@@ -196,7 +204,7 @@ export class WorkerPool implements Disposable {
 
         // Defer processNext to the next event loop tick to avoid re-entrant
         // synchronous call chains (processNext → replaceWorker → spawnWorker → processNext)
-        setImmediate(() => this.processNext());
+        setImmediate(() => { this.processNext(); this.whenIdle(); });
     }
 
     public runTask(task: any): Promise<any> {
@@ -230,13 +238,13 @@ export class WorkerPool implements Disposable {
         const worker = this.freeWorkers.pop()!;
         const entry = this.queue.shift()!;
 
-        // Arm a 30-second timeout for this task
+        const limit = this.loaded.has(worker) ? TASK_TIMEOUT_MS : FIRST_TASK_TIMEOUT_MS;
         const timeoutHandle = setTimeout(() => {
             const timeoutErr = new Error(
-                `WorkerPool task timed out after ${TASK_TIMEOUT_MS}ms`
+                `WorkerPool task timed out after ${limit}ms`
             );
             this.replaceWorker(worker, this.taskMap.get(worker) ?? null, timeoutErr);
-        }, TASK_TIMEOUT_MS);
+        }, limit);
 
         const active: ActiveTask = { entry, timeoutHandle };
         this.taskMap.set(worker, active);
