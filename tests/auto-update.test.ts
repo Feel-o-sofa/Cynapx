@@ -45,7 +45,7 @@ let app: string;
 let clients: Client[];
 
 beforeAll(() => {
-    for (const name of ['cli/launcher', 'cli/updater', 'utils/replace-file']) {
+    for (const name of ['cli/launcher', 'cli/updater', 'utils/replace-file', 'utils/remove-folder']) {
         compiled[path.basename(name)] = ts.transpileModule(fs.readFileSync(path.join(REPO_ROOT, 'src', `${name}.ts`), 'utf8'), {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
         }).outputText;
@@ -252,6 +252,7 @@ describe('updater', () => {
         write('built/cli/launcher.js', compiled.launcher);
         write('built/cli/updater.js', compiled.updater);
         write('built/utils/replace-file.js', compiled['replace-file']);
+        write('built/utils/remove-folder.js', compiled['remove-folder']);
         git('add', '-A');
         git('commit', '-qm', name);
         return git('rev-parse', 'HEAD');
@@ -262,6 +263,7 @@ describe('updater', () => {
         fs.mkdirSync(script, { recursive: true });
         fs.mkdirSync(path.join(root, 'updater', 'utils'), { recursive: true });
         fs.writeFileSync(path.join(root, 'updater', 'utils', 'replace-file.js'), compiled['replace-file']);
+        fs.writeFileSync(path.join(root, 'updater', 'utils', 'remove-folder.js'), compiled['remove-folder']);
         fs.writeFileSync(path.join(script, 'launcher.js'), compiled.launcher);
         fs.writeFileSync(path.join(script, 'updater.js'), compiled.updater);
         const result = spawnSync(process.execPath, [path.join(script, 'updater.js')], {
