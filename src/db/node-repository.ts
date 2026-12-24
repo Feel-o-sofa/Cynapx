@@ -343,7 +343,7 @@ export class NodeRepository {
     }
 
     /**
-     * Dead-code candidates: functions and methods with no callers.
+     * Dead-code candidates: functions and methods with no callers, and that nothing hands over as a value.
      *
      * fan_in counts `calls` edges, so it says nothing about symbols that are
      * never called by name: data assets (JSON / YAML keys, Markdown sections),
@@ -364,6 +364,7 @@ export class NodeRepository {
         const hasTag = (tag: string) => `EXISTS (SELECT 1 FROM node_tags nt WHERE nt.node_id = n.id AND nt.tag = '${tag}')`;
         const COMMON_FILTER = `
             WHERE n.fan_in = 0
+            AND n.fan_in_dynamic = 0
             AND ${DEAD_CODE_ANALYZABLE}
             AND NOT ${hasTag('trait:entrypoint')}
             AND NOT ${hasTag('trait:abstract')}
