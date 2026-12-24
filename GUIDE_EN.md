@@ -772,7 +772,7 @@ Find the tests to run after changing a symbol.
 | Field | Meaning |
 |-------|---------|
 | `tests` | Tests linked to the symbol or its file (a `tests` edge: `foo.test.ts` for `foo.ts`) |
-| `calling_tests` | Tests that call the symbol themselves |
+| `calling_tests` | Tests that call the symbol themselves, at most 30; `calling_tests_total` says when there are more |
 | `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: `through` is what the test calls, `distance` the number of calls. `indirect_tests_total` says when there are more |
 | `test_files` | The files of all of them, nearest first |
 | `specs` | Titles and assertions of the `it()` / `test()` blocks linked to the symbol |

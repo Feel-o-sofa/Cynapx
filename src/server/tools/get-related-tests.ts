@@ -9,9 +9,9 @@ import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine, symbolNotFoundResult } from './_utils.js';
 
-/** How far up the calls a test may be, and how many of those tests are listed (the nearest). */
+/** How far up the calls a test may be, and how many tests are listed of each kind (the nearest). */
 const MAX_DEPTH = 8;
-const MAX_INDIRECT = 30;
+const MAX_LISTED = 30;
 
 export const getRelatedTestsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -76,7 +76,7 @@ export const getRelatedTestsHandler: ToolHandler = {
         const reaching = isTest(node.file_path) ? [] : graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', edgeTypes: ['calls', 'dynamic_calls'], maxDepth: MAX_DEPTH, dispatch: true })
             .filter(r => !known.has(r.node.qualified_name) && isTest(r.node.file_path))
             .sort((a, b) => a.distance - b.distance || (a.node.qualified_name < b.node.qualified_name ? -1 : 1));
-        const indirectTests = reaching.slice(0, MAX_INDIRECT).map(r => {
+        const indirectTests = reaching.slice(0, MAX_LISTED).map(r => {
             // The path starts at the symbol: the last step outside the tests is what the test calls.
             const steps = r.path.map(step => graphEngine.getNodeById(step.nodeId)).filter(n => n != null);
             const through = steps.filter(n => !isTest(n.file_path)).pop();
@@ -106,7 +106,8 @@ export const getRelatedTestsHandler: ToolHandler = {
 
         return { content: [{ type: "text", text: JSON.stringify({
             tests: allTests,
-            calling_tests: callingTests,
+            calling_tests: callingTests.slice(0, MAX_LISTED),
+            ...(callingTests.length > MAX_LISTED ? { calling_tests_total: callingTests.length } : {}),
             indirect_tests: indirectTests,
             ...(reaching.length > indirectTests.length ? { indirect_tests_total: reaching.length } : {}),
             test_files: testFiles,

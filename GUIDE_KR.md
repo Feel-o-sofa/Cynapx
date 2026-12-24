@@ -761,7 +761,7 @@ Callees of UserService.authenticate (6):
 | 필드 | 의미 |
 |------|------|
 | `tests` | 심볼이나 그 파일에 연결된 테스트 (`tests` 엣지: `foo.ts`의 `foo.test.ts`) |
-| `calling_tests` | 심볼을 직접 호출하는 테스트 |
+| `calling_tests` | 심볼을 직접 호출하는 테스트 (최대 30개). 더 있으면 `calling_tests_total`에 전체 수가 나옵니다 |
 | `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). `through`는 테스트가 호출하는 함수, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
 | `test_files` | 위 테스트가 들어 있는 파일, 가까운 순 |
 | `specs` | 심볼에 연결된 `it()` / `test()` 블록의 제목과 검증문 |

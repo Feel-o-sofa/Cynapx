@@ -127,6 +127,11 @@ describe('tool answers', () => {
         ]);
         expect(answer.test_files).toEqual(['c:/p/tests/helper.test.ts', 'c:/p/tests/api.test.ts', 'c:/p/tests/route.test.ts']);
         expect(answer.indirect_tests_total).toBeUndefined();
+        expect(answer.calling_tests_total).toBeUndefined();
+
+        for (let i = 0; i < 40; i++) s.edge(s.node(`c:/p/tests/many${i}.test.ts#t`, 'function', inTest(`many${i}.test.ts`)), other, 'calls');
+        const many = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#other' })));
+        expect([many.calling_tests.length, many.calling_tests_total, many.test_files.length]).toEqual([30, 40, 40]);
     });
 
     it('get_related_tests finds specs when the symbol is written as on disk (mixed case)', async () => {
