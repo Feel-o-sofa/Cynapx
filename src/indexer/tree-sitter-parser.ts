@@ -259,6 +259,16 @@ function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNod
     });
 }
 
+/** Computes something about a node once: walking the tree is what parsing a Python file spends its time on. */
+function perNode<T>(compute: (node: Parser.SyntaxNode) => T): (node: Parser.SyntaxNode) => T {
+    const known = new Map<number, T>();
+    return node => {
+        let value = known.get(node.id);
+        if (value === undefined) known.set(node.id, value = compute(node));
+        return value;
+    };
+}
+
 type FieldRawType = (access: Parser.SyntaxNode) => string | undefined;
 
 /**
@@ -1246,13 +1256,15 @@ export class TreeSitterParser implements CodeParser {
          * the loop or comprehension that binds it, or an assignment earlier in the function's own block
          * (`headers = Headers(headers)`). Otherwise `undefined`, and all bindings in the function count.
          */
+        const loopsIn = perNode(fn => loopsOf(fn, fieldRawTypeIn(fn)));
+        /** Names that a statement or block binds, at any depth. */
+        const namesBoundBelow = perNode(block => new Set(block.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'as_pattern_target'])
+            .flatMap(n => { const target = n.childForFieldName('left') ?? n.childForFieldName('name') ?? n.namedChildren[0]; return target ? boundIdentifiers(target).map(i => i.text) : []; })));
         const typeAtCall = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode, name: string): string | undefined => {
             const names = (n: Parser.SyntaxNode | null) => (n ? boundIdentifiers(n) : []).some(i => i.text === name);
-            const rebinds = (block: Parser.SyntaxNode) => block.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'as_pattern_target'])
-                .some(n => names(n.childForFieldName('left') ?? n.childForFieldName('name') ?? n.namedChildren[0]));
-            const { variableOf } = loopsOf(caller, fieldRawTypeIn(caller));
+            const rebinds = (block: Parser.SyntaxNode) => namesBoundBelow(block).has(name);
             const typeIn = (loop: Parser.SyntaxNode) => {
-                const variable = variableOf(loop.childForFieldName('left'), loop.childForFieldName('right'));
+                const variable = loopsIn(caller).variableOf(loop.childForFieldName('left'), loop.childForFieldName('right'));
                 return variable?.name.text === name ? variable.type : undefined;
             };
             let inside = call;
@@ -1265,6 +1277,8 @@ export class TreeSitterParser implements CodeParser {
                 } else if (p.type === 'for_statement' && names(p.childForFieldName('left')) && inside.id === p.childForFieldName('body')?.id) {
                     return rebinds(inside) ? undefined : typeIn(p);
                 } else if (p.type === 'block' && p.parent?.id === caller.id) {
+                    // Most names are bound nowhere in the function's block.
+                    if (!rebinds(p)) return undefined;
                     const before = p.namedChildren.filter(c => c.endIndex <= inside.startIndex).reverse();
                     const last = before.find(rebinds)?.namedChildren[0];
                     if (last?.type !== 'assignment' || last.childForFieldName('left')?.text !== name) return undefined;
@@ -1357,7 +1371,7 @@ export class TreeSitterParser implements CodeParser {
             }
         }
         /** Names of the defs and classes a function itself defines: what it calls by those names is its own. */
-        const ownDefsOf = (defNode: Parser.SyntaxNode): Set<string> => {
+        const ownDefsOf = perNode((defNode: Parser.SyntaxNode): Set<string> => {
             const names = new Set<string>();
             for (const d of defNode.descendantsOfType(['function_definition', 'class_definition'])) {
                 if (d.id === defNode.id) continue;
@@ -1367,7 +1381,7 @@ export class TreeSitterParser implements CodeParser {
                 if (p?.id === defNode.id && id) names.add(id.text);
             }
             return names;
-        };
+        });
         const boundNamesCache = new Map<number, Set<string>>();
         const boundNamesOf = (defNode: Parser.SyntaxNode): Set<string> => {
             let names = boundNamesCache.get(defNode.id);
@@ -1406,10 +1420,10 @@ export class TreeSitterParser implements CodeParser {
             return false;
         };
         /** Names that a Python function imports itself. */
-        const importedIn = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType(['import_statement', 'import_from_statement'])
+        const importedIn = perNode(fn => new Set(fn.descendantsOfType(['import_statement', 'import_from_statement'])
             .filter(i => enclosingFunction(i.parent)?.id === fn.id)
             .flatMap(i => i.namedChildren.slice(i.type === 'import_from_statement' ? 1 : 0))
-            .map(c => c.type === 'aliased_import' ? c.childForFieldName('alias')?.text : c.type === 'dotted_name' ? c.namedChildren[0]?.text : undefined));
+            .map(c => c.type === 'aliased_import' ? c.childForFieldName('alias')?.text : c.type === 'dotted_name' ? c.namedChildren[0]?.text : undefined)));
         /** Whose local variable a name in a call is: the caller's, a function's around it, or an expression's. The nearest scope that has the name decides. */
         const localScope = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode | null, name: string): Parser.SyntaxNode | 'expression' | undefined => {
             if (boundByExpression(call, name)) return 'expression';
@@ -1425,8 +1439,8 @@ export class TreeSitterParser implements CodeParser {
         const matchedValues = new Set(matches.flatMap(m => m.captures.filter(c => c.name === 'ref.name').map(c => c.node.id)));
         /** Bare names used as values that the file does not define. */
         const bareValues: RawCodeEdge[] = [];
-        const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
-            .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
+        const globalsOf = perNode(fn => new Set(fn.descendantsOfType('global_statement')
+            .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text))));
 
         // `Client()` and `new Client()` name the class, which runs its constructor:
         // who uses what the constructor calls is found through the class.
