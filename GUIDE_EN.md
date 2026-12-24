@@ -926,6 +926,8 @@ Report the project's **declared architecture intent** (from `cynapx.architecture
 
 **Returns:** Formatted text — declared layers/rules, satisfied intents, and detected drift.
 
+The file is read whenever the tool runs, so an edit needs no restart; one that cannot be read is an error. A layer's `pathPattern` is a regular expression (`^src/api/`) or a glob (`src/api/**`), matched against the path relative to the project root. A rule's `from` and `to` name layers, or folders where no layer has that name. A rule is `violated`, `healthy`, or `unmatched` when no indexed file belongs to one of its sides, so that nothing was checked.
+
 **Example call:**
 
 ```
@@ -958,7 +960,7 @@ Without a declaration there is nothing to violate, so the tool says that first i
 | `include_heuristic` | boolean | `false` | With no declared architecture, run the built-in heuristic policies anyway |
 | `limit` | number | `50` | Maximum number of violations to return (at most `500`); declared violations come first and a note gives per-policy counts when more match |
 
-**Returns:** `{ declared, violations, customRulesLoaded }` (plus `heuristic`, `note` for a heuristic run), where `violations` is an array of violation objects.
+**Returns:** `{ declared, violations, customRulesLoaded }` (plus `heuristic`, `note` for a heuristic run; `unmatchedRules` for rules that no indexed file can break; `loadErrors` when one of the two files cannot be read), where `violations` is an array of violation objects.
 
 | Field | Type | Description |
 |-------|------|-------------|

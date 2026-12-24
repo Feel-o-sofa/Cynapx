@@ -351,6 +351,8 @@ describe('executeTool: check_architecture_violations', () => {
         const archEngine = {
             getIntent: vi.fn().mockReturnValue(intent),
             hasCustomRules: customRules,
+            loadErrors: [],
+            unmatchedRules: () => [],
             checkViolations: vi.fn().mockResolvedValue([violation]),
         };
         const deps = makeDeps();

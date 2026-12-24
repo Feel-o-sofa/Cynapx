@@ -232,6 +232,8 @@ describe('G12 Item 3: check_architecture_violations returns compact nodes compat
                 archEngine: {
                     getIntent: () => ({ layers: [], rules: [], responsibilities: {} }),
                     hasCustomRules: true,
+                    loadErrors: [],
+                    unmatchedRules: () => [],
                     checkViolations: async () => [fakeViolation],
                 },
             }) as any,

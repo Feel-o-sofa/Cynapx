@@ -121,6 +121,8 @@ describe('G10 — MCP tool response limits and truncation notices', () => {
         const archEngine = {
             getIntent: () => ({ layers: [] }),
             hasCustomRules: true,
+            loadErrors: [],
+            unmatchedRules: () => [],
             checkViolations: vi.fn().mockResolvedValue([
                 mk('layer-hierarchy', 1),
                 mk('layer-hierarchy', 2),
@@ -141,13 +143,15 @@ describe('G10 — MCP tool response limits and truncation notices', () => {
         expect(cut.content[1].text).toContain('circular-dependency: 1');
     });
 
-    it('rejects non-positive or non-integer limit on all four tools', async () => {
+    it('rejects non-positive or non-integer limit', async () => {
         const deps = makeDeps({ graphEngine: {}, archEngine: {} });
         for (const [tool, args] of [
             ['get_callers', { qualified_name: 'a#f', limit: 0 }],
             ['get_callees', { qualified_name: 'a#f', limit: -1 }],
             ['analyze_impact', { qualified_name: 'a#f', limit: 1.5 }],
             ['check_architecture_violations', { limit: 0 }],
+            ['get_annotations', { limit: 0 }],
+            ['get_recent_changes', { limit: -3 }],
         ] as const) {
             const res = await executeTool(tool, args, deps);
             expect(res.isError).toBe(true);

@@ -3,7 +3,6 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
-import * as fs from 'fs';
 import * as path from 'path';
 import { GraphEngine } from '../graph/graph-engine';
 import { DatabaseManager } from '../db/database';
@@ -124,7 +123,7 @@ export class WorkspaceManager {
         ctx.graphEngine = graphEngine;
         ctx.metadataRepo = metadataRepo;
         ctx.vectorRepo = vectorRepo;
-        ctx.archEngine = new ArchitectureEngine(graphEngine);
+        ctx.archEngine = new ArchitectureEngine(graphEngine, ctx.projectPath);
 
         // Version mismatch detection (Req-3)
         const audit = getAuditLogger();
@@ -163,27 +162,8 @@ export class WorkspaceManager {
             log.error(`[WorkspaceManager] Version check failed (non-fatal): ${msg}`);
         }
 
-        // Load optional custom architecture rules
-        const archRulesPath = path.join(ctx.projectPath, 'arch-rules.json');
-        if (fs.existsSync(archRulesPath)) {
-            try {
-                ctx.archEngine.loadRules(archRulesPath);
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                log.error(`[WorkspaceManager] Warning: failed to load arch-rules.json: ${msg}`);
-            }
-        }
-
-        // Load optional declared architecture intent (P6)
-        const archIntentPath = path.join(ctx.projectPath, 'cynapx.architecture.json');
-        if (fs.existsSync(archIntentPath)) {
-            try {
-                ctx.archEngine.loadIntent(archIntentPath);
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : String(err);
-                console.error(`[WorkspaceManager] Warning: failed to load cynapx.architecture.json: ${msg}`);
-            }
-        }
+        // The declared architecture is read on use; a broken file is reported now as well.
+        for (const error of ctx.archEngine.loadErrors) log.error(`[WorkspaceManager] Warning: ${error}`);
 
         ctx.refactorEngine = new RefactoringEngine(graphEngine);
         ctx.optEngine = new OptimizationEngine(graphEngine, ctx.projectPath);

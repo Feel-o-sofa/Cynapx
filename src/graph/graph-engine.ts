@@ -462,7 +462,7 @@ export class GraphEngine {
                 this.impactCache.set(cacheKey, { timestamp: Date.now(), results });
             }
         } else {
-            this.dfs(startNodeId, direction, edgeTypes, maxDepth, results, visited);
+            this.dfs(startNodeId, direction, edgeTypes, maxDepth, results);
         }
 
         return results;
@@ -826,13 +826,13 @@ export class GraphEngine {
         direction: 'outgoing' | 'incoming',
         edgeTypes: readonly EdgeType[] | undefined,
         maxDepth: number,
-        results: TraversalResult[],
-        visited: Set<number>
+        results: TraversalResult[]
     ): void {
         // depth and path removed from signature — initialized internally
         interface DfsEntry { id: number; depth: number; parentIndex: number; edge?: CodeEdge; }
         const entries: DfsEntry[] = [];
         const stack: DfsEntry[] = [{ id: currentId, depth: 0, parentIndex: -1 }];
+        const reached = new Map<number, { depth: number; result?: TraversalResult }>();
 
         const reconstructPath = (idx: number): TraversalPathStep[] => {
             const p: TraversalPathStep[] = [];
@@ -845,16 +845,24 @@ export class GraphEngine {
 
         while (stack.length > 0) {
             const entry = stack.pop()!;
-            if (visited.has(entry.id) || entry.depth > maxDepth) continue;
-            visited.add(entry.id);
+            // A node met again on a shorter way is followed again: what lies behind
+            // it may be within maxDepth only from there.
+            const before = reached.get(entry.id);
+            if (entry.depth > maxDepth || (before && before.depth <= entry.depth)) continue;
 
             const entryIndex = entries.length;
             entries.push(entry);
 
-            const node = this.getNodeById(entry.id);
-            if (node) {
-                results.push({ node, distance: entry.depth, path: reconstructPath(entryIndex) });
+            let result = before?.result;
+            const node = result?.node ?? this.getNodeById(entry.id);
+            if (result) {
+                result.distance = entry.depth;
+                result.path = reconstructPath(entryIndex);
+            } else if (node) {
+                result = { node, distance: entry.depth, path: reconstructPath(entryIndex) };
+                results.push(result);
             }
+            reached.set(entry.id, { depth: entry.depth, result });
 
             if (entry.depth < maxDepth) {
                 const singleType = edgeTypes?.length === 1 ? edgeTypes[0] : undefined;

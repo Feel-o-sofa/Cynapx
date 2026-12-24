@@ -6,6 +6,23 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-24 — declared architecture rules (phase 63)
+
+What changed is in `CHANGELOG.md`. It came from bug-hunt tests of 2026-12-22 that had stayed uncommitted in worktrees.
+
+- **`ArchitectureEngine` is the only source of the declaration.** It knows the project path and compares the two files with
+  what it last read each time it is asked, so what `get_architecture` shows is what is checked. The `architecture_intent`
+  row is only written, to keep the table true; nothing reads it back, since a stale row was one of the bugs.
+- **A pattern that is valid both ways is a glob** when a `*` starts a path segment or it has `{a,b}`, unless it holds
+  characters that only a regular expression uses (`layerMatcher`).
+- `GraphEngine.traverse(…, 'DFS')` lost nodes within `maxDepth` that it met first on a longer way. No tool uses DFS.
+- Left: calls in a TypeScript getter, setter or constructor belong to the class, which has no symbol for them. Giving them
+  one needs edges from property reads too, or `find_dead_code` would report every accessor; it rebuilds every index.
+- Left: declared rules look at `calls`, `depends_on` and `imports` edges only, not at `inherits`, `implements` or
+  `dynamic_calls`.
+
+---
+
 ## 2026-12-23 — batch C: import aliases, faster updates, Python and JavaScript calls (phases 53 to 57)
 
 What changed is in `CHANGELOG.md`; eight reviews (Gemini) shaped it, and each found blockers.

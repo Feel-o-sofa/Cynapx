@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { requireEngine } from './_utils.js';
 
 export const getArchitectureHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -13,8 +14,13 @@ export const getArchitectureHandler: ToolHandler = {
             return { content: [{ type: 'text', text: 'Error: No active project. Run initialize_project first.' }], isError: true };
         }
 
-        const archEngine = ctx.archEngine!;
+        const archEngine = requireEngine(ctx, 'archEngine');
         const intent = archEngine.getIntent();
+        const loadErrors = archEngine.loadErrors;
+
+        if (!intent && loadErrors.length > 0) {
+            return { isError: true, content: [{ type: 'text', text: `The declared architecture could not be read:\n${loadErrors.join('\n')}` }] };
+        }
 
         if (!intent) {
             const msg = [
@@ -42,7 +48,7 @@ export const getArchitectureHandler: ToolHandler = {
                 '}',
                 '```',
                 '',
-                'It will be loaded automatically on the next project initialization.',
+                'The file is read whenever this tool or `check_architecture_violations` runs; no restart is needed. A rule names layers, or folders where no layer has that name. `pathPattern` is a regular expression or a glob, matched against the path relative to the project root.',
             ].join('\n');
             return { content: [{ type: 'text', text: msg }] };
         }
@@ -52,6 +58,7 @@ export const getArchitectureHandler: ToolHandler = {
         const lines: string[] = [];
         lines.push('# Architecture Intent');
         lines.push('');
+        for (const error of loadErrors) lines.push(`> ⚠️ Not loaded: ${error}`, '');
 
         // Declared layers
         lines.push('## Declared Layers');
@@ -118,7 +125,8 @@ export const getArchitectureHandler: ToolHandler = {
         } else {
             for (const rh of drift.ruleHealth) {
                 const icon = rh.status === 'healthy' ? '✅' : '⚠️';
-                lines.push(`- ${icon} **${rh.rule.name}** — ${rh.status} (${rh.violationCount} violation(s))`);
+                const why = rh.status === 'unmatched' ? `no indexed file belongs to ${rh.unmatched.map(n => `\`${n}\``).join(' or ')}, so nothing was checked` : `${rh.violationCount} violation(s)`;
+                lines.push(`- ${icon} **${rh.rule.name}** — ${rh.status} (${why})`);
             }
         }
         lines.push('');

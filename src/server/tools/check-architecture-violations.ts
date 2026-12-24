@@ -49,6 +49,11 @@ export const checkArchitectureViolationsHandler: ToolHandler = {
         const archEngine = requireEngine(ctx, 'archEngine');
         const declared = archEngine.getIntent() !== null || archEngine.hasCustomRules;
         const includeHeuristic = args?.include_heuristic === true;
+        const loadErrors = archEngine.loadErrors;
+
+        if (!declared && loadErrors.length > 0 && !includeHeuristic) {
+            return { isError: true, content: [{ type: 'text', text: `The declared architecture could not be read, so nothing was checked:\n${loadErrors.join('\n')}` }] };
+        }
 
         if (!declared && !includeHeuristic) {
             const payload = {
@@ -73,6 +78,14 @@ export const checkArchitectureViolationsHandler: ToolHandler = {
             target: summarizeViolationNode(v.target),
         }));
         const payload: Record<string, unknown> = { declared, violations, customRulesLoaded: archEngine.hasCustomRules };
+        if (loadErrors.length > 0) payload.loadErrors = loadErrors;
+        const unmatched = archEngine.unmatchedRules().filter(u => !u.rule.allowed);
+        if (unmatched.length > 0) {
+            payload.unmatchedRules = unmatched.map(u => ({
+                rule: u.rule.name,
+                reason: `No indexed file belongs to ${u.unmatched.map(n => `'${n}'`).join(' or ')}, so this rule cannot find a violation. Check the layer's pathPattern, or the folder name.`
+            }));
+        }
         if (!declared) {
             payload.heuristic = true;
             payload.note = 'No architecture is declared: these come from layers inferred from paths and names, not from declared rules.';

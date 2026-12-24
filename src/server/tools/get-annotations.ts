@@ -26,11 +26,10 @@ export const getAnnotationsHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
 
-        // Resolve limit (default 20)
-        let limit = 20;
-        if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
-            limit = Math.max(1, Math.min(100, Math.floor(args.limit)));
+        if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit >= 1)) {
+            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: limit must be a positive integer.' }] };
         }
+        const limit = Math.min(args.limit ?? 20, 100);
 
         const hasQname = typeof args.qualified_name === 'string' && args.qualified_name.trim() !== '';
         const hasKind = typeof args.kind === 'string' && args.kind.trim() !== '';

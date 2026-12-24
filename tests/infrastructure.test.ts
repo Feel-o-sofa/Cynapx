@@ -63,7 +63,7 @@ vi.mock('../src/db/edge-repository',        () => ({ EdgeRepository:      class 
 vi.mock('../src/db/metadata-repository',    () => ({ MetadataRepository:  class { } }));
 vi.mock('../src/db/vector-repository',      () => ({ VectorRepository:    class { } }));
 vi.mock('../src/graph/graph-engine',        () => ({ GraphEngine:         class { } }));
-vi.mock('../src/graph/architecture-engine', () => ({ ArchitectureEngine:  class { } }));
+vi.mock('../src/graph/architecture-engine', () => ({ ArchitectureEngine:  class { loadErrors = []; } }));
 vi.mock('../src/graph/refactoring-engine',  () => ({ RefactoringEngine:   class { } }));
 vi.mock('../src/graph/optimization-engine', () => ({ OptimizationEngine:  class { } }));
 vi.mock('../src/graph/policy-discoverer',   () => ({ PolicyDiscoverer:    class { } }));

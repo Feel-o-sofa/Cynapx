@@ -300,6 +300,20 @@ describe('GraphEngine DFS traversal', () => {
         expect(results[0].path[0].edge).toBeUndefined();
     });
 
+    it('finds what is within maxDepth only on the shorter of two ways (A→C→D, A→B→C)', () => {
+        const [a, b, c, d] = ['A', 'B', 'C', 'D'].map(q => makeNode(nodeRepo, q));
+        makeEdge(edgeRepo, a, c);
+        makeEdge(edgeRepo, a, b);
+        makeEdge(edgeRepo, b, c);
+        makeEdge(edgeRepo, c, d);
+
+        const byName = (strategy: 'BFS' | 'DFS') => engine.traverse(a, strategy, { maxDepth: 2, useCache: false })
+            .map(r => [r.node.qualified_name, r.distance, r.path.map(p => p.nodeId)])
+            .sort((x, y) => String(x[0]).localeCompare(String(y[0])));
+        expect(byName('DFS')).toEqual([['A', 0, [a]], ['B', 1, [a, b]], ['C', 1, [a, c]], ['D', 2, [a, c, d]]]);
+        expect(byName('DFS')).toEqual(byName('BFS'));
+    });
+
     it('does not produce duplicate nodes in a diamond graph', () => {
         const a = makeNode(nodeRepo, 'A');
         const b = makeNode(nodeRepo, 'B');

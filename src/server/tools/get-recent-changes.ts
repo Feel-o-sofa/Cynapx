@@ -28,11 +28,10 @@ export const getRecentChangesHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
 
-        // Resolve limit (default 20, max 50)
-        let limit = 20;
-        if (typeof args.limit === 'number' && Number.isFinite(args.limit)) {
-            limit = Math.max(1, Math.min(50, Math.floor(args.limit)));
+        if (args.limit !== undefined && !(Number.isInteger(args.limit) && args.limit >= 1)) {
+            return { isError: true, content: [{ type: 'text', text: 'Invalid argument: limit must be a positive integer.' }] };
         }
+        const limit = Math.min(args.limit ?? 20, 50);
 
         // Optional since_days filter
         let cutoffMs: number | null = null;

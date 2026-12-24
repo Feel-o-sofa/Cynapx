@@ -900,6 +900,8 @@ Annotations for UserService.authenticate (2):
 
 **반환값:** 선언된 레이어/규칙, 충족된 의도, 탐지된 드리프트를 담은 텍스트.
 
+파일은 도구를 실행할 때마다 읽으므로 수정한 뒤 재시작할 필요가 없으며, 읽을 수 없는 파일은 오류로 알립니다. 레이어의 `pathPattern`은 정규식(`^src/api/`) 또는 glob(`src/api/**`)이며, 프로젝트 루트 기준 상대 경로와 대조합니다. 규칙의 `from`과 `to`는 레이어 이름이고, 그 이름의 레이어가 없으면 폴더 이름으로 봅니다. 규칙의 상태는 `violated`, `healthy`, 또는 한쪽에 해당하는 인덱싱된 파일이 없어 아무것도 검사하지 못했다는 뜻의 `unmatched`입니다.
+
 **출력 예시:**
 
 ```
@@ -925,7 +927,7 @@ Drift detected (1):
 | `include_heuristic` | boolean | `false` | 선언된 아키텍처가 없어도 내장 휴리스틱 정책을 실행 |
 | `limit` | number | `50` | 반환할 최대 위반 수 (최대 `500`); 선언 규칙 위반이 먼저 나오며, 더 있으면 안내 블록으로 정책별 개수를 알림 |
 
-**반환값:** `{ declared, violations, customRulesLoaded }` (휴리스틱 실행 시 `heuristic`, `note` 추가). `violations`는 위반 객체 배열.
+**반환값:** `{ declared, violations, customRulesLoaded }` (휴리스틱 실행 시 `heuristic`, `note` 추가. 인덱싱된 파일 중 어길 수 있는 파일이 없는 규칙은 `unmatchedRules`, 두 파일 중 읽을 수 없는 것이 있으면 `loadErrors` 추가). `violations`는 위반 객체 배열.
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
