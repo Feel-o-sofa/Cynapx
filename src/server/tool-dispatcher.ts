@@ -117,7 +117,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "analyze_impact",
-        description: "Identify all symbols that depend on this symbol (ripple effect), including callers through an interface or base method it implements or overrides (marked via_dispatch).",
+        description: "Identify what a change of this symbol can affect (ripple effect): from a function or method its callers, direct and indirect, including those through an interface or base method it implements or overrides (marked via_dispatch); from a class, type or file everything that depends on its file.",
         inputSchema: {
             type: "object",
             properties: {
