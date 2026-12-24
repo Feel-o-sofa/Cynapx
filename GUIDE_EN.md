@@ -816,7 +816,7 @@ These tools answer *"what changed recently"* and *"why does this exist"*, and le
 
 List recent commits across the codebase and which symbols/files each one changed — answers *"what changed recently?"*. Use it to orient at the start of a session or to scope a review.
 
-> **Requires `backfill_history`** to have been run first (it maps Git commits onto symbols).
+Read from git when asked, so it needs a Git repository but not `backfill_history`. Under each file stand the symbols that still have lines the commit wrote; what was deleted or rewritten since is not shown.
 
 **Parameters:**
 
@@ -838,21 +838,21 @@ since_days: 7
 **Example output:**
 
 ```
-Recent commits (10):
+## Recent Changes
+Under a file: the symbols that have lines the commit wrote. What was deleted or written again since is not shown.
 
-a1b2c3d  2026-06-18  "fix: token expiry edge case"
-  → UserService.authenticate, TokenValidator.verify
-d4e5f6a  2026-06-15  "feat: add rate-limit headers"
-  → ApiGateway.handleRequest, src/middleware/rate-limit.ts
+### [a1b2c3d] "fix: token expiry edge case" — Jane Dev (2026-06-18)
+- `c:/app/src/user-service.ts` (file)
+  - `#userservice.authenticate` (method)
 ```
 
 ---
 
 #### `get_symbol_history`
 
-Return the full commit history of a single symbol with an intent summary — every commit that touched it, newest first. Answers *"why does this exist / why is it shaped this way?"*
+Return the latest 10 commits that changed a single symbol with an intent summary, newest first. Answers *"why does this exist / why is it shaped this way?"*
 
-> **Requires `backfill_history`** to have been run first.
+Read from git when asked (`git log -L`): only commits that changed the lines of the symbol, through edits and renames. Without a repository the answer falls back to the commits of the file and says so.
 
 **Parameters:**
 
@@ -872,11 +872,12 @@ qualified_name: "UserService.authenticate"
 **Example output:**
 
 ```
-History for UserService.authenticate (3 commits):
+## History: `c:/app/src/user-service.ts#userservice.authenticate`
 
-a1b2c3d  2026-06-18  Jane Dev   "fix: token expiry edge case in authenticate"
-d4e5f6a  2026-03-28  Jane Dev   "refactor: extract TokenValidator from authenticate"
-b7c8d9e  2026-03-01  Sam Lead   "feat: add MFA support to authenticate"
+- **[a1b2c3d]** "fix: token expiry edge case" — Jane Dev (2026-06-18T10:02:11+09:00)
+- **[b7c8d9e]** "feat: add MFA support" — Sam Lead (2026-03-01T17:40:03+09:00)
+
+**Intent summary**: 2 commits changed these lines. Most recent change: "fix: token expiry edge case".
 ```
 
 ---

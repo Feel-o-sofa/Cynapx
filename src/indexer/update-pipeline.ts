@@ -13,7 +13,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, externalBaseKey, memberKey, seenKey, valueKey } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
@@ -257,6 +257,9 @@ function seenKeysOf(qname: string): string[] {
 
 /** Resolved by the parser (TypeScript) or by imports alone (Python): a new symbol of the same name elsewhere is not a candidate. */
 const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e));
+
+/** Library bases that call no method of a class by its name: exceptions, markers, plain data. */
+const NEUTRAL_BASE = /(?:^|[.\\:#])(?:object|ABC|Protocol|Generic|Enum|IntEnum|StrEnum|Flag|IntFlag|NamedTuple|TypedDict|BaseModel|Object|Serializable|Cloneable|Comparable|\w*(?:Error|Exception|Warning))(?:$|[<\[(])/;
 
 /** The decorators that make a Python method run when the attribute is read or written. */
 const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
@@ -1281,6 +1284,8 @@ export class UpdatePipeline {
                             changedNodeIds.add(toId);
                         } else if (toId === undefined) {
                             const name = awaitedName(edge, imports);
+                            // Methods of a class with a base outside the project may be called by that base (see findDeadCodeCandidates).
+                            if (INHERITANCE.has(edge.edge_type) && !NEUTRAL_BASE.test(edge.to_qname)) unresolved.add(externalBaseKey(toCanonical(edge.from_qname)));
                             // Any variable handed over is such a name: apart, so they do not crowd out the calls that wait for it.
                             if (name) unresolved.add(edge.edge_type === 'dynamic_calls' ? valueKey(name) : name);
                         }

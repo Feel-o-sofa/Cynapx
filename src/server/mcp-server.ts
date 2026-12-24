@@ -58,7 +58,7 @@ ${guard}
 ## Invariants
 - **Investigation-first**: never modify code before \`analyze_impact\` + \`get_symbol_details\`.
 - **Context efficiency**: \`get_symbol_details\` prunes large symbols; widen with its own params rather than re-reading whole files.
-- **Temporal tools need history**: \`get_recent_changes\` / \`get_symbol_history\` require \`backfill_history\` to have been run once.
+- **Temporal tools read git**: \`get_recent_changes\` / \`get_symbol_history\` answer from the repository by line; \`backfill_history\` is only needed for churn in \`get_risk_profile\`.
 - **Zero-pollution**: Cynapx never writes to the project; do not add local config unless asked.
 - **Consistency**: inspect the \`graph://ledger\` resource; run \`check_consistency\` (with \`repair: true\`) if counts diverge.
 

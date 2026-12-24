@@ -805,7 +805,7 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 
 코드베이스 전반의 최근 커밋과 각 커밋이 변경한 심볼/파일을 나열합니다 — *"최근 무엇이 바뀌었나?"* 에 답합니다. 세션 시작 시 방향을 잡거나 리뷰 범위를 설정할 때 사용합니다.
 
-> **`backfill_history`를 먼저 실행**해야 합니다 (Git 커밋을 심볼에 매핑).
+물을 때마다 Git에서 직접 읽으므로 Git 저장소만 있으면 되고 `backfill_history`는 필요 없습니다. 파일 아래에는 그 커밋이 쓴 줄이 지금도 남아 있는 심볼이 나오며, 그 뒤에 지워지거나 다시 쓰인 것은 나오지 않습니다.
 
 **파라미터:**
 
@@ -819,21 +819,21 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 **출력 예시:**
 
 ```
-Recent commits (10):
+## Recent Changes
+Under a file: the symbols that have lines the commit wrote. What was deleted or written again since is not shown.
 
-a1b2c3d  2026-06-18  "fix: token expiry edge case"
-  → UserService.authenticate, TokenValidator.verify
-d4e5f6a  2026-06-15  "feat: add rate-limit headers"
-  → ApiGateway.handleRequest, src/middleware/rate-limit.ts
+### [a1b2c3d] "fix: token expiry edge case" — Jane Dev (2026-06-18)
+- `c:/app/src/user-service.ts` (file)
+  - `#userservice.authenticate` (method)
 ```
 
 ---
 
 #### `get_symbol_history`
 
-단일 심볼을 수정한 모든 커밋 이력을 최신순으로 의도 요약과 함께 반환합니다. *"왜 이 코드가 존재하는가 / 왜 이런 형태인가?"* 에 답합니다.
+단일 심볼을 바꾼 최근 커밋 10개를 최신순으로 의도 요약과 함께 반환합니다. *"왜 이 코드가 존재하는가 / 왜 이런 형태인가?"* 에 답합니다.
 
-> **`backfill_history`를 먼저 실행**해야 합니다.
+물을 때마다 Git에서 직접 읽습니다(`git log -L`). 심볼의 줄을 바꾼 커밋만, 수정과 이름 변경을 따라가며 찾습니다. 저장소가 없으면 파일의 커밋을 대신 보여 주고 그렇다고 알립니다.
 
 **파라미터:**
 
@@ -846,11 +846,12 @@ d4e5f6a  2026-06-15  "feat: add rate-limit headers"
 **출력 예시:**
 
 ```
-History for UserService.authenticate (3 commits):
+## History: `c:/app/src/user-service.ts#userservice.authenticate`
 
-a1b2c3d  2026-06-18  Jane Dev   "fix: token expiry edge case in authenticate"
-d4e5f6a  2026-03-28  Jane Dev   "refactor: extract TokenValidator from authenticate"
-b7c8d9e  2026-03-01  Sam Lead   "feat: add MFA support to authenticate"
+- **[a1b2c3d]** "fix: token expiry edge case" — Jane Dev (2026-06-18T10:02:11+09:00)
+- **[b7c8d9e]** "feat: add MFA support" — Sam Lead (2026-03-01T17:40:03+09:00)
+
+**Intent summary**: 2 commits changed these lines. Most recent change: "fix: token expiry edge case".
 ```
 
 ---

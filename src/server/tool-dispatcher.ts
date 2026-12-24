@@ -261,7 +261,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_recent_changes",
-        description: "List recent commits across the codebase and which symbols/files each changed (answers 'what changed recently'). Requires backfill_history.",
+        description: "List the latest commits, the files each changed and the symbols with lines it wrote (answers 'what changed recently'). Read from git, uncommitted edits aside.",
         inputSchema: {
             type: "object",
             properties: {
@@ -272,7 +272,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_symbol_history",
-        description: "Show the full commit history of a single symbol with an intent summary (answers 'why does this exist'). Requires backfill_history.",
+        description: "Show the latest commits that changed the lines of one symbol, newest first, through edits and renames (answers 'why is this the way it is'). Read from git.",
         inputSchema: {
             type: "object",
             properties: {

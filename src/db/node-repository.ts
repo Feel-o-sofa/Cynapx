@@ -6,6 +6,8 @@
 import { Database, Statement } from 'better-sqlite3';
 import { searchSymbolRows } from './symbol-search';
 import { CodeNode, CodeEdge, SymbolType, Visibility } from '../types';
+import { EXTERNAL_BASE } from '../indexer/types';
+import { isTestFilePath } from '../indexer/languages/test-spec-helpers';
 
 /** Raw SQLite row from the nodes table (all columns, JSON fields as strings) */
 type NodeRow = Record<string, unknown>;
@@ -350,7 +352,7 @@ export class NodeRepository {
      *   `init`, `main`) and code in test files (run by the test framework)
      * - entry points, abstract members, decorated or annotated definitions
      *   (`@app.route`, `@property`, `@Override`: framework or dispatch calls)
-     * - members of types that inherit or implement (polymorphic overrides)
+     * - members of types that inherit or implement (polymorphic overrides), also from a library
      * - local functions defined inside another function (returned or passed
      *   by reference, as decorators and callbacks are)
      *
@@ -405,8 +407,12 @@ export class NodeRepository {
 
         const rows = this.db.prepare(`SELECT n.* FROM nodes n ${COMMON_FILTER} ${tierFilter}`).all() as NodeRow[];
         const testFiles = new Set((this.db.prepare('SELECT DISTINCT file_path FROM test_specs').all() as { file_path: string }[]).map(r => r.file_path));
+        // `class Handler(BaseHTTPRequestHandler)`: the library calls do_GET.
+        const external = new Set((this.db.prepare(`SELECT DISTINCT name FROM unresolved_refs WHERE substr(name, 1, ${EXTERNAL_BASE.length}) = ?`).all(EXTERNAL_BASE) as { name: string }[])
+            .map(r => r.name.slice(EXTERNAL_BASE.length)));
+        const ownerOf = (node: CodeNode) => node.qualified_name.slice(0, node.qualified_name.lastIndexOf('.'));
         return rows.map(row => this.mapRowToNode(row))
-            .filter(node => !isImplicitlyCalled(node) && !testFiles.has(node.file_path));
+            .filter(node => !isImplicitlyCalled(node) && !testFiles.has(node.file_path) && !isTestFilePath(node.file_path) && !external.has(ownerOf(node)));
     }
 
     /** Number of symbols find_dead_code can judge (see findDeadCodeCandidates). */

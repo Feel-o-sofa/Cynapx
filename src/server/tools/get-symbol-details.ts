@@ -37,7 +37,7 @@ export const getSymbolDetailsHandler: ToolHandler = {
         }
 
         if (node.history && node.history.length > 0) {
-            text += `\n#### Historical Evidence:\n`;
+            text += `\n#### Historical Evidence (latest commits of the file; get_symbol_history has those of the symbol):\n`;
             node.history.slice(0, 3).forEach(commit => {
                 text += `- **[${commit.hash.substring(0, 7)}]** ${commit.message} (by ${commit.author})\n`;
             });

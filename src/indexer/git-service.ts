@@ -365,6 +365,72 @@ export class GitService {
             return [];
         }
     }
+
+    /** The latest commits that changed something in the project, newest first, each with the files it changed (absolute paths). */
+    public async getRecentCommits(limit: number, since?: Date): Promise<{ commit: FileCommit; files: string[] }[]> {
+        const prefix = (await this.git.revparse(['--show-prefix'])).trim();
+        const raw = await this.git.raw([...LOG, '--no-merges', '--no-renames', `-n${limit}`, ...(since ? [`--since=${since.toISOString()}`] : []), '--', '.']);
+        return parseLog(raw).map(({ commit, changes }) => ({
+            commit,
+            files: changes.filter(c => c.name.startsWith(prefix)).map(c => path.join(this.basePath, c.name.slice(prefix.length)))
+        }));
+    }
+
+    /**
+     * The commit that last wrote each line of a file as it is on disk (index 0 is line 1; an
+     * uncommitted line has the hash 000...). Undefined when git cannot tell: not tracked, gone.
+     */
+    public async getLineCommits(filePath: string): Promise<string[] | undefined> {
+        try {
+            const raw = await this.git.raw(['-c', 'core.quotePath=false', 'blame', '--porcelain', '--', path.relative(this.basePath, filePath).replace(/\\/g, '/')]);
+            const lines: string[] = [];
+            for (const [, hash, line] of raw.matchAll(/^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/gm)) lines[Number(line) - 1] = hash;
+            return lines;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * The latest commits that changed lines `start` to `end` of a file as it is on disk, newest
+     * first (`git log -L`, which follows the lines through edits and renames). Empty when the
+     * lines are not committed yet; undefined when git cannot tell.
+     */
+    public async getLineHistory(filePath: string, start: number, end: number, limit: number): Promise<FileCommit[] | undefined> {
+        const file = path.relative(this.basePath, filePath).replace(/\\/g, '/');
+        try {
+            // -L counts the lines of HEAD.
+            const hunks = await this.git.raw(['-c', 'diff.noprefix=false', 'diff', '--no-color', '--no-ext-diff', '-U0', 'HEAD', '--', `:(literal)${file}`]);
+            const [first, last] = committedLines(hunks, start, end);
+            if (last < first) return [];
+            const raw = await this.git.raw(['log', '--no-show-signature', '--no-color', '-s', `-n${limit}`, '--format=%x01%H%x02%P%x02%aI%x02%aN%x02%s%x00', `-L${first},${last}:${file}`]);
+            return parseLog(raw).map(({ commit }) => commit);
+        } catch (error) {
+            log.debug(`No line history for ${filePath}:`, { detail: String(error) });
+            return undefined;
+        }
+    }
+}
+
+/**
+ * Where lines `start` to `end` of a file on disk are in HEAD, from `git diff -U0 HEAD`:
+ * lines added since are left out, so the range may be empty (its end before its start).
+ */
+function committedLines(diff: string, start: number, end: number): [number, number] {
+    const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => ({ old: +m[1], olds: +(m[2] ?? 1), now: +m[3], nows: +(m[4] ?? 1) }));
+    /** The line in HEAD; within a changed hunk its first or last old line, whichever keeps the hunk in the range. */
+    const map = (line: number, atEnd: boolean): number => {
+        let shift = 0;
+        for (const h of hunks) {
+            // A pure deletion or addition stands after the line it names.
+            const nowStart = h.nows === 0 ? h.now + 1 : h.now, oldStart = h.olds === 0 ? h.old + 1 : h.old;
+            if (line < nowStart) break;
+            if (line < nowStart + h.nows) return atEnd ? oldStart + h.olds - 1 : oldStart;
+            shift = oldStart + h.olds - (nowStart + h.nows);
+        }
+        return line + shift;
+    };
+    return [map(start, false), map(end, true)];
 }
 
 /** A commit in a file's history, as stored in `nodes.history`. */

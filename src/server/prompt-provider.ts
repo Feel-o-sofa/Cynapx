@@ -29,7 +29,7 @@ const PROMPT_DEFINITIONS = [
     },
     {
         name: "trace-history",
-        description: "Explain why a symbol exists from its commit history (requires backfill_history)",
+        description: "Explain why a symbol exists from its commit history",
         arguments: [{ name: "qualified_name", description: "The qualified name of the symbol", required: true }]
     },
     {
@@ -102,7 +102,7 @@ export function registerPromptHandlers(
                     role: "user",
                     content: {
                         type: "text",
-                        text: `Explain why the symbol '${args.qualified_name}' exists and how it evolved. Use 'get_symbol_history' to read its commit history with an intent summary (this requires 'backfill_history' to have been run). Also check 'get_annotations' for any decisions or gotchas recorded against it, then summarize the rationale.`
+                        text: `Explain why the symbol '${args.qualified_name}' exists and how it evolved. Use 'get_symbol_history' to read its commit history with an intent summary. Also check 'get_annotations' for any decisions or gotchas recorded against it, then summarize the rationale.`
                     }
                 }]
             };

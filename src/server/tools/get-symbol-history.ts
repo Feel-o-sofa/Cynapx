@@ -7,6 +7,9 @@ import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { symbolNotFoundResult } from './_utils.js';
 
+/** The commits listed for a symbol. */
+const HISTORY_SHOWN = 10;
+
 export const getSymbolHistoryHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         if (typeof args.qualified_name !== 'string' || args.qualified_name.trim() === '') {
@@ -23,7 +26,14 @@ export const getSymbolHistoryHandler: ToolHandler = {
             return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         }
 
-        const history = node.history;
+        // The index keeps the commits of the file; which of them changed this symbol git tells by its lines.
+        const lines = node.symbol_type === 'file' ? undefined
+            : await ctx.gitService?.getLineHistory(node.file_path, node.start_line, node.end_line, HISTORY_SHOWN);
+        if (lines && lines.length === 0) {
+            return { content: [{ type: 'text', text: `## History: \`${node.qualified_name}\`\n\nNot committed yet: every line of it is new.` }] };
+        }
+        const history = lines ?? node.history;
+        const ofFile = !lines && node.symbol_type !== 'file';
         if (!history || history.length === 0) {
             return { content: [{ type: 'text', text: `## History: \`${node.qualified_name}\`\n\nNo history recorded. Run \`backfill_history\` first to populate commit history.` }] };
         }
@@ -35,7 +45,9 @@ export const getSymbolHistoryHandler: ToolHandler = {
         }
 
         const mostRecent = history[0];
-        text += `\n**Intent summary**: This symbol has been modified ${history.length} time${history.length === 1 ? '' : 's'}. Most recent change: "${mostRecent.message}".\n`;
+        text += ofFile
+            ? `\nThese are the latest commits of its file (${node.file_path}); which of them changed this symbol is not known. Most recent change: "${mostRecent.message}".\n`
+            : `\n**Intent summary**: ${history.length >= HISTORY_SHOWN ? `At least ${history.length} commits` : `${history.length} commit${history.length === 1 ? '' : 's'}`} changed these lines. Most recent change: "${mostRecent.message}".\n`;
 
         return { content: [{ type: 'text', text }] };
     }

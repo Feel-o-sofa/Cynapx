@@ -148,3 +148,6 @@ export interface LanguageProvider {
  * for a member that the type itself does not define, so that any base may.
  */
 export const seenKey = (name: string): string => `seen/${name.toLowerCase()}`;
+/** Notes in `unresolved_refs` that a class has a base outside the project; followed by its qualified name. */
+export const EXTERNAL_BASE = 'extbase/';
+export const externalBaseKey = (qname: string): string => `${EXTERNAL_BASE}${qname}`;

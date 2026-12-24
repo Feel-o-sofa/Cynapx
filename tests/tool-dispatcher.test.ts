@@ -868,7 +868,7 @@ describe('executeTool: get_symbol_history', () => {
         expect(result.content[0].text).toMatch(/No history recorded/i);
     });
 
-    it('formats history with intent summary', async () => {
+    it('formats the recorded history of the file when git cannot be asked', async () => {
         const node = {
             qualified_name: 'src/a.ts#foo',
             history: [
@@ -880,7 +880,7 @@ describe('executeTool: get_symbol_history', () => {
         const result = await executeTool('get_symbol_history', { qualified_name: 'src/a.ts#foo' }, deps);
         const text = result.content[0].text;
         expect(text).toMatch(/abc1234/);
-        expect(text).toMatch(/modified 2 times/);
+        expect(text).toMatch(/latest commits of its file/); // no git here: not claimed for the symbol
         expect(text).toMatch(/Most recent change: "fix expiry"/);
     });
 });
