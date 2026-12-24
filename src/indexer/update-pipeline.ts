@@ -371,9 +371,9 @@ export type SyncOutcome =
     | { status: 'complete'; failedFiles: string[] }
     | { status: 'refused'; reason: RefusalReason; message: string };
 
-const COMPLETE: SyncOutcome = { status: 'complete', failedFiles: [] };
+export const COMPLETE: SyncOutcome = { status: 'complete', failedFiles: [] };
 
-function refuse(reason: RefusalReason, message: string): SyncOutcome {
+export function refuse(reason: RefusalReason, message: string): SyncOutcome {
     log.error(`[UpdatePipeline] Index left unchanged: ${message}`);
     return { status: 'refused', reason, message };
 }

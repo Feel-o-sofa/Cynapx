@@ -7,7 +7,7 @@
 import { Database } from 'better-sqlite3';
 import { NodeRepository } from '../db/node-repository';
 import { GitService } from './git-service';
-import { UpdatePipeline } from './update-pipeline';
+import { UpdatePipeline, SyncOutcome, COMPLETE, refuse } from './update-pipeline';
 import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
 import { calculateFileChecksum } from '../utils/checksum';
@@ -55,14 +55,7 @@ export class ConsistencyChecker {
             orphanedNodes: [] as string[]
         };
 
-        // A-6: honour the project profile's excludePatterns / maxFileSize here
-        // too, so file discovery and the watcher apply the same filter set.
-        const profile = loadProfile(this.projectPath);
-        const fileFilter = new FileFilter(this.projectPath, {
-            excludePatterns: profile.excludePatterns,
-            maxFileSize: profile.maxFileSize,
-        });
-        const allPhysicalFiles = await this.getFiles(this.projectPath, true, fileFilter);
+        const allPhysicalFiles = this.filesOnDisk();
         results.totalFiles = allPhysicalFiles.length;
 
         if (force) {
@@ -130,11 +123,32 @@ export class ConsistencyChecker {
         return results;
     }
 
+    /**
+     * Brings the index of a folder outside git up to the files on disk; `full`
+     * replaces it. The outcome says whether that was done.
+     */
+    public async indexFromDisk(full: boolean): Promise<SyncOutcome> {
+        if (!full) return this.repair(await this.validate());
+        const events = this.filesOnDisk().map(f => ({ event: 'ADD' as const, file_path: f, commit: 'not-in-git' }));
+        const indexed = this.nodeRepo.getAllFilePaths().length;
+        if (events.length === 0) return indexed === 0 ? COMPLETE : refuse('no-files', `the folder has no source files, but the index holds ${indexed}.`);
+        return this.pipeline.processBatch(events, Date.now(), undefined, { replaceAll: true });
+    }
+
+    /** A-6: with the profile's excludePatterns / maxFileSize, the filter set the watcher applies too. */
+    private filesOnDisk(): string[] {
+        const profile = loadProfile(this.projectPath);
+        return this.getFiles(this.projectPath, new FileFilter(this.projectPath, {
+            excludePatterns: profile.excludePatterns,
+            maxFileSize: profile.maxFileSize,
+        }));
+    }
+
     private async repair(results: {
         missingFiles: string[];
         outdatedFiles: string[];
         orphanedNodes: string[];
-    }): Promise<void> {
+    }): Promise<SyncOutcome> {
         log.info('Repairing inconsistencies...');
         const version = Date.now();
 
@@ -151,45 +165,40 @@ export class ConsistencyChecker {
         }
 
         if (events.length > 0) {
-            await this.pipeline.processBatch(events, version);
-            log.info(`Repair complete. Processed ${events.length} files.`);
-        } else {
-            log.info('Nothing to repair.');
+            const outcome = await this.pipeline.processBatch(events, version);
+            log.info(`Repair ended: ${outcome.status}. ${events.length} files.`);
+            return outcome;
         }
+        log.info('Nothing to repair.');
+        return COMPLETE;
     }
 
-    private async getFiles(directory: string, recursive: boolean, filter?: FileFilter): Promise<string[]> {
-        const results: string[] = [];
+    /**
+     * The source files below a folder. As git does, it does not go into linked
+     * folders: such a link may lead back to a parent. What cannot be read, or is
+     * gone by the time it is looked at, is left out and the rest is still found.
+     */
+    private getFiles(directory: string, filter: FileFilter): string[] {
         this.securityProvider.validatePath(directory);
-        
-        if (!fs.existsSync(directory)) return results;
-        
         const extensions = LanguageRegistry.getInstance().getAllExtensions();
-        if (directory === this.projectPath) {
-            log.error(`Scanning directory: ${directory}`);
-            log.error(`Supported extensions: ${extensions.join(', ')}`);
-        }
-        
-        const files = fs.readdirSync(directory);
-        for (const file of files) {
-            const fullPath = path.resolve(directory, file);
-            // Pattern-level prune for both dirs and files (cheap, no stat).
-            if (filter && filter.isIgnored(fullPath)) continue;
-            const stat = fs.statSync(fullPath);
-            if (stat.isDirectory()) {
-                if (recursive) {
-                    const subFiles = await this.getFiles(fullPath, true, filter);
-                    results.push(...subFiles);
-                }
-            } else {
-                const ext = file.split('.').pop()?.toLowerCase();
-                if (ext && LanguageRegistry.getInstance().getAllExtensions().includes(ext)) {
+        const results: string[] = [];
+        const visit = (folder: string) => {
+            for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+                const fullPath = path.resolve(folder, entry.name);
+                // Pattern-level prune for both dirs and files (cheap, no stat).
+                if (filter.isIgnored(fullPath)) continue;
+                try {
+                    if (entry.isDirectory()) { visit(fullPath); continue; }
+                    const ext = entry.name.split('.').pop()?.toLowerCase();
+                    if (!ext || !extensions.includes(ext) || !fs.statSync(fullPath).isFile()) continue;
                     // A-6: honour the profile's maxFileSize during discovery.
-                    if (filter && filter.shouldIgnoreFile(fullPath)) continue;
-                    results.push(fullPath);
+                    if (!filter.shouldIgnoreFile(fullPath)) results.push(fullPath);
+                } catch (error) {
+                    log.warn(`Left out, cannot be read: ${fullPath}`, { detail: error });
                 }
             }
-        }
+        };
+        if (fs.existsSync(directory)) visit(directory);
         return results;
     }
 }

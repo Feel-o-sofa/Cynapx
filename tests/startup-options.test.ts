@@ -213,6 +213,10 @@ describe('projects without commits', () => {
             fs.mkdirSync(path.join(dir, ignored));
             fs.writeFileSync(path.join(dir, ignored, 'skip.py'), 'def skipped():\n    return 1\n');
         }
+        // Links git would not go into either: one back to its own parent, one whose target is gone.
+        fs.symlinkSync(dir, path.join(dir, 'loop'), 'junction');
+        fs.symlinkSync(path.join(dir, 'gone'), path.join(dir, 'dangling'), 'junction');
+        fs.symlinkSync(path.join(dir, 'gone'), path.join(dir, 'dangling.py'), 'junction');
         const names = () => withDb(dir, db => (db.prepare("SELECT symbol_name AS s FROM nodes WHERE symbol_type = 'function' ORDER BY s").all() as { s: string }[]).map(r => r.s));
         const server = await run(['--path', dir, '--no-watch']);
         expect(server.stderr).toContain('not in a git repository');
@@ -223,6 +227,17 @@ describe('projects without commits', () => {
             expect(await s.call('initialize_project', { mode: 'current', path: dir })).toMatch(/Indexed: 2 files, 2 symbols/);
         });
         expect(names()).toEqual(['helper', 'run']);
+    });
+
+    it('rebuilds the index of a folder without git after a version change', async () => {
+        const dir = folder('a', { 'util.py': 'def helper():\n    return 1\n\ndef run():\n    return helper()\n' });
+        await run(['--path', dir, '--no-watch']);
+        const healthy = state(dir);
+        damage(dir);
+        setVersion(dir, '3.0.0');
+        await run(['--path', dir, '--no-watch']);
+        expect(healthy.edges).toBeGreaterThan(0);
+        expect(state(dir)).toEqual(healthy);
     });
 
     it('says so when there is nothing to index', async () => {

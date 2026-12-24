@@ -157,23 +157,19 @@ async function bootstrap() {
         }
         // A folder outside git that git never indexed: its files are read from disk.
         const withoutGit = index && !gitService.isRepository() && !ctx.metadataRepo!.getLastIndexedCommit();
-        if (withoutGit) {
-            console.error(`[*] ${ctx.projectPath} is not in a git repository: indexing the files on disk...`);
-            const nodeRepo = ctx.graphEngine!.nodeRepo;
-            const full = force || ctx.reindexTriggeredByVersion === true || nodeRepo.getAllFilePaths().length === 0;
-            await new ConsistencyChecker(nodeRepo, gitService, updatePipeline, ctx.projectPath).validate(true, full);
-            const edgeCount = (ctx.dbManager!.getDb().prepare('SELECT COUNT(*) as c FROM edges').get() as { c: number }).c;
-            await workspaceManager.onIndexComplete(ctx.projectHash, nodeRepo.getAllNodes().length, edgeCount);
-        } else if (index) {
+        if (index) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
             const full = force || ctx.reindexTriggeredByVersion === true;
-            if (head !== last || full) {
-                console.error(`[*] Synchronizing index...`);
+            if (withoutGit || head !== last || full) {
+                console.error(withoutGit ? `[*] ${ctx.projectPath} is not in a git repository: indexing the files on disk...` : `[*] Synchronizing index...`);
                 const audit = getAuditLogger();
                 audit.log('index_start', { project: ctx.projectPath });
                 try {
-                    const outcome = await updatePipeline.syncWithGit(ctx.projectPath, { full });
+                    const nodeRepo = ctx.graphEngine!.nodeRepo;
+                    const outcome = withoutGit
+                        ? await new ConsistencyChecker(nodeRepo, gitService, updatePipeline, ctx.projectPath).indexFromDisk(full || nodeRepo.getAllFilePaths().length === 0)
+                        : await updatePipeline.syncWithGit(ctx.projectPath, { full });
                     if (outcome.status === 'complete') {
                         // Update version, timestamp, and registry stats (Req-1+3)
                         const nodeCount = ctx.graphEngine!.nodeRepo.getAllNodes().length;
