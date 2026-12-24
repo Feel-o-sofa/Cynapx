@@ -391,12 +391,13 @@ export const DISK_THRESHOLD_MB = 1024;
  * Recursively compute total size of a directory tree in megabytes.
  * Returns 0 if the directory does not exist.
  */
-export function getDirSizeMB(dir: string): number {
+export function getDirSizeMB(dir: string, without: readonly string[] = []): number {
     if (!fs.existsSync(dir)) return 0;
     let totalBytes = 0;
     function walk(d: string): void {
         for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
             const full = path.join(d, entry.name);
+            if (d === dir && without.includes(entry.name)) continue;
             if (entry.isDirectory()) {
                 walk(full);
             } else {

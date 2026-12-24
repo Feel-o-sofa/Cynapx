@@ -365,7 +365,7 @@ Check whether the current project is indexed and get a registry overview.
 | `current_path` | string | Absolute path Cynapx is pointed at |
 | `registered_projects` | array | All projects in the global registry |
 | `embeddings` | string | `"enabled"` or `"disabled"` |
-| `disk_usage_mb` | number | Total MB used by `~/.cynapx/` |
+| `disk_usage_mb` | number | MB used by the indexes and backups in `~/.cynapx/`, without the installed versions in `app/` |
 | `disk_warning` | string | Present only when `disk_usage_mb >= 1024` |
 
 **Example call:**
@@ -429,8 +429,8 @@ include_clusters: true
 - 98 files · 648 symbols · 1654 relationships
 
 ## Tech Stack
-- **python**: 522 symbols
-- **typescript**: 71 symbols
+- **python**: 39 files, 202 symbols
+- **typescript**: 9 files, 47 symbols
 
 ## Directory Layout
 - `server/tests/` — 19 files, 321 symbols
@@ -439,6 +439,10 @@ include_clusters: true
 ## Architecture Layers (inferred)
 - layer:core (103 symbols)
 - layer:api (17 symbols)
+
+## Entry Points
+- `server/app/main.py#app` (FastAPI application)
+- `gui/src-tauri/src/main.rs#main` (main function)
 
 ## Most-Referenced Symbols
 - `c:/app/config.py#get_config` — 30 callers

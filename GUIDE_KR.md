@@ -365,7 +365,7 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 | `current_path` | string | Cynapx가 가리키는 절대 경로 |
 | `registered_projects` | array | 전역 레지스트리의 모든 프로젝트 |
 | `embeddings` | string | `"enabled"` 또는 `"disabled"` |
-| `disk_usage_mb` | number | `~/.cynapx/`의 총 사용량(MB) |
+| `disk_usage_mb` | number | `~/.cynapx/`의 인덱스와 백업이 쓰는 용량(MB). `app/`의 설치본은 제외 |
 | `disk_warning` | string | `disk_usage_mb >= 1024`일 때만 표시 |
 
 **호출 예시:**
@@ -422,8 +422,8 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 - 98 files · 648 symbols · 1654 relationships
 
 ## Tech Stack
-- **python**: 522 symbols
-- **typescript**: 71 symbols
+- **python**: 39 files, 202 symbols
+- **typescript**: 9 files, 47 symbols
 
 ## Directory Layout
 - `server/tests/` — 19 files, 321 symbols
@@ -432,6 +432,10 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 ## Architecture Layers (inferred)
 - layer:core (103 symbols)
 - layer:api (17 symbols)
+
+## Entry Points
+- `server/app/main.py#app` (FastAPI application)
+- `gui/src-tauri/src/main.rs#main` (main function)
 
 ## Most-Referenced Symbols
 - `c:/app/config.py#get_config` — 30 callers
