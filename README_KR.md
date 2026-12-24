@@ -134,7 +134,7 @@ claude mcp add --scope user cynapx -- node ~/.cynapx/app/launcher.js   # 다른 
 | `get_symbol_details` | 심볼의 전체 메트릭, 구조 태그, 변경 이력, 소스 스니펫 조회 |
 | `get_callers` | 특정 심볼을 직접 호출하는 모든 심볼 목록 |
 | `get_callees` | 특정 심볼이 호출하는 모든 심볼 목록 |
-| `get_related_tests` | 호출 또는 임포트 엣지로 연결된 프로덕션 심볼의 테스트 파일 심볼 조회 |
+| `get_related_tests` | 심볼을 고친 뒤 돌릴 테스트 조회: 연결된 테스트, 직접 호출하는 테스트, 다른 함수를 거쳐 닿는 테스트 |
 
 ### 시간적 컨텍스트 및 에이전트 메모리
 

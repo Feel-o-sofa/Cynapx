@@ -134,7 +134,7 @@ Tools marked † are served only under the `full` profile.
 | `get_symbol_details` | Full metrics, structural tags, churn history, and source snippet for a symbol |
 | `get_callers` | All symbols that directly call a given symbol |
 | `get_callees` | All symbols called by a given symbol |
-| `get_related_tests` | Test-file symbols linked to a production symbol via call or import edges |
+| `get_related_tests` | The tests to run after changing a symbol: linked to it, calling it, or reaching it through other functions |
 
 ### Temporal Context & Agent Memory
 

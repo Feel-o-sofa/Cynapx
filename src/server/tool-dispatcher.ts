@@ -155,7 +155,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "get_related_tests",
-        description: "Find associated test symbols for a production symbol.",
+        description: "Find the tests to run after changing a symbol: tests linked to it or its file (tests), tests that call it (calling_tests), the nearest tests that reach it through other functions (indirect_tests), and all their files, nearest first (test_files).",
         inputSchema: { type: "object", properties: { qualified_name: { type: "string", description: "Exact qualified_name returned by search_symbols (e.g. /abs/path/file.ts#Class.method)." } }, required: ["qualified_name"] }
     },
     {

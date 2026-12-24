@@ -180,6 +180,7 @@ describe('executeTool: get_related_tests', () => {
         const mockGraphEngine = {
             getNodeByQualifiedName: vi.fn().mockReturnValue({ id: 42, symbol_type: 'class', file_path: '/src/foo.ts', qualified_name: '/src/foo.ts#MyClass' }),
             getNodeById: vi.fn().mockReturnValue(null),
+            traverse: () => [],
             getIncomingEdges: vi.fn().mockReturnValue([]),
             // P7: get_related_tests now also queries the test_specs table.
             nodeRepo: { getDb: vi.fn().mockReturnValue({ prepare: vi.fn().mockReturnValue(emptyStmt) }) },

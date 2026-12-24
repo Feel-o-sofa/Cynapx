@@ -111,6 +111,24 @@ describe('tool answers', () => {
         expect((await s.run('get_hotspots', { metric: 'loc', limit: 0 })).isError).toBe(true);
     });
 
+    it('get_related_tests finds the tests that reach a helper through other functions, the nearest first', async () => {
+        const s = setup();
+        const inTest = (file: string) => ({ file_path: `c:/p/tests/${file}` });
+        const helper = s.node('c:/p/src/app.ts#helper'), api = s.node('c:/p/src/app.ts#api'), route = s.node('c:/p/src/app.ts#route'), other = s.node('c:/p/src/app.ts#other');
+        const near = s.node('c:/p/tests/api.test.ts#near', 'function', inTest('api.test.ts')), far = s.node('c:/p/tests/route.test.ts#far', 'function', inTest('route.test.ts'));
+        const direct = s.node('c:/p/tests/helper.test.ts#direct', 'function', inTest('helper.test.ts'));
+        s.node('c:/p/tests/other.test.ts#no', 'function', inTest('other.test.ts'));
+        s.edge(api, helper, 'calls'); s.edge(route, api, 'dynamic_calls'); s.edge(near, api, 'calls'); s.edge(far, route, 'calls'); s.edge(direct, helper, 'calls'); s.edge(other, api, 'contains');
+        const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
+        expect(answer.calling_tests).toEqual(['c:/p/tests/helper.test.ts#direct']);
+        expect(answer.indirect_tests).toEqual([
+            { test: 'c:/p/tests/api.test.ts#near', distance: 2, through: 'c:/p/src/app.ts#api' },
+            { test: 'c:/p/tests/route.test.ts#far', distance: 3, through: 'c:/p/src/app.ts#route' },
+        ]);
+        expect(answer.test_files).toEqual(['c:/p/tests/helper.test.ts', 'c:/p/tests/api.test.ts', 'c:/p/tests/route.test.ts']);
+        expect(answer.indirect_tests_total).toBeUndefined();
+    });
+
     it('get_related_tests finds specs when the symbol is written as on disk (mixed case)', async () => {
         const s = setup();
         s.node('c:/p/src/app.ts#app.handle', 'method');

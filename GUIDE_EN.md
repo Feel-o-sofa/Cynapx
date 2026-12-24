@@ -759,7 +759,7 @@ Callees of UserService.authenticate (6):
 
 #### `get_related_tests`
 
-Find test symbols that cover a given production symbol, using `tests` edges in the knowledge graph.
+Find the tests to run after changing a symbol.
 
 **Parameters:**
 
@@ -767,28 +767,41 @@ Find test symbols that cover a given production symbol, using `tests` edges in t
 |------|------|-------------|
 | `qualified_name` | string | The production symbol to look up |
 
-**Returns:** Array of test symbol qualified names.
+**Returns:** a JSON object:
+
+| Field | Meaning |
+|-------|---------|
+| `tests` | Tests linked to the symbol or its file (a `tests` edge: `foo.test.ts` for `foo.ts`) |
+| `calling_tests` | Tests that call the symbol themselves |
+| `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: `through` is what the test calls, `distance` the number of calls. `indirect_tests_total` says when there are more |
+| `test_files` | The files of all of them, nearest first |
+| `specs` | Titles and assertions of the `it()` / `test()` blocks linked to the symbol |
+
+Calls that the index cannot see (names built at runtime, a function called from a table) are not followed, so an empty answer is not proof that nothing tests the symbol.
 
 **Example call:**
 
 ```
 Tool: get_related_tests
-qualified_name: "UserService.authenticate"
+qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 ```
 
 **Example output:**
 
-```
-Related tests for UserService.authenticate (3):
-
-1. UserService.spec.authenticate_success
-   tests/unit/UserService.spec.ts:34
-
-2. UserService.spec.authenticate_invalid_password
-   tests/unit/UserService.spec.ts:58
-
-3. AuthController.spec.login_calls_authenticate
-   tests/integration/AuthController.spec.ts:112
+```json
+{
+  "tests": [],
+  "calling_tests": [],
+  "indirect_tests": [
+    {
+      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
+      "distance": 2,
+      "through": "c:/app/services/ocr.py#ocrservice.recognize"
+    }
+  ],
+  "test_files": ["C:\\app\\tests\\test_ocr.py"],
+  "specs": []
+}
 ```
 
 ---

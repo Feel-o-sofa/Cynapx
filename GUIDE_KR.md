@@ -748,7 +748,7 @@ Callees of UserService.authenticate (6):
 
 #### `get_related_tests`
 
-지식 그래프의 `tests` 엣지를 사용하여 특정 프로덕션 심볼을 커버하는 테스트 심볼을 찾습니다.
+심볼을 고친 뒤 돌려야 할 테스트를 찾습니다.
 
 **파라미터:**
 
@@ -756,28 +756,41 @@ Callees of UserService.authenticate (6):
 |------|------|------|
 | `qualified_name` | string | 조회할 프로덕션 심볼 |
 
-**반환값:** 테스트 심볼 완전한정명 배열.
+**반환값:** JSON 객체입니다.
+
+| 필드 | 의미 |
+|------|------|
+| `tests` | 심볼이나 그 파일에 연결된 테스트 (`tests` 엣지: `foo.ts`의 `foo.test.ts`) |
+| `calling_tests` | 심볼을 직접 호출하는 테스트 |
+| `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). `through`는 테스트가 호출하는 함수, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
+| `test_files` | 위 테스트가 들어 있는 파일, 가까운 순 |
+| `specs` | 심볼에 연결된 `it()` / `test()` 블록의 제목과 검증문 |
+
+인덱스가 볼 수 없는 호출(실행 중에 만든 이름, 표에서 꺼내 부르는 함수)은 따라가지 않으므로, 답이 비어 있다고 해서 테스트가 없다는 증거는 아닙니다.
 
 **호출 예시:**
 
 ```
 도구: get_related_tests
-qualified_name: "UserService.authenticate"
+qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 ```
 
 **출력 예시:**
 
-```
-Related tests for UserService.authenticate (3):
-
-1. UserService.spec.authenticate_success
-   tests/unit/UserService.spec.ts:34
-
-2. UserService.spec.authenticate_invalid_password
-   tests/unit/UserService.spec.ts:58
-
-3. AuthController.spec.login_calls_authenticate
-   tests/integration/AuthController.spec.ts:112
+```json
+{
+  "tests": [],
+  "calling_tests": [],
+  "indirect_tests": [
+    {
+      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
+      "distance": 2,
+      "through": "c:/app/services/ocr.py#ocrservice.recognize"
+    }
+  ],
+  "test_files": ["C:\\app\\tests\\test_ocr.py"],
+  "specs": []
+}
 ```
 
 ---

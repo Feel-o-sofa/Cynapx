@@ -9,6 +9,10 @@ import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine, symbolNotFoundResult } from './_utils.js';
 
+/** How far up the calls a test may be, and how many of those tests are listed (the nearest). */
+const MAX_DEPTH = 8;
+const MAX_INDIRECT = 30;
+
 export const getRelatedTestsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         const ctx = deps.getContext();
@@ -53,6 +57,7 @@ export const getRelatedTestsHandler: ToolHandler = {
             (db.prepare('SELECT DISTINCT file_path FROM test_specs').all() as { file_path: string }[])
                 .map(r => r.file_path)
         );
+        const isTest = (file: string) => isTestFilePath(file) || testSpecFiles.has(file);
         const callingTests = [...new Set(
             graphEngine.getIncomingEdges(node.id!)
                 .filter(e => e.edge_type === 'calls' || e.edge_type === 'dynamic_calls')
@@ -60,10 +65,25 @@ export const getRelatedTestsHandler: ToolHandler = {
                 .filter((caller): caller is NonNullable<typeof caller> =>
                     caller != null
                     && !testsEdgeSet.has(caller.qualified_name)
-                    && (isTestFilePath(caller.file_path) || testSpecFiles.has(caller.file_path))
+                    && isTest(caller.file_path)
                 )
                 .map(caller => caller.qualified_name)
         )].sort();
+
+        // 4. Tests that reach the symbol through other functions, the nearest first: a private
+        // helper is seldom called by a test, but the tests of what uses it run it.
+        const known = new Set([...allTests, ...callingTests, node.qualified_name]);
+        const reaching = isTest(node.file_path) ? [] : graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', edgeTypes: ['calls', 'dynamic_calls'], maxDepth: MAX_DEPTH, dispatch: true })
+            .filter(r => !known.has(r.node.qualified_name) && isTest(r.node.file_path))
+            .sort((a, b) => a.distance - b.distance || (a.node.qualified_name < b.node.qualified_name ? -1 : 1));
+        const indirectTests = reaching.slice(0, MAX_INDIRECT).map(r => {
+            // The path starts at the symbol: the last step outside the tests is what the test calls.
+            const steps = r.path.map(step => graphEngine.getNodeById(step.nodeId)).filter(n => n != null);
+            const through = steps.filter(n => !isTest(n.file_path)).pop();
+            return { test: r.node.qualified_name, distance: r.distance, through: through?.qualified_name };
+        });
+        const fileOf = (qname: string) => graphEngine.getNodeByQualifiedName(qname)?.file_path;
+        const testFiles = [...new Set([...allTests.map(fileOf), ...callingTests.map(fileOf), ...reaching.map(r => r.node.file_path)].filter((f): f is string => !!f))];
 
         // P7: behavioral contracts — the captured it()/test() specs and their
         // expect() assertions linked to this symbol (and to its file-level qname).
@@ -84,6 +104,13 @@ export const getRelatedTestsHandler: ToolHandler = {
             location: `${s.file_path}:${s.start_line}`
         }));
 
-        return { content: [{ type: "text", text: JSON.stringify({ tests: allTests, calling_tests: callingTests, specs: allSpecs }, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify({
+            tests: allTests,
+            calling_tests: callingTests,
+            indirect_tests: indirectTests,
+            ...(reaching.length > indirectTests.length ? { indirect_tests_total: reaching.length } : {}),
+            test_files: testFiles,
+            specs: allSpecs
+        }, null, 2) }] };
     }
 };
