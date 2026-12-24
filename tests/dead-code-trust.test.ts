@@ -23,6 +23,7 @@ let root: string;
 let manager: DatabaseManager;
 let reported: string[];
 let setAside: number;
+let candidates: string[];
 
 const files: Record<string, string> = {
     // a CI job is filed as a function by the YAML parser; nothing calls it
@@ -30,6 +31,8 @@ const files: Record<string, string> = {
     // a handler named only in a config file is referenced
     'config/handlers.yml': 'handler: referenced_by_config\n',
     'app/handlers.py': 'def referenced_by_config():\n    return 1\n\ndef dead_python_fn():\n    return 2\n\ndef _dead_private_py():\n    return 3\n',
+    // handed over as a value, never called by name
+    'app/exit.py': 'import atexit\n\ndef handed_over():\n    return 5\n\natexit.register(handed_over)\n',
     // only the docs mention it: still unused
     'README.md': '# Notes\n\nThe function `only_docs_mention_this` was once the entry point.\n',
     'app/old.py': 'def only_docs_mention_this():\n    return 4\n',
@@ -87,6 +90,7 @@ beforeAll(async () => {
     const prefix = toCanonical(root) + '/';
     reported = [...report.high, ...report.medium, ...report.low].map(n => n.qualified_name.slice(prefix.length));
     setAside = report.summary.referencedByName;
+    candidates = (['high', 'medium', 'low'] as const).flatMap(tier => nodeRepo.findDeadCodeCandidates(tier)).map(n => n.qualified_name.slice(prefix.length));
 });
 
 afterAll(() => {
@@ -114,6 +118,13 @@ describe('find_dead_code: wrong reports that are fixed', () => {
         expect(reported).toContain('app/old.py#only_docs_mention_this');
         expect(reported).not.toContain('app/handlers.py#referenced_by_config');
         expect(setAside).toBeGreaterThanOrEqual(1);
+    });
+});
+
+describe('find_dead_code: a function handed over as a value', () => {
+    it('is used, and does not wait for its name to be found in the text', () => {
+        expect(candidates).not.toContain('app/exit.py#handed_over');
+        expect(candidates).toContain('app/handlers.py#referenced_by_config');
     });
 });
 
