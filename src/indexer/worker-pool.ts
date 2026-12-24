@@ -15,7 +15,10 @@ import { STOP_WORKER } from './worker-messages';
 const log = new Logger('WorkerPool');
 /** How long (ms) a single task may run before it is forcibly cancelled. */
 const TASK_TIMEOUT_MS = 30_000;
-/** How long after construction the worker threads start when no task asked for them sooner. */
+/** After this time without a task all threads but the one used last end; after the longer one, that one too. */
+const IDLE_MS = 60_000;
+const LAST_IDLE_MS = 15 * 60_000;
+/** How long after construction a worker thread starts when no task asked for them sooner. */
 const WARM_UP_MS = 3_000;
 /** How long (ms) a closing pool waits for its threads to end by themselves. Below LifecycleManager's limit for a dispose(). */
 const STOP_TIMEOUT_MS = 3_500;
@@ -49,14 +52,20 @@ export class WorkerPool implements Disposable {
     private workerSourceBootstrap?: string;
     private _disposed = false;
 
-    private started = false;
+    private readonly idleMs: number;
+    private readonly lastIdleMs: number;
+    private idleTimer?: ReturnType<typeof setTimeout>;
+    /** Threads that were told to end because they were idle, until they have. */
+    private readonly ending = new Set<Promise<unknown>>();
     private warmUpTimer?: ReturnType<typeof setTimeout>;
 
     constructor(
         private size: number = os.cpus().length,
-        { maxQueueSize = 100, warmUpMs = WARM_UP_MS }: { maxQueueSize?: number; warmUpMs?: number } = {}
+        { maxQueueSize = 100, warmUpMs = WARM_UP_MS, idleMs = IDLE_MS, lastIdleMs = LAST_IDLE_MS }: { maxQueueSize?: number; warmUpMs?: number; idleMs?: number; lastIdleMs?: number } = {}
     ) {
         this._maxQueueSize = maxQueueSize;
+        this.idleMs = idleMs;
+        this.lastIdleMs = lastIdleMs;
 
         const runningFromSource = process.argv[1]?.endsWith('.ts')
             || process.execArgv.some(a => a.includes('tsx'));
@@ -73,22 +82,36 @@ export class WorkerPool implements Disposable {
 
         // Starting the threads at once made a server's first answer wait for
         // them: each loads the parsers (TypeScript alone is 9 MB) while the
-        // main thread syncs. They start with the first task, or after
-        // WARM_UP_MS when none came, so that the first save finds them ready.
+        // main thread syncs. They start with the tasks that need them, and one
+        // after WARM_UP_MS when none came, so that the first save finds it ready.
         this.warmUpTimer = setTimeout(() => {
             // Nobody waits for this start: the first task tries again and reports the reason.
-            try { this.startWorkers(); } catch (err) { log.error('Worker threads did not start:', { detail: err }); }
+            try { if (!this._disposed && this.workers.length === 0) { this.spawnWorker(); this.whenIdle(); } } catch (err) { log.error('Worker threads did not start:', { detail: err }); }
         }, warmUpMs);
         this.warmUpTimer.unref();
     }
 
-    private startWorkers(): void {
-        if (this.started || this._disposed) return;
-        clearTimeout(this.warmUpTimer);
-        for (let i = this.workers.length; i < this.size; i++) {
-            this.spawnWorker();
-        }
-        this.started = true;
+    /**
+     * Lets threads end that nobody needs. After an index each holds the TypeScript
+     * programs of its share of the project: together 1 GB for as long as the
+     * server ran, while the saves that follow use one of them.
+     */
+    private whenIdle(): void {
+        clearTimeout(this.idleTimer);
+        if (this._disposed || this.workers.length === 0) return;
+        this.idleTimer = setTimeout(() => {
+            if (this._disposed || this.queue.length > 0 || this.freeWorkers.length < this.workers.length) return;
+            // The last of the free ones was used last (processNext takes it first), and knows the files in work.
+            const spare = this.workers.length > 1 ? this.freeWorkers.slice(0, -1) : this.freeWorkers.slice();
+            this.freeWorkers = this.freeWorkers.slice(spare.length);
+            this.workers = this.workers.filter(worker => !spare.includes(worker));
+            for (const worker of spare) {
+                const ended = this.stopWorker(worker).finally(() => this.ending.delete(ended));
+                this.ending.add(ended);
+            }
+            this.whenIdle();
+        }, this.workers.length > 1 ? this.idleMs : this.lastIdleMs);
+        this.idleTimer.unref();
     }
 
     /**
@@ -122,6 +145,7 @@ export class WorkerPool implements Disposable {
             // Return worker to the free pool before processing the next item
             this.freeWorkers.push(worker);
             this.processNext();
+            this.whenIdle();
 
             if (!active.entry.settled) {
                 active.entry.settled = true;
@@ -132,6 +156,7 @@ export class WorkerPool implements Disposable {
 
         worker.on('error', (err) => {
             log.error('Worker error:', { detail: err });
+            if (!this.workers.includes(worker)) return; // it was ending: needs no replacement
             const active: ActiveTask | null = this.taskMap.get(worker) ?? null;
             this.replaceWorker(worker, active, err);
         });
@@ -186,7 +211,13 @@ export class WorkerPool implements Disposable {
         }
 
         return new Promise((resolve, reject) => {
-            this.startWorkers(); // throws, and so rejects, when the system gives no thread
+            if (this.freeWorkers.length <= this.queue.length && this.workers.length < this.size) {
+                try {
+                    this.spawnWorker();
+                } catch (err) {
+                    if (this.workers.length === 0) throw err; // the system gives no thread: the task fails
+                }
+            }
             const entry: QueueEntry = { task, resolve, reject, settled: false };
             this.queue.push(entry);
             this.processNext();
@@ -229,6 +260,7 @@ export class WorkerPool implements Disposable {
     public async dispose(): Promise<void> {
         this._disposed = true;
         clearTimeout(this.warmUpTimer);
+        clearTimeout(this.idleTimer);
         // Cancel any queued tasks that never started
         for (const entry of this.queue) {
             if (!entry.settled) {
@@ -252,6 +284,6 @@ export class WorkerPool implements Disposable {
         const ended = this.workers.map(worker => this.stopWorker(worker));
         this.workers = [];
         this.freeWorkers = [];
-        await Promise.allSettled(ended);
+        await Promise.allSettled([...ended, ...this.ending]);
     }
 }

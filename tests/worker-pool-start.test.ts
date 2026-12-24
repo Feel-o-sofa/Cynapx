@@ -2,11 +2,14 @@
  * Copyright (c) 2026 Cynapx Contributors
  * Licensed under the MIT License (MIT).
  *
- * The worker threads start with the first task, or after a delay when none
- * came, not in the constructor: each loads every parser, which made a server's
- * first answer wait for them.
+ * The worker threads start with the tasks that need them, or one after a delay
+ * when none came, not in the constructor: each loads every parser, which made a
+ * server's first answer wait for them. Idle ones end: each holds a lot of memory.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { WorkerPool } from '../src/indexer/worker-pool';
 
 const threads = (pool: WorkerPool): number => (pool as any).workers.length;
@@ -23,10 +26,37 @@ describe('WorkerPool start', () => {
         const pool = new WorkerPool(2, { warmUpMs: 60_000 });
         const task = pool.runTask({ filePath: 'x', commit: 'c', version: 1 });
         task.catch(() => {});
+        expect(threads(pool)).toBe(1);
+        const others = [1, 2].map(() => pool.runTask({ filePath: 'x', commit: 'c', version: 1 }));
+        others.forEach(other => other.catch(() => {}));
         expect(threads(pool)).toBe(2);
         await pool.dispose();
         await expect(task).rejects.toThrow('WorkerPool disposed');
     });
+
+    it('lets idle threads end, the one used last after the others, and starts new ones for new tasks', async () => {
+        const file = path.join(os.tmpdir(), `cynapx-pool-${process.pid}.py`);
+        fs.writeFileSync(file, 'def f():\n    return 1\n');
+        process.execArgv.push('tsx'); // real threads, from the source
+        const pool = new WorkerPool(3, { warmUpMs: 60_000, idleMs: 300, lastIdleMs: 1500 });
+        process.execArgv.pop();
+        const parse = () => pool.runTask({ filePath: file, commit: 'c', version: 1 });
+        try {
+            await Promise.all([parse(), parse(), parse()]);
+            expect(threads(pool)).toBe(3);
+            await vi.waitFor(() => expect(threads(pool)).toBe(1), { timeout: 5000 });
+            const last = (pool as any).workers[0];
+            expect((await parse()).nodes.length).toBeGreaterThan(0);
+            expect((pool as any).workers).toEqual([last]);
+            await vi.waitFor(() => expect(threads(pool)).toBe(0), { timeout: 5000 });
+            await vi.waitFor(() => expect((pool as any).ending.size).toBe(0), { timeout: 5000 });
+            expect((await Promise.all([parse(), parse()])).every(delta => delta.nodes.length > 0)).toBe(true);
+            expect(threads(pool)).toBe(2);
+        } finally {
+            await pool.dispose();
+            fs.rmSync(file, { force: true });
+        }
+    }, 60_000);
 
     it('starts them after the warm-up delay when no task came', async () => {
         const pool = new WorkerPool(1, { warmUpMs: 30 });

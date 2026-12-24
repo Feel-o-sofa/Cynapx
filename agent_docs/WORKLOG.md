@@ -50,6 +50,8 @@ What changed is in `CHANGELOG.md`.
   its files are listed; an event without a name means that Windows lost some (its buffer is small: any larger checkout), and the tree
   is searched for files newer than the last search. The same search at the start replaces `since` of the entry above and takes in
   deletions. Linux and macOS still use chokidar, with the limits named here.
+- **Idle worker threads end** (phase 82, `whenIdle` in `worker-pool.ts`). The pool hands a task to the thread used last, so the one that
+  stays knows the files in work. The first save after 15 idle minutes takes about 4 s longer.
 - **Known limit:** names that differ only in case (`_Member`, `_member`) share a symbol, and calls through the one are lost for the
   other: 9 edges in the hub's `hub.py`.
 - **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when
