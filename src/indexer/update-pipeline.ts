@@ -62,6 +62,8 @@ const C_SOURCE_FILE = /\.(?:c|cc|cpp|cxx)$/;
  * then its directory (a Go or Java package). Otherwise only a unique match.
  */
 const PYTHON_FILE = /\.pyw?$/;
+/** Files of languages that declare their package (DeltaGraph.packages). */
+const PACKAGE_FILE = /\.(?:java|kts?|php)$/;
 const PACKAGE_INIT = /\/__init__\.py$/;
 
 function pickInScope(candidates: CodeNode[], callerFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
@@ -263,9 +265,6 @@ const NEUTRAL_BASE = /(?:^|[.\\:#])(?:object|ABC|Protocol|Generic|Enum|IntEnum|S
 
 /** The decorators that make a Python method run when the attribute is read or written. */
 const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
-
-/** Kotlin packages that no project declares. */
-const LIBRARY_PACKAGE = /^(?:kotlinx?|javax?|androidx?)(?:\.|$)/;
 
 /** A reference to a package, not to a symbol of that name: `package:log`, `crate:Serialize`. */
 const PACKAGE_REFERENCE = /^(?:package|pypi|crate|header):/;
@@ -727,7 +726,10 @@ export class UpdatePipeline {
             }
             // Under a new spelling, an import of the old one may no longer find
             // the file (it does not where case counts), so all of it changed.
-            const kept = new Set(paths.length > 1 ? [] : nodes.map(symbolKey));
+            // So it did in another package: an import names the package.
+            const hadPackages = this.storedFact<string[]>(`pkg:${toCanonical(res.event.file_path)}`);
+            const repackaged = hadPackages !== undefined && JSON.stringify(hadPackages) !== JSON.stringify(res.delta.packages);
+            const kept = new Set(paths.length > 1 || repackaged ? [] : nodes.map(symbolKey));
             const gone = stored.filter(n => !kept.has(symbolKey(n)));
             gone.forEach(move);
             const changed = new Set(gone.map(n => toCanonical(n.qualified_name)));
@@ -958,7 +960,7 @@ export class UpdatePipeline {
      * What other files need of a file's imports, kept in index_metadata:
      * `tsexp:<file>` what a script exports (DeltaGraph.exports), `tsmem:<file>` the members of its classes, `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
-     * files that exist), and `pyvars:<file>` its module variables (DeltaGraph.moduleVars). Rewritten with the file, dropped with it.
+     * files that exist), `pyvars:<file>` its module variables (DeltaGraph.moduleVars), and `pkg:<file>` the packages it declares. Rewritten with the file, dropped with it.
      */
     private replaceImportFacts(filePath: string, delta: DeltaGraph | undefined): void {
         const file = toCanonical(filePath);
@@ -970,6 +972,7 @@ export class UpdatePipeline {
             put(`tsexp:${file}`, delta?.exports?.length ? delta.exports : undefined);
             put(`tsmem:${file}`, delta && (delta.members ?? {}));
         }
+        if (PACKAGE_FILE.test(file)) this.replacePackages(filePath, delta?.packages);
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
         put(`pyvars:${file}`, delta?.moduleVars);
@@ -977,6 +980,13 @@ export class UpdatePipeline {
         if (!PACKAGE_INIT.test(file)) return;
         const exports = delta ? this.existingReexports(delta) : {};
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
+    }
+
+    /** The packages a file declares (`pkg:<file>`), or undefined for a file that is gone. */
+    private replacePackages(filePath: string, packages: string[] | undefined): void {
+        const key = `pkg:${toCanonical(filePath)}`;
+        if (packages === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
+        else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(packages));
     }
 
     /** A deleted module no longer stands behind any name an __init__.py exports. */
@@ -1208,6 +1218,8 @@ export class UpdatePipeline {
                         }
                     }
                     this.replaceTestSpecs(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta.testSpecs);
+                    // Before any call is resolved: the caller may come first in the batch.
+                    if (PACKAGE_FILE.test(res.event.file_path)) this.replacePackages(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta.packages);
                     if (res.event.event !== 'DELETE') {
                         const history = this.gitService ? historyByFile.get(res.event.file_path) : undefined;
                         for (const node of res.delta.nodes) {
@@ -1355,7 +1367,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1606,7 +1618,7 @@ export class UpdatePipeline {
             if (edge.imported_from) {
                 // A member of the caller's own type comes first, then what the import names, and nothing else.
                 return (edge.free_fallback ? this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports) : undefined)
-                    ?? this.resolveImportedName(edge.from_qname, edge.imported_from);
+                    ?? this.resolveImportedName(edge.imported_from);
             }
             return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var)
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
@@ -1910,23 +1922,14 @@ export class UpdatePipeline {
                 && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
     }
 
-    /**
-     * What an import names together with its package: the symbol in the folder of that package. A root that
-     * the folders leave out (Kotlin) or composer.json maps (PHP) is allowed for by comparing from the end.
-     * Failing that, the only one outside the caller's folder: that folder is the caller's package, not the imported one.
-     */
-    private resolveImportedName(fromQName: string, imported: ImportedName): number | undefined {
-        const dirOf = (file: string) => path.posix.dirname(toCanonical(file));
-        const candidates = this.topLevelNamed(imported.name);
-        const segments = imported.package.map(s => s.toLowerCase());
-        for (let from = 0; from < segments.length; from++) {
-            const folder = `/${segments.slice(from).join('/')}`;
-            const there = candidates.filter(n => dirOf(n.file_path).endsWith(folder));
-            if (there.length > 0) return there.length === 1 ? there[0].id : undefined;
-        }
-        const own = dirOf(fromQName.split('#')[0]);
-        const elsewhere = candidates.filter(n => dirOf(n.file_path) !== own);
-        return elsewhere.length === 1 && !LIBRARY_PACKAGE.test(imported.package.join('.')) ? elsewhere[0].id : undefined;
+    /** What an import names together with its package: the one symbol of that name in a file that declares the package. */
+    private resolveImportedName(imported: ImportedName): number | undefined {
+        // PHP writes namespaces in any case.
+        const spelled = (n: CodeNode, name: string) => n.language === 'php' ? name.toLowerCase() : name;
+        const wanted = imported.package.join('.');
+        const found = this.topLevelNamed(imported.name).filter(n =>
+            this.storedFact<string[]>(`pkg:${toCanonical(n.file_path)}`)?.some(p => spelled(n, p) === spelled(n, wanted)));
+        return found.length === 1 ? found[0].id : undefined;
     }
 
     /**

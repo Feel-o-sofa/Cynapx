@@ -202,8 +202,8 @@ const others: Record<string, Project> = {
     }),
     kotlin: variants({
         'p/Base.kt': ['package p\nopen class Base { fun run(): Int = 1 }\n', 'package p\nopen class Base\n', 'package p\ninterface Base { fun run(): Int }\nfun help(): Int = 1\n'],
-        'p/Client.kt': ['package p\nclass Client : Base()\n', 'package p\nclass Client { fun run(): Int = 2 }\nfun make(): Client = Client()\n', 'package p\nfun help(): Int = 2\n'],
-        'q/App.kt': ['package q\nimport p.Client\nfun go(c: Client): Int = c.run()\n', 'package q\nimport p.make\nfun go(): Int = make().run()\n', 'package q\nimport p.help\nfun go(): Int = help()\n', 'package q\nimport p.help as h\nfun go(): Int = h()\n', 'package q\nimport p.*\nfun go(): Int { val c = Client(); return c.run() }\n'],
+        'p/Client.kt': ['package p\nclass Client : Base()\n', 'package p\nclass Client { fun run(): Int = 2 }\nfun make(): Client = Client()\n', 'package p\nfun help(): Int = 2\n', 'package x.p\nfun help(): Int = 4\n'],
+        'q/App.kt': ['package q\nimport p.Client\nfun go(c: Client): Int = c.run()\n', 'package q\nimport p.make\nfun go(): Int = make().run()\n', 'package q\nimport p.help\nfun go(): Int = help()\n', 'package q\nimport p.help as h\nfun go(): Int = h()\n', 'package q\nimport x.p.help\nfun go(): Int = help()\n', 'package q\nimport p.*\nfun go(): Int { val c = Client(); return c.run() }\n'],
         'q/Base.kt': ['package q\nopen class Base { fun run(): Int = 3 }\n', 'package q\nfun help(): Int = 3\n'],
         'p/Use.kt': ['package p\nclass Use : Base() { fun go(): Int = run() }\n', 'package p\nclass Use(val c: Client) { fun go(): Int = c.run() }\n', 'package p\nfun use(): Int = help()\n'],
     }),
