@@ -239,7 +239,10 @@ describe('receivers typed by assignment, super and inherited calls (4.3.0)', () 
     });
 
     it('does not type a variable assigned two different types', async () => {
-        expect(await calls('two.py', 'def f():\n    c = A()\n    c = B()\n    c.run()\n')).toContain('c.run');
+        expect(await calls('two.py', 'def f(on):\n    if on:\n        c = A()\n    else:\n        c = B()\n    c.run()\n')).toContain('c.run');
+        expect(await calls('two2.py', 'def f(on):\n    c = A()\n    if on:\n        c = B()\n    c.run()\n')).toContain('c.run');
+        // One after the other it is the last one.
+        expect(await calls('two3.py', 'def f():\n    c = A()\n    c = B()\n    c.run()\n')).toContain('B.run');
     });
 
     it('resolves a member on the type the caller sees, not a same-named type elsewhere', async () => {
@@ -334,16 +337,15 @@ describe('local collections, element access, TypeVar and Kotlin/C# bounds (4.7.0
         expect(await calls('P.cs', 'class P {\n  void Persist<R>(R r) where R : IRepo { r.Save(); }\n}\n')).toContain('IRepo.Save');
     });
 
-    it('leaves element access on a collection of unknown or non-collection type alone', async () => {
+    it('takes the value type of a map, and leaves element access on a collection of unknown type alone', async () => {
         const out = await calls('u.py', 'def f(d: dict[str, Repo], x):\n    x[0].save()\n    d["k"].save()\n');
-        expect(out).toContain('x[0].save');
-        expect(out).toContain('d["k"].save');
+        expect(out).toEqual(['x[0].save', 'Repo.save']);
     });
 
-    it('does not take Map.get or Optional.get for an element', async () => {
+    it('takes the value type for Map.get, never the key type, and nothing for Optional.get', async () => {
         const out = await calls('M.java', 'class M {\n  void f(java.util.Map<String, Client> m, java.util.Optional<Client> o) { m.get("k").run(); o.get().run(); }\n}\n');
-        expect(out).toContain('m.get("k").run');
-        expect(out).toContain('o.get().run');
+        expect(out).toEqual(expect.arrayContaining(['Client.run', 'o.get().run']));
+        expect(out).not.toContain('String.run');
     });
 });
 

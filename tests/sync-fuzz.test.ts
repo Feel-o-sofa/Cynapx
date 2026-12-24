@@ -158,6 +158,10 @@ const python: Project = {
             `import ${any()} as p\n\ndef go():\n    c = p.M()\n    return c.run()\n`,
             (m => `import ${m}\n\ndef go(c: ${m}.M):\n    def inner():\n        return c.run()\n    return inner\n`)(any()),
             `from ${pkg()} import base\n\ndef go():\n    c = base.Base()\n    return c.run()\n`,
+            `from ${any()} import M\n\ndef go(c: M | None):\n    return c.run()\n`,
+            `from ${any()} import M\n\ndef make() -> 'M | None':\n    return M()\n\ndef go():\n    if (c := make()):\n        return c.run()\n`,
+            `from ${any()} import Base\n\nclass _Mine(Base):\n    def go(self):\n        return super().run()\n\ndef use(m: _Mine):\n    return m.go()\n`,
+            `from ${any()} import M\n\nclass Has:\n    all: list[M]\n    def go(self):\n        return [m.run() for m in self.all]\n`,
             `import ${any()} as p\n\nclass M(p.M):\n    def go(self):\n        return self.run()\n`,
         ]);
     },
