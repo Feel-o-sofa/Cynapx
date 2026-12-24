@@ -6,7 +6,7 @@
  * The launcher and the updater as real processes, against small stand-ins for
  * Cynapx: a "version" here is a server that answers with its own name.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawn, spawnSync, execFileSync, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -290,16 +290,19 @@ describe('updater', () => {
         const client = new Client([], { CYNAPX_AUTO_UPDATE: '1', CYNAPX_UPDATE_CHECK_MS: '500', NODE_PATH: NODE_MODULES });
         await client.connect();
         const two = release('two');
-        const end = Date.now() + 60_000;
-        while (current() !== two && Date.now() < end) await new Promise(r => setTimeout(r, 250));
+        // An installation takes 5 s, and a minute when the whole suite and other work run beside it.
+        const until = (commit: string) => { const end = Date.now() + 180_000; return () => current() !== commit && Date.now() < end; };
+        for (const waiting = until(two); waiting();) await new Promise(r => setTimeout(r, 250));
         await client.becomes('two');
         await client.close();
 
         const three = release('three');
         runUpdater();
-        while (current() !== three && Date.now() < end + 30_000) await new Promise(r => setTimeout(r, 250));
-        expect(versions()).toEqual([two, three].map(c => c.slice(0, 12)).sort());
-    }, 150_000);
+        for (const waiting = until(three); waiting();) await new Promise(r => setTimeout(r, 250));
+        expect(current()).toBe(three);
+        // The oldest version goes after the newest became current.
+        await vi.waitFor(() => expect(versions()).toEqual([two, three].map(c => c.slice(0, 12)).sort()), { timeout: 30_000 });
+    }, 500_000);
 
     it.each([
         ['does not build', () => { fs.writeFileSync(path.join(origin, 'build.js'), 'process.exit(1)'); }],
@@ -317,7 +320,7 @@ describe('updater', () => {
         const two = release('two');
         runUpdater();
         expect(current()).toBe(two);
-    }, 120_000);
+    }, 400_000);
 
     it('keeps versions that a running session uses', () => {
         for (const name of ['old', 'used', 'now']) installVersion(name);

@@ -20,7 +20,8 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 - **The working tree at start** (phase 79): `syncWorkingTree` compares the checksum of every indexed file with the disk (429 files 0.6 s,
   806 files 2 s) and adds tracked files the index lacks. An untracked file is added only if it is newer than `indexed_at`, as the
   watcher would have; older ones were left out on purpose. Only ENOENT removes a file. **Left:** a link to a source file is indexed, but
-  an edit of its target is not seen while running.
+  an edit of its target is not seen while running. A tracked file that fails to parse is tried again at every start. If a linked
+  folder or drive inside the project is missing at the start, its files leave the index until a start that finds it.
 - **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when
   a format changes. `propose_refactor` gives general advice by risk level, and the guide says so now.
 
