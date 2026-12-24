@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { calculateFileChecksum } from '../src/utils/checksum';
 import { TypeScriptParser } from '../src/indexer/typescript-parser';
 
 let dir: string;
@@ -84,5 +85,36 @@ describe('TypeScriptParser: imports that change on disk', () => {
         const alone = await new TypeScriptParser().parse(second, 'c', 1);
         expect(inBatch).toEqual(alone);
         expect(alone.edges.some(e => e.edge_type === 'calls' && e.to_qname.endsWith('util.ts#helper'))).toBe(true);
+    });
+});
+
+describe('import() with a query, which loads a module anew', () => {
+    const lib = 'export function helper() { return 1; }\nexport function other() { return 2; }\n';
+    const parse = async (text: string) => {
+        fs.writeFileSync(path.join(dir, 'lib.mjs'), lib);
+        fs.writeFileSync(main, text);
+        const g = await new TypeScriptParser().parse(main, 'c', 1);
+        const tails = (type: string) => g.edges.filter(e => e.edge_type === type).map(e => e.to_qname.slice(e.to_qname.lastIndexOf('/') + 1));
+        return { g, imports: tails('depends_on'), calls: tails('calls').filter(c => /^(lib\.mjs|main\.ts)#/.test(c)) };
+    };
+
+    it.each([
+        ["'./lib.mjs?t=' + Date.now()"], ['"./lib.mjs?x=1"'], ['`./lib.mjs?t=${Date.now()}`'], ['`./lib.mjs?t=1`'], ["'./lib.mjs?' + Date.now()"], ["'./lib.mjs?t=' + Date.now() + Math.random()"],
+    ])('import(%s) is an import of the file', async specifier => {
+        const { g, imports, calls } = await parse(`export async function go() {\n  const { helper } = await import(${specifier}); helper();\n  (await import(${specifier})).other();\n}\n`);
+        expect(imports).toEqual(['lib.mjs']);
+        expect(calls).toEqual(['lib.mjs#helper', 'lib.mjs#other']);
+        expect(g.edges.filter(e => e.edge_type === 'calls' && /helper|other/.test(e.to_qname)).map(e => e.call_site_line)).toEqual([2, 3]);
+        // The file is compared by its text on disk.
+        expect(g.nodes[0].checksum).toBe(calculateFileChecksum(main));
+    });
+
+    it('keeps the calls in the query', async () => {
+        const { calls } = await parse("function stamp() { return 1; }\nexport const m = import('./lib.mjs?t=' + stamp());\n");
+        expect(calls).toEqual(['main.ts#stamp']);
+    });
+
+    it.each([["'./lib.mjs?raw'"], ["'./lib.mjs?url'"], ["'./li' + name + '?t=1'"], ["'./lib.mjs' + '?t=1'"], ['`./${name}.mjs?t=1`'], ["other('./lib.mjs?t=' + 1)"]])('import(%s) names no file for certain', async specifier => {
+        expect((await parse(`declare const name: string, other: any;\nexport const m = import(${specifier});\n`)).imports).toEqual([]);
     });
 });

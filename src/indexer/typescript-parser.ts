@@ -147,6 +147,20 @@ function isDependencyList(list: ts.ArrayLiteralExpression): boolean {
     return ts.isIdentifier(callee) && /^use[A-Z]/.test(callee.text);
 }
 
+/**
+ * `import("./lib.mjs?t=" + Date.now())` loads ./lib.mjs anew: the query is not part of the file's name, and
+ * the compiler looks for no file behind an expression. Read as `import("./lib.mjs",    Date.now())`, of the same
+ * length. Only a query with a value: `?raw` and `?url` of a bundler give something else than the module.
+ */
+function withoutImportQueries(source: string): string {
+    if (!/\bimport\s*\([^)]*\?/.test(source)) return source;
+    return source
+        .replace(/(\bimport\s*\(\s*)(["'])([^"'?\n\\]+)\?([^"'\n\\]*)\2(\s*\+)?/g, (all, open: string, quote: string, file: string, query: string, plus?: string) =>
+            query.includes('=') || (plus && query === '') ? `${open}${quote}${file}${quote}${plus ? ',' : ''}`.padEnd(all.length) : all)
+        .replace(/(\bimport\s*\(\s*)`([^`?$\n\\]+)\?([^`$\n\\]*)(?:\$\{([^`{}\n]*)\}([^`$\n\\]*))?`/g, (all, open: string, file: string, query: string, value?: string) =>
+            query.includes('=') || (value !== undefined && query === '') ? `${open}"${file}"${value !== undefined ? `, ${value}` : ''}`.padEnd(all.length) : all);
+}
+
 /** Whether a declaration is one the graph has a node for. */
 function isSymbolDeclaration(declaration: ts.Node): boolean {
     return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
@@ -469,6 +483,9 @@ export class TypeScriptParser implements CodeParser {
         this.storeScript(key, content, stamp);
     }
 
+    /** The text on disk of the file being parsed. */
+    private currentText = '';
+
     /** Records a file's content (undefined: it does not exist) and the version the service compares. */
     private storeScript(key: string, content: string | undefined, stamp: string | undefined): void {
         if (stamp === undefined) this.scriptStamps.delete(key); else this.scriptStamps.set(key, stamp);
@@ -479,7 +496,7 @@ export class TypeScriptParser implements CodeParser {
         }
         const version = `len:${content.length}:hash:${this.cheapHash(content)}`;
         if (this.scriptSnapshots.has(key) && this.scriptVersions.get(key) === version) return;
-        this.scriptSnapshots.set(key, ts.ScriptSnapshot.fromString(content));
+        this.scriptSnapshots.set(key, ts.ScriptSnapshot.fromString(withoutImportQueries(content)));
         this.scriptVersions.set(key, version);
     }
 
@@ -526,6 +543,7 @@ export class TypeScriptParser implements CodeParser {
         } catch {
             content = '';
         }
+        this.currentText = content;
         this.storeScript(key, content, stamp);
         this.checkedScripts.add(key);
 
@@ -550,7 +568,7 @@ export class TypeScriptParser implements CodeParser {
         this.throughFiles = new Set();
         const nodes: CodeNode[] = [];
         const edges: RawCodeEdge[] = [];
-        const sourceCode = sourceFile.getFullText();
+        const sourceCode = this.currentText; // as on disk: the compiler's text may differ (withoutImportQueries)
         const canonicalFilePath = toCanonical(filePath);
 
         // 1. File Node

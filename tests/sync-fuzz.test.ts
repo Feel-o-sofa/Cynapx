@@ -106,7 +106,7 @@ const constants = (seed: number): Project => ({
             return r.pick([
                 `import { runner } from '${from}';\nexport function go() { return runner.run(); }\n`, `import { act } from '${from}';\nexport function go() { return act(); }\n`,
                 `import d from './b';\nexport function go() { return d.run(); }\n`, `import { act } from '${from}';\nexport function Page() { const go = useCallback(() => act(), [act]); return go; }\n`, `import * as b from '${from}';\nexport function go() { b.runner.run(); return b.act(); }\n`,
-                `import * as b from '${from}';\nexport function go() { const f = b.act; return f(); }\n`, `export async function go() { const { act } = await import('${from}'); return act(); }\n`,
+                `import * as b from '${from}';\nexport function go() { const f = b.act; return f(); }\n`, `export async function go() { const { act } = await import('${from}'); return act(); }\n`, `export async function go() { const { act } = await import('${from}.ts?t=' + Date.now()); return act(); }\n`,
             ]);
         }
         const T = r.pick(['R1', 'R2', 'Own']), f = r.pick(['f1', 'f2', 'g1', 'g2', 'h1', 'h2']);
