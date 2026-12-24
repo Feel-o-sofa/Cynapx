@@ -11,13 +11,16 @@ import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec, memberKey, seenKey, valu
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
-import { TS_EXTENSIONS, declarationName, accessorPair, declaredRange, definedFunction, functionOwner, isLocalValue, mainDeclaration, typedObjectOwner, typedObjectType } from './typescript-names';
+import { isDeclaredMethod, TS_EXTENSIONS, declarationName, accessorPair, declaredRange, definedFunction, functionOwner, isLocalValue, mainDeclaration, typedObjectOwner, typedObjectType } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
 import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
 
 /** Compiler options shared by every parse — identical to the former per-file ts.createProgram call. */
 const PARSER_COMPILER_OPTIONS: ts.CompilerOptions = {
+    // Do not look for packages that replace TypeScript's lib files: that was a search of the disk
+    // for each lib and file parsed, a quarter of the time, and it went by the server's own folder.
+    libReplacement: false,
     target: ts.ScriptTarget.Latest,
     module: ts.ModuleKind.CommonJS,
     esModuleInterop: true,
@@ -164,7 +167,7 @@ function withoutImportQueries(source: string): string {
 /** Whether a declaration is one the graph has a node for. */
 function isSymbolDeclaration(declaration: ts.Node): boolean {
     return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
-        || ts.isMethodSignature(declaration) || ts.isFunctionDeclaration(declaration) || !!definedFunction(declaration)
+        || isDeclaredMethod(declaration) || ts.isFunctionDeclaration(declaration) || !!definedFunction(declaration)
         || ts.isConstructorDeclaration(declaration)
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
 }
@@ -608,7 +611,7 @@ export class TypeScriptParser implements CodeParser {
                     dynamic: false
                 });
             }
-            if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node) || definedFunction(node) || mainDeclaration(node) === node) {
+            if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || isDeclaredMethod(node) || ts.isFunctionDeclaration(node) || definedFunction(node) || mainDeclaration(node) === node) {
                 const qname = toCanonical(this.nameOf(node));
                 const type = this.getSymbolType(node);
                 nodes.push(this.createNode(node, sourceFile, qname, type, filePath, commit, version));
@@ -1242,7 +1245,7 @@ export class TypeScriptParser implements CodeParser {
     private getSymbolType(node: ts.Node): SymbolType {
         if (ts.isClassDeclaration(node)) return 'class';
         if (ts.isInterfaceDeclaration(node)) return 'interface';
-        if (ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) return 'method';
+        if (ts.isMethodDeclaration(node) || isDeclaredMethod(node)) return 'method';
         if (ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)) return 'method';
         if (ts.isConstructorDeclaration(node) || ts.isAccessor(node)) return 'method';
         return 'function';
@@ -1419,7 +1422,7 @@ export class TypeScriptParser implements CodeParser {
         // A constant, a class or a missing export today, a function perhaps tomorrow.
         if (symbol) awaited.add(valueKey(symbol.getName().toLowerCase()));
         if (!symbol || !declaration) return;
-        if (!ts.isFunctionDeclaration(declaration) && !ts.isMethodDeclaration(declaration) && !ts.isMethodSignature(declaration) && !definedFunction(declaration)) return;
+        if (!ts.isFunctionDeclaration(declaration) && !ts.isMethodDeclaration(declaration) && !isDeclaredMethod(declaration) && !definedFunction(declaration)) return;
         edges.push({
             from_qname: this.enclosingSymbol(node) ?? file,
             to_qname: toCanonical(this.getName(symbol)),
@@ -1603,7 +1606,7 @@ export class TypeScriptParser implements CodeParser {
 
         if (this.typeChecker) {
             const fn = definedFunction(node);
-            if (fn || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isMethodSignature(node)) {
+            if (fn || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || isDeclaredMethod(node)) {
                 const nameNode = (node as ts.NamedDeclaration).name;
                 const tsSymbol = nameNode && this.typeChecker.getSymbolAtLocation(nameNode);
                 const tsType = tsSymbol ? this.typeChecker.getTypeOfSymbolAtLocation(tsSymbol, nameNode)
