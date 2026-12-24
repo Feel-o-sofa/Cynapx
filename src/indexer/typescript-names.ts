@@ -207,6 +207,20 @@ export function functionOwner(fn: FunctionValue): ts.Node | undefined {
     return owner;
 }
 
+/**
+ * A method that an interface or `type T = { ... }` asks for: `run(): void`, or the same written as a
+ * property, `run: () => void`, `run?: () => void`, `run: (() => void) | undefined`.
+ */
+export function isDeclaredMethod(node: ts.Node): node is ts.MethodSignature | ts.PropertySignature {
+    if (ts.isMethodSignature(node)) return true;
+    if (!ts.isPropertySignature(node) || !node.type) return false;
+    if (!ts.isInterfaceDeclaration(node.parent) && !(ts.isTypeLiteralNode(node.parent) && ts.isTypeAliasDeclaration(node.parent.parent))) return false;
+    const isNothing = (t: ts.TypeNode) => t.kind === ts.SyntaxKind.UndefinedKeyword || (ts.isLiteralTypeNode(t) && t.literal.kind === ts.SyntaxKind.NullKeyword);
+    const isFunction = (t: ts.TypeNode): boolean => ts.isFunctionTypeNode(t) || (ts.isParenthesizedTypeNode(t) && isFunction(t.type))
+        || (ts.isUnionTypeNode(t) && t.types.some(isFunction) && t.types.every(u => isFunction(u) || isNothing(u)));
+    return isFunction(node.type);
+}
+
 /** The function a declaration defines by its value, when that makes it a symbol. */
 export function definedFunction(node: ts.Node): FunctionValue | undefined {
     let value: ts.Expression | undefined;

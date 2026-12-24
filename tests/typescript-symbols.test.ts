@@ -171,6 +171,29 @@ describe('calls', () => {
     });
 });
 
+describe('a member of an interface with a function type', () => {
+    it('is a method, however it is written, and has its callers', async () => {
+        const g = await parse({ 'deps.ts': `
+            export interface Deps { ready(): void; load: (id: string) => number; done?: () => void; fail: ((e: Error) => void) | undefined | null; }
+            export type Hooks = { start: () => void; port: number };
+        `, 'a.ts': `
+            import { Deps, Hooks } from './deps';
+            function go(d: Deps, h: Hooks) { d.ready(); d.load('x'); d.done?.(); d.fail!(new Error()); h.start(); setTimeout(d.load); }
+        ` });
+        expect(g.calls.filter(c => c.includes('deps.ts'))).toEqual(['#go -> deps.ts#deps.ready', '#go -> deps.ts#deps.load', '#go -> deps.ts#deps.done', '#go -> deps.ts#deps.fail', '#go -> deps.ts#hooks.start']);
+        expect(g.asValues).toEqual(['#go -> deps.ts#deps.load']);
+        const deps = await parse({ 'deps.ts': `
+            export interface Deps { ready(): void; load: (id: string) => number; done?: () => void; name: string; either: string | (() => void); make: Maker; }
+            export type Hooks = { start: () => void; port: number };
+            type Maker = () => void;
+            function inline(o: { cb: () => void }) { o.cb(); }
+        ` });
+        expect(deps.symbols.sort()).toEqual([
+            'function #inline', 'interface #deps', 'method #deps.done', 'method #deps.load', 'method #deps.ready', 'method #hooks.start',
+        ]);
+    });
+});
+
 describe('functions made by a wrapper', () => {
     it('are symbols with their callers and calls: useCallback, debounce, nested wrappers', async () => {
         const g = await parse({ 'a.tsx': `
