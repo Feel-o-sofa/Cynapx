@@ -96,7 +96,7 @@ describe('RefactoringEngine.getRiskProfile() — Phase 23-3 risk threshold gate'
         expect(result!.score).toBe(1.0);
 
         expect(result!.factors).toEqual([
-            { metric: 'Git Churn', value: 20, impact: 0.4 },
+            { metric: 'Git Churn', value: 20, impact: 0.4, counted: 'latest commits of the file, at most 5' },
             { metric: 'Complexity', value: 30, impact: 0.3 },
             { metric: 'Coupling (Fan-in)', value: 50, impact: 0.3 },
         ]);
@@ -153,7 +153,7 @@ describe('RefactoringEngine.getRiskProfile() — Phase 23-3 risk threshold gate'
         expect(result!.level).toBe('LOW');
         expect(result!.score).toBe(0);
         expect(result!.factors).toEqual([
-            { metric: 'Git Churn', value: 0, impact: 0 },
+            { metric: 'Git Churn', value: 0, impact: 0, counted: 'latest commits of the file, at most 5' },
             { metric: 'Complexity', value: 0, impact: 0 },
             { metric: 'Coupling (Fan-in)', value: 0, impact: 0 },
         ]);
