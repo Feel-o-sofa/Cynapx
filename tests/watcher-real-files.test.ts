@@ -118,6 +118,13 @@ describe('FileWatcher on real folders', { timeout: 30_000 }, () => {
         await vi.waitFor(() => expect(names.filter(name => !seen.includes(name))).toEqual([]), { timeout: 20_000, interval: 100 });
     });
 
+    it.runIf(process.platform === 'win32')('takes nothing for deleted when the whole project is out of reach', () => {
+        const away = path.join(root, 'away');
+        watch(away, undefined, [path.join(away, 'a.py')]);
+        (watcher as any).queueNewerThan(away, 0);
+        expect((watcher as any).queue).toEqual([]);
+    });
+
     it.runIf(process.platform === 'win32')('takes a file deleted while indexing ran for gone, and does not hold on to folders', async () => {
         const dir = project('p');
         watch(dir, undefined, [path.join(dir, 'deleted.py')]);

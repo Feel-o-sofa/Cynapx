@@ -151,15 +151,18 @@ export class FileWatcher implements Disposable {
                 }
             }
         };
-        const watcher = fs.watch(root, { recursive: true }, (event, name) => {
+        const failed = (error: unknown) => log.error('File watcher stopped:', { detail: error });
+        const onEvent = (event: string, name: string | null) => {
             // No name: more happened at once than Windows could note down.
             if (name === null) { rescan ??= setTimeout(catchUp, pause); return; }
             const target = path.join(root, name);
             if (this.isLeftOut(root, target)) return;
             changed.set(target, event === 'rename' || changed.get(target) === true);
             timer ??= setTimeout(settle, 50);
-        });
-        watcher.on('error', error => log.error('File watcher stopped:', { detail: error }));
+        };
+        let watcher: fs.FSWatcher;
+        try { watcher = fs.watch(root, { recursive: true }, onEvent); } catch (error) { failed(error); return; }
+        watcher.on('error', failed);
         this.watcher = { close: () => { clearTimeout(timer); clearTimeout(rescan); watcher.close(); } };
         catchUp(); // what was written while the index was being built
     }
@@ -167,7 +170,11 @@ export class FileWatcher implements Disposable {
     /** Queues the files written, moved or made since a time, and the indexed ones that are gone. */
     private queueNewerThan(root: string, since: number): void {
         this.queueFilesIn(root, root, since);
-        for (const file of this.pipeline.indexedFiles()) if (!fs.existsSync(file)) this.handleChange('DELETE', file);
+        for (const file of this.pipeline.indexedFiles()) {
+            if (!isGone(file)) continue;
+            if (!fs.existsSync(root)) return; // the drive or share is away, not the files
+            this.handleChange('DELETE', file);
+        }
     }
 
     private queueFilesIn(root: string, folder: string, since = 0): void {
