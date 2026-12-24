@@ -163,14 +163,69 @@ const python: Project = {
     },
 };
 
+/** A project whose files each take one of a few texts. */
+const variants = (texts: Record<string, string[]>): Project => ({ names: Object.keys(texts), text: (name, r) => r.pick(texts[name]) });
+
+const others: Record<string, Project> = {
+    go: variants({
+        'go.mod': ['module example.com/app\n'],
+        'util/a.go': ['package util\n\ntype Client struct{}\n\nfunc (c *Client) Run() int { return 1 }\n', 'package util\n\ntype Client struct{ Base }\n', 'package util\n\nfunc Format() int { return 1 }\n'],
+        'util/b.go': ['package util\n\ntype Base struct{}\n\nfunc (b *Base) Run() int { return 2 }\n', 'package util\n\nfunc Format() int { return 2 }\n', 'package util\n\nfunc New() *Client { return &Client{} }\n', 'package util\n\ntype Runner interface{ Run() int }\n'],
+        'other/c.go': ['package other\n\nfunc Format() int { return 3 }\n', 'package other\n\ntype Client struct{}\n\nfunc (c *Client) Run() int { return 3 }\n'],
+        'main.go': ['package main\n\nimport "example.com/app/util"\n\nfunc Go() int { return util.Format() }\n', 'package main\n\nimport "example.com/app/util"\n\nfunc Go() int { c := util.New(); return c.Run() }\n', 'package main\n\nimport "example.com/app/util"\n\nfunc Go(c *util.Client) int { return c.Run() }\n', 'package main\n\nimport "example.com/app/other"\n\nfunc Go() int { return other.Format() }\n'],
+        'util/d.go': ['package util\n\nfunc Use() int { return Format() }\n', 'package util\n\nfunc Use(c *Client) int { return c.Run() }\n', 'package util\n\nfunc Use(r Runner) int { return r.Run() }\n'],
+    }),
+    java: variants({
+        'p/Base.java': ['package p;\npublic class Base { public int run() { return 1; } }\n', 'package p;\npublic class Base { }\n', 'package p;\npublic interface Base { int run(); }\n'],
+        'p/Client.java': ['package p;\npublic class Client extends Base { }\n', 'package p;\npublic class Client extends Base { public int run() { return 2; } }\n', 'package p;\npublic class Client { public static Client make() { return new Client(); } public int run() { return 3; } }\n', 'package p;\nimport q.Base;\npublic class Client extends Base { }\n'],
+        'q/Base.java': ['package q;\npublic class Base { public int run() { return 4; } }\n', 'package q;\npublic class Base { public static int help() { return 1; } }\n'],
+        'q/App.java': ['package q;\nimport p.Client;\nclass App { int go(Client c) { return c.run(); } }\n', 'package q;\nimport p.*;\nclass App { int go() { Client c = new Client(); return c.run(); } }\n', 'package q;\nclass App { int go() { return Base.help(); } }\n', 'package q;\nimport p.Client;\nclass App { int go() { return Client.make().run(); } }\n'],
+        'p/Use.java': ['package p;\nclass Use extends Client { int go() { return run(); } }\n', 'package p;\nclass Use { Client c; int go() { return c.run(); } }\n', 'package p;\nclass Use { Base b; int go() { return b.run(); } }\n'],
+    }),
+    kotlin: variants({
+        'p/Base.kt': ['package p\nopen class Base { fun run(): Int = 1 }\n', 'package p\nopen class Base\n', 'package p\ninterface Base { fun run(): Int }\nfun help(): Int = 1\n'],
+        'p/Client.kt': ['package p\nclass Client : Base()\n', 'package p\nclass Client { fun run(): Int = 2 }\nfun make(): Client = Client()\n', 'package p\nfun help(): Int = 2\n'],
+        'q/App.kt': ['package q\nimport p.Client\nfun go(c: Client): Int = c.run()\n', 'package q\nimport p.make\nfun go(): Int = make().run()\n', 'package q\nimport p.help\nfun go(): Int = help()\n', 'package q\nimport p.*\nfun go(): Int { val c = Client(); return c.run() }\n'],
+        'q/Base.kt': ['package q\nopen class Base { fun run(): Int = 3 }\n', 'package q\nfun help(): Int = 3\n'],
+        'p/Use.kt': ['package p\nclass Use : Base() { fun go(): Int = run() }\n', 'package p\nclass Use(val c: Client) { fun go(): Int = c.run() }\n', 'package p\nfun use(): Int = help()\n'],
+    }),
+    csharp: variants({
+        'P/Base.cs': ['namespace P;\npublic class Base { public int Run() { return 1; } }\n', 'namespace P;\npublic class Base { }\n', 'namespace P;\npublic interface Base { int Run(); }\n'],
+        'P/Client.cs': ['namespace P;\npublic class Client : Base { }\n', 'namespace P;\npublic class Client { public int Run() { return 2; } public static Client Make() { return new Client(); } }\n', 'namespace P;\npublic partial class Client { public int Other() { return Run(); } }\n'],
+        'P/Client2.cs': ['namespace P;\npublic partial class Client { public int Run() { return 5; } }\n', 'namespace P;\npublic class Client2 : Client { }\n'],
+        'Q/App.cs': ['using P;\nnamespace Q;\nclass App { int Go(Client c) { return c.Run(); } }\n', 'using P;\nnamespace Q;\nclass App { int Go() { var c = new Client(); return c.Run(); } }\n', 'using P;\nnamespace Q;\nclass App { int Go() { return Client.Make().Run(); } }\n', 'using P;\nnamespace Q;\nclass App : Base { int Go() { return Run(); } }\n'],
+        'Q/Base.cs': ['namespace Q;\npublic class Base { public int Run() { return 3; } }\n', 'namespace Q;\npublic class Other { public int Run() { return 3; } }\n'],
+    }),
+    php: variants({
+        'src/Base.php': ['<?php\nnamespace P;\nclass Base { public function run() { return 1; } }\n', '<?php\nnamespace P;\nclass Base { }\n', '<?php\nnamespace P;\ntrait Base { public function run() { return 1; } }\n'],
+        'src/Client.php': ['<?php\nnamespace P;\nclass Client extends Base { }\n', '<?php\nnamespace P;\nclass Client { public function run() { return 2; } public static function make(): Client { return new Client(); } }\n', '<?php\nnamespace P;\nclass Client { use Base; }\nfunction help() { return 1; }\n'],
+        'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { $c = new Client(); return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { return Client::make()->run(); } }\n', '<?php\nnamespace Q;\nuse function P\\help;\nfunction go() { return help(); }\n'],
+        'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n', '<?php\nnamespace Q;\nfunction help() { return 3; }\n'],
+        'src/Use.php': ['<?php\nnamespace P;\nclass UseIt extends Client { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nfunction go2() { return help(); }\n'],
+    }),
+    rust: variants({
+        'src/main.rs': ['mod util;\nmod base;\nuse util::Client;\nfn go(c: Client) -> i32 { c.run() }\n', 'mod util;\nmod base;\nfn go() -> i32 { util::help() }\n', 'mod util;\nmod base;\nuse crate::util::make;\nfn go() -> i32 { make().run() }\n', 'mod base;\nuse base::help;\nfn go() -> i32 { help() }\n'],
+        'src/util.rs': ['pub struct Client;\nimpl Client { pub fn run(&self) -> i32 { 1 } }\npub fn help() -> i32 { 1 }\n', 'pub struct Client;\npub fn make() -> Client { Client }\n', 'use crate::base::Run;\npub struct Client;\nimpl Run for Client { fn run(&self) -> i32 { 2 } }\npub fn make() -> Client { Client }\n', 'pub use crate::base::help;\n'],
+        'src/base.rs': ['pub trait Run { fn run(&self) -> i32; }\n', 'pub fn help() -> i32 { 3 }\n', 'use crate::util::Client;\nimpl Client { pub fn run(&self) -> i32 { 4 } }\npub fn help() -> i32 { 3 }\n'],
+    }),
+    cpp: variants({
+        'client.h': ['class Client {\npublic:\n  int run();\n};\n', '#include "base.h"\nclass Client : public Base {\n};\n', 'class Client {\npublic:\n  int run() { return 1; }\n};\nint help();\n'],
+        'client.cpp': ['#include "client.h"\nint Client::run() { return 1; }\n', '#include "client.h"\nint help() { return 1; }\n', '#include "client.h"\nint Client::run() { return help(); }\nint help() { return 2; }\n'],
+        'base.h': ['class Base {\npublic:\n  int run() { return 2; }\n};\n', 'class Base {\npublic:\n  virtual int run();\n};\nint help();\n'],
+        'base.cpp': ['#include "base.h"\nint Base::run() { return 3; }\n', '#include "base.h"\nint help() { return 3; }\n'],
+        'main.cpp': ['#include "client.h"\nint go(Client& c) { return c.run(); }\n', '#include "client.h"\nint go() { return help(); }\n', '#include "client.h"\nint go() { Client c; return c.run(); }\n', '#include "base.h"\nint go(Base* b) { return b->run(); }\n'],
+    }),
+};
+
 let root: string;
 beforeAll(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-fuzz-'))); });
 afterAll(() => { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
+const parser = createDefaultParser();
 function open() {
     const manager = new DatabaseManager(':memory:');
     const db = manager.getDb();
-    const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), createDefaultParser());
+    const pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), parser);
     (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
     return { manager, db, pipeline };
 }
@@ -227,4 +282,5 @@ describe('random edits leave the index equal to a fresh one', () => {
     it.each(seeds)('TypeScript re-exports, seed %i', seed => run('ts', typescript, seed));
     it.each(seeds)('TypeScript constants, seed %i', seed => run('const', constants(seed), seed));
     it.each(seeds)('Python packages, seed %i', seed => run('py', python, seed));
+    for (const [kind, project] of Object.entries(others)) it.each(seeds)(`${kind}, seed %i`, seed => run(kind, project, seed));
 });
