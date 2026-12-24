@@ -165,6 +165,20 @@ class Use { Object a() { return new Svc(); } Object b() { return new Svc.Part();
         expect(index.calls()).toEqual(['client -> client.client', 'client.client -> low', 'make -> client']);
     });
 
+    it('PHP: a class and a base in a namespace are found when their file is written later', async () => {
+        const index = await callsIn({
+            'composer.json': '{"autoload":{"psr-4":{"App\\\\":"src/"}}}',
+            'src/Main.php': '<?php\nnamespace App;\nuse App\\Sub\\Client;\nclass Main extends \\App\\Sub\\Base { function __construct() { parent::__construct(); } function b() { return new Client; } }\n',
+        });
+        expect(index.calls()).toEqual(['main -> main.__construct']);
+        write({
+            'src/Sub/Client.php': '<?php\nnamespace App\\Sub;\nclass Client {}\n',
+            'src/Sub/Base.php': '<?php\nnamespace App\\Sub;\nclass Base { function __construct() {} }\n',
+        });
+        await index.store(['src/Sub/Client.php', 'src/Sub/Base.php'], 'ADD');
+        expect(index.calls()).toEqual(['base -> base.__construct', 'main -> main.__construct', 'main.__construct -> base.__construct', 'main.b -> client']);
+    });
+
     it('is found again when the class appears after its user', async () => {
         const user: Record<string, string> = {
             'Make.java': 'package p; class Make { Object make() { return new Svc(); } }\n',

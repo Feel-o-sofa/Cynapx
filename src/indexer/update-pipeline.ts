@@ -2094,7 +2094,7 @@ export class UpdatePipeline {
                 if (i > 0) return isJava ? inPackage(qualifier.join('.')) : at === file || imports.has(at) || at.replace(/\.[^./]+$/, '').split('/').includes(qualifier[i - 1]);
                 return !packages || at === file || imports.has(at) || folder === dir || packages.some(inPackage);
             };
-            const found = pickInScope(this.nodeRepo.findNodesBySymbolName(parts.slice(i).join('.')).filter(n => n.symbol_type === 'class' && fits(n)), file, imports);
+            const found = pickInScope(this.symbolsNamed(parts.slice(i).join('.')).filter(n => n.symbol_type === 'class' && fits(n)), file, imports);
             if (found) return found;
         }
         return undefined;

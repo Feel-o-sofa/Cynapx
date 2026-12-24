@@ -72,20 +72,25 @@ export function usedPhpClass(name: string, root: Parser.SyntaxNode): string | un
     return undefined;
 }
 
-/** The file PSR-4 maps a class to, when it exists. */
-export function resolvePhpClassFile(className: string, absFilePath: string): string | undefined {
+/**
+ * The file PSR-4 maps a class to, when it exists. With `expected`, otherwise the
+ * file it would be in: a reference to it waits for a class that is not there yet.
+ */
+export function resolvePhpClassFile(className: string, absFilePath: string, expected = false): string | undefined {
     const map = psr4Map(absFilePath);
     if (!map) return undefined;
     const fqn = className.replace(/^\\/, '');
+    let wanted: string | undefined;
     for (const [prefix, dirs] of map.prefixes) {
         if (!fqn.startsWith(prefix)) continue;
         const relative = `${fqn.slice(prefix.length).replace(/\\/g, '/')}.php`;
         for (const d of dirs) {
             const file = path.resolve(map.dir, d, relative);
             if (fs.existsSync(file)) return file;
+            wanted ??= file;
         }
     }
-    return undefined;
+    return expected ? wanted : undefined;
 }
 
 /** `__DIR__ . '/x.php'`, `dirname(__FILE__) . '/x.php'`: the path an include expression spells out, or undefined when it depends on anything else. */

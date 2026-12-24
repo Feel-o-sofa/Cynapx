@@ -49,7 +49,7 @@ function phpQualifiedClass(node: Parser.SyntaxNode, absFilePath: string, raw = n
         const ns = node.tree.rootNode.descendantsOfType('namespace_definition')[0]?.childForFieldName('name')?.text;
         fqn = ns ? `${ns}\\${raw}` : raw;
     }
-    const file = resolvePhpClassFile(fqn, absFilePath);
+    const file = resolvePhpClassFile(fqn, absFilePath, true);
     return file && toCanonical(`${file}#${fqn.split('\\').pop()!}`);
 }
 
