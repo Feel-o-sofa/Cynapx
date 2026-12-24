@@ -133,10 +133,18 @@ function isHandedOver(expression: ts.Expression): boolean {
     if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== node;
     if (ts.isPropertyAssignment(parent)) return parent.initializer === node && !isAssignmentPattern(parent.parent);
     if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) return parent.initializer === node;
-    if (ts.isArrayLiteralExpression(parent)) return !isAssignmentPattern(parent);
+    if (ts.isArrayLiteralExpression(parent)) return !isAssignmentPattern(parent) && !isDependencyList(parent);
     if (ts.isArrowFunction(parent)) return parent.body === node;
     if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node;
     return ts.isReturnStatement(parent) || ts.isJsxExpression(parent);
+}
+
+/** The `[save, id]` of `useEffect(() => ..., [save, id])`: React compares these values and runs none of them. */
+function isDependencyList(list: ts.ArrayLiteralExpression): boolean {
+    const call = list.parent;
+    if (!ts.isCallExpression(call) || call.arguments.length < 2 || call.arguments[call.arguments.length - 1] !== list) return false;
+    const callee = ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression;
+    return ts.isIdentifier(callee) && /^use[A-Z]/.test(callee.text);
 }
 
 /** Whether a declaration is one the graph has a node for. */

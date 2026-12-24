@@ -15,8 +15,12 @@ import * as ts from 'typescript';
 export const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 const JS_FILE = /\.[cm]?jsx?$/;
 
-/** React's wrappers: `const Card = memo(() => ...)` defines the function Card. */
-const COMPONENT_WRAPPERS = new Set(['memo', 'forwardRef']);
+/**
+ * Wrappers whose result is the function they are given: `const Card = memo(() => ...)`,
+ * `const save = useCallback(() => ..., [])`, `const search = debounce(q => ..., 300)`.
+ * Not `useMemo`, whose result is what the function returns.
+ */
+const FUNCTION_WRAPPERS = new Set(['memo', 'forwardRef', 'useCallback', 'useEffectEvent', 'debounce', 'throttle', 'once']);
 
 type FunctionValue = ts.ArrowFunction | ts.FunctionExpression;
 
@@ -30,10 +34,10 @@ function isTransparent(node: ts.Node): boolean {
         || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node);
 }
 
-function isComponentWrapper(node: ts.Node): node is ts.CallExpression {
+function isFunctionWrapper(node: ts.Node): node is ts.CallExpression {
     if (!ts.isCallExpression(node)) return false;
     const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression;
-    return ts.isIdentifier(callee) && COMPONENT_WRAPPERS.has(callee.text);
+    return ts.isIdentifier(callee) && FUNCTION_WRAPPERS.has(callee.text);
 }
 
 /** The function an initializer or assigned value is, if it is one. */
@@ -42,7 +46,7 @@ export function functionValueOf(value: ts.Expression | undefined): FunctionValue
     while (node) {
         if (isFunctionValue(node)) return node;
         if (isTransparent(node)) node = (node as ts.ParenthesizedExpression).expression;
-        else if (isComponentWrapper(node)) node = node.arguments[0];
+        else if (isFunctionWrapper(node)) node = node.arguments[0];
         else return undefined;
     }
     return undefined;
@@ -192,7 +196,8 @@ function isReturnedObject(literal: ts.ObjectLiteralExpression): boolean {
  */
 export function functionOwner(fn: FunctionValue): ts.Node | undefined {
     let owner: ts.Node = fn.parent;
-    while (isTransparent(owner) || isComponentWrapper(owner)) owner = owner.parent;
+    // Only the first argument: `emitter.once('ready', () => ...)` wraps nothing.
+    for (let inner: ts.Node = fn; isTransparent(owner) || (isFunctionWrapper(owner) && owner.arguments[0] === inner); inner = owner, owner = owner.parent);
     const named = (ts.isVariableDeclaration(owner) && ts.isIdentifier(owner.name))
         || ts.isPropertyDeclaration(owner)
         || (ts.isPropertyAssignment(owner) && (isModuleObject(owner.parent) || (ts.isObjectLiteralExpression(owner.parent) && isReturnedObject(owner.parent))))

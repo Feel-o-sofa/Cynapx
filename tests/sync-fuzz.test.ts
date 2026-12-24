@@ -99,13 +99,13 @@ const constants = (seed: number): Project => ({
     names: ['r1.ts', 'r2.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'b.ts', 'bar.ts', 'u1.ts', 'u2.ts', 'u3.ts'],
     text(name, r) {
         const form = rng(seed * 31 + 7);
-        if (name === 'r1.ts' || name === 'r2.ts') return `export interface Runner { run(): number; }\nexport function fn() { return ${r.int(3)}; }\nexport type Fn = () => number;\n`;
+        if (name === 'r1.ts' || name === 'r2.ts') return `export interface Runner { run(): number; }\n${r.pick([`export function fn() { return ${r.int(3)}; }`, `export const fn = debounce(() => ${r.int(3)}, 5);`, `export const fn = useMemo(() => ${r.int(3)}, []);`])}\nexport type Fn = () => number;\n`;
         if (name === 'bar.ts') return r.pick(["export * from './b';\n", "export { runner, act } from './b';\n", "import * as b from './b';\nexport const runner = b.runner;\nexport const act = b.act;\n"]);
         if (name !== 'b.ts') {
             const from = r.pick(['./b', './bar']);
             return r.pick([
                 `import { runner } from '${from}';\nexport function go() { return runner.run(); }\n`, `import { act } from '${from}';\nexport function go() { return act(); }\n`,
-                `import d from './b';\nexport function go() { return d.run(); }\n`, `import * as b from '${from}';\nexport function go() { b.runner.run(); return b.act(); }\n`,
+                `import d from './b';\nexport function go() { return d.run(); }\n`, `import { act } from '${from}';\nexport function Page() { const go = useCallback(() => act(), [act]); return go; }\n`, `import * as b from '${from}';\nexport function go() { b.runner.run(); return b.act(); }\n`,
                 `import * as b from '${from}';\nexport function go() { const f = b.act; return f(); }\n`, `export async function go() { const { act } = await import('${from}'); return act(); }\n`,
             ]);
         }
