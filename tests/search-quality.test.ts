@@ -58,6 +58,9 @@ beforeAll(() => {
     add('src/mail/hub.ts#dispatchlater', 'function');
     add('tests/post.test.ts#testhubdispatch', 'function');
     add('src/mail/again.ts#redispatch', 'function', { fan_in: 9, docstring: 'Has the hub dispatch it once more.' });
+    add('src/server/boot.ts#probe', 'function', { docstring: '서버가 이미 수신 중인지 빠르게 체크한다.' });
+    add('src/server/boot.ts#halt', 'function', { docstring: '서버 종료는 레지스트리가 담당한다.' });
+    add('src/server/boot.ts#locate', 'function', { docstring: '위로 올라가며 run.py 를 찾는다.' });
     add('src/misc/odd.ts#a_b', 'function');
     add('src/misc/odd.ts#axb', 'function');
 });
@@ -92,6 +95,13 @@ describe('search_symbols keyword search', () => {
     it('finds the words of a question inside names, without their endings, the rare ones first', () => {
         expect(top('where are the canonicals registered')[0]).toBe('src/utils/paths.ts#tocanonical');
         expect(top('how is a neighbour redispatched when it failed')[0]).toBe('src/mail/again.ts#redispatch');
+    });
+
+    it.each([
+        ['서버를 종료하는 곳', 'halt'], ['종료를 담당하는 함수는 어디', 'halt'], ['수신을 체크하는 코드', 'probe'], ['run.py를 찾는다', 'locate'],
+        ['tocanonical은 무엇을 하는 함수', 'tocanonical'],
+    ])('finds the words of a Korean question without their particles: %s', (query, name) => {
+        expect(top(query)[0].split('#')[1]).toBe(name);
     });
 
     it('takes file.function for the name of that function', () => {

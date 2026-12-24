@@ -39,7 +39,11 @@ const MAX_NEAREST_SCAN = 250_000;
 
 /** Words that carry no meaning in a question such as "how are annotations rekeyed". */
 const STOP_WORDS = new Set(['how', 'are', 'is', 'the', 'a', 'an', 'for', 'of', 'to', 'in', 'on', 'and', 'or', 'do', 'does', 'what', 'where', 'which',
-    'when', 'with', 'that', 'this', 'it', 'its', 'from', 'by', 'be', 'as', 'if', 'than', 'was', 'were', 'has', 'have', 'will', 'can', 'should', 'no', 'not']);
+    'when', 'with', 'that', 'this', 'it', 'its', 'from', 'by', 'be', 'as', 'if', 'than', 'was', 'were', 'has', 'have', 'will', 'can', 'should', 'no', 'not',
+    '곳', '것', '함수', '코드', '부분', '어디', '어디서', '어떻게', '무엇', '하는', '되는', '있는', '및']);
+
+/** Korean endings, the longest first: `서버를`, `종료하는`, `디렉터리에서` are about 서버, 종료, 디렉터리. */
+const KOREAN_ENDING = /(?:하는지|되는지|인지|합니다|됩니다|하는|되는|하기|되기|한다|된다|하다|되다|하고|되고|하면|되면|하여|해서|에서|에게|으로|부터|까지|처럼|보다|이나|에는|를|을|은|는|이|가|의|에|로|와|과|도|만)$/;
 
 export function parseSearchQuery(query: string): ParsedQuery {
     // "executeTool()" and "calculateChecksum(file)" name the function, not its arguments.
@@ -48,6 +52,7 @@ export function parseSearchQuery(query: string): ParsedQuery {
     const split = norm
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
         .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/([a-z0-9])(?=[가-힣])/gi, '$1 ') // `run.py를`
         .toLowerCase()
         .split(/[^\p{L}\p{N}]+/u)
         .filter(t => t.length > 0)
@@ -65,8 +70,12 @@ export function parseSearchQuery(query: string): ParsedQuery {
 /** What a word is worth that `count` of `total` symbols have. */
 const rarity = (count: number, total: number): number => Math.log(1 + total / (1 + count));
 
-/** `annotations`, `renamed`, `caching` without their ending, to be found in `annotation`, `rename`, `cache`. */
+/** `annotations`, `renamed`, `caching` without their ending, to be found in `annotation`, `rename`, `cache`; `서버를` is found in `서버`. */
 export function stemOf(term: string): string {
+    if (/^[가-힣]+$/.test(term)) {
+        const word = term.replace(KOREAN_ENDING, '');
+        return word.length >= 2 ? word : term;
+    }
     const stem = /^[a-z]+$/.test(term) ? term.replace(/(?:ing|ed|es|s)$/, '') : term;
     return stem.length >= 4 && !/ss$/.test(term) ? stem : term;
 }
