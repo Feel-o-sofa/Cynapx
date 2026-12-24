@@ -5,6 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
+import { jsonLines } from './_utils.js';
 
 const ALLOWED_METRICS = ['cyclomatic', 'fan_in', 'fan_out', 'loc'] as const;
 type AllowedMetric = typeof ALLOWED_METRICS[number];
@@ -35,7 +36,7 @@ export const getHotspotsHandler: ToolHandler = {
         }
         const db = ctx.dbManager.getDb();
         const hotspots = db.prepare(`SELECT qualified_name, symbol_type, ${args.metric} FROM nodes WHERE ${args.metric} >= ? ORDER BY ${args.metric} DESC LIMIT ?`).all(threshold, limit);
-        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(hotspots, null, 2) }];
+        const content: ToolResult['content'] = [{ type: "text", text: jsonLines(hotspots) }];
         if (hotspots.length === limit) {
             const { total } = db.prepare(`SELECT COUNT(*) AS total FROM nodes WHERE ${args.metric} >= ?`).get(threshold) as { total: number };
             if (total > limit) {

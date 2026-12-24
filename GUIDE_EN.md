@@ -1256,7 +1256,7 @@ BFS traversal of incoming edges to enumerate every symbol that depends (directly
 | `use_cache` | boolean | `true` | Use cached traversal results for repeat queries |
 | `limit` | number | `100` | Maximum number of impacted symbols to return (at most `1000`), ordered nearest first then by `fan_in`; a note reports the total when more match |
 
-**Returns:** JSON array of `{ node, distance, impact_path, via_dispatch? }` in BFS order (nearest first). A dispatch step adds no distance.
+**Returns:** JSON array of `{ node, distance, through?, via_dispatch? }` in BFS order (nearest first). A dispatch step adds no distance. `through` lists what lies between `node` and the symbol, nearest to `node` first; it is left out when there is nothing.
 
 **Example call:**
 
@@ -1270,9 +1270,9 @@ max_depth: 3
 
 ```json
 [
-  { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
-  { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
-  { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
+{"node":"/repo/src/repo.ts#repo.save","distance":0,"via_dispatch":true},
+{"node":"/repo/src/backup.ts#backup.run","distance":1},
+{"node":"/repo/src/store.ts#persist","distance":1,"through":["/repo/src/repo.ts#repo.save"],"via_dispatch":true}
 ]
 ```
 

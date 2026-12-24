@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { jsonLines, symbolNotFoundResult } from './_utils.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -33,7 +33,7 @@ export const getCalleesHandler: ToolHandler = {
             .sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || (a.qname ?? '').localeCompare(b.qname ?? ''));
         const total = callees.length;
         const shown = callees.slice(0, limit);
-        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(shown, null, 2) }];
+        const content: ToolResult['content'] = [{ type: "text", text: jsonLines(shown) }];
         if (total > shown.length) {
             content.push({
                 type: 'text',

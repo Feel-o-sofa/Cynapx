@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { jsonLines, symbolNotFoundResult } from './_utils.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -46,14 +46,16 @@ export const analyzeImpactHandler: ToolHandler = {
         const total = impacted.length;
         const formatted = impacted.slice(0, limit).map(r => {
             const viaDispatch = r.path.some(step => step.edge?.edge_type === 'overrides' && step.edge.dynamic);
+            // The path runs from the symbol to `node`; only what lies between them is news.
+            const between = r.path.slice(1, -1).map(step => ctx.graphEngine!.getNodeById(step.nodeId)?.qualified_name).reverse();
             return {
                 node: r.node.qualified_name,
                 distance: r.distance,
-                impact_path: r.path.map(step => ctx.graphEngine!.getNodeById(step.nodeId)?.qualified_name).reverse().join(' -> '),
+                ...(between.length > 0 ? { through: between } : {}),
                 ...(viaDispatch ? { via_dispatch: true } : {})
             };
         });
-        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(formatted, null, 2) }];
+        const content: ToolResult['content'] = [{ type: "text", text: jsonLines(formatted) }];
         if (total > formatted.length) {
             content.push({
                 type: 'text',

@@ -1220,7 +1220,7 @@ qualified_name: "OrderService.processCheckout"
 | `use_cache` | boolean | `true` | 반복 쿼리에 캐시된 순회 결과 사용 |
 | `limit` | number | `100` | 반환할 최대 영향 심볼 수 (최대 `1000`), 가까운 거리·높은 `fan_in` 순; 더 있으면 안내 블록으로 전체 개수를 알림 |
 
-**반환값:** BFS 순서(가까운 것부터)의 `{ node, distance, impact_path, via_dispatch? }` JSON 배열. 디스패치 단계는 거리를 늘리지 않습니다.
+**반환값:** BFS 순서(가까운 것부터)의 `{ node, distance, through?, via_dispatch? }` JSON 배열. 디스패치 단계는 거리를 늘리지 않습니다. `through`는 `node`와 심볼 사이에 있는 것을 `node`에 가까운 순으로 보여 주며, 사이에 아무것도 없으면 나오지 않습니다.
 
 **호출 예시:**
 
@@ -1234,9 +1234,9 @@ max_depth: 3
 
 ```json
 [
-  { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
-  { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
-  { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
+{"node":"/repo/src/repo.ts#repo.save","distance":0,"via_dispatch":true},
+{"node":"/repo/src/backup.ts#backup.run","distance":1},
+{"node":"/repo/src/store.ts#persist","distance":1,"through":["/repo/src/repo.ts#repo.save"],"via_dispatch":true}
 ]
 ```
 

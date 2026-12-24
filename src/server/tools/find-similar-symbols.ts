@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { jsonLines, symbolNotFoundResult } from './_utils.js';
 import { toStructuredResult, StructuredSymbolResult } from './_utils.js';
 
 export const findSimilarSymbolsHandler: ToolHandler = {
@@ -62,6 +62,6 @@ export const findSimilarSymbolsHandler: ToolHandler = {
             })
             .filter((n): n is StructuredSymbolResult => n !== null);
 
-        return { content: [{ type: 'text', text: JSON.stringify(similar, null, 2) }] };
+        return { content: [{ type: 'text', text: jsonLines(similar) }] };
     }
 };

@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { jsonLines, symbolNotFoundResult } from './_utils.js';
 import { isConstructorName } from '../../utils/symbol-names.js';
 
 const DEFAULT_LIMIT = 100;
@@ -57,7 +57,7 @@ export const getCallersHandler: ToolHandler = {
         );
         const total = callers.length;
         const shown = callers.slice(0, limit);
-        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(shown, null, 2) }];
+        const content: ToolResult['content'] = [{ type: "text", text: jsonLines(shown) }];
         if (total > shown.length) {
             content.push({
                 type: 'text',

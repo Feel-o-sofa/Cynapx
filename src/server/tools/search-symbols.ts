@@ -5,7 +5,7 @@
  */
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { mergeResultsRRF, requireEngine, EngineNotReadyError, toStructuredResult } from './_utils.js';
+import { jsonLines, mergeResultsRRF, requireEngine, EngineNotReadyError, toStructuredResult } from './_utils.js';
 import { isEmbeddingUnavailable } from '../../indexer/embedding-manager.js';
 
 export const SEMANTIC_FALLBACK_NOTICE =
@@ -86,7 +86,7 @@ export const searchSymbolsHandler: ToolHandler = {
         const flat = results.flat().slice(0, limit);
         // P9-4: thread the RRF / positional confidence score through to the
         // structured result so agents can judge and filter match quality.
-        const content: ToolResult['content'] = [{ type: "text", text: JSON.stringify(flat.map(r => toStructuredResult(r.node, { score: r.score })), null, 2) }];
+        const content: ToolResult['content'] = [{ type: "text", text: jsonLines(flat.map(r => toStructuredResult(r.node, { score: r.score }))) }];
         if (semanticUnavailable) {
             content.push({ type: "text", text: SEMANTIC_FALLBACK_NOTICE });
         }

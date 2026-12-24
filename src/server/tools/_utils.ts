@@ -101,14 +101,25 @@ export interface StructuredSymbolResult {
     score?: number;
 }
 
+/** A list as JSON with one entry on each line: half the size of indented JSON, and still easy to read. */
+export function jsonLines(entries: readonly unknown[]): string {
+    return entries.length === 0 ? '[]' : `[\n${entries.map(e => JSON.stringify(e)).join(',\n')}\n]`;
+}
+
+const MAX_SIGNATURE = 300;
+const oneLine = (text: string, max: number): string => {
+    const line = text.replace(/\s+/g, ' ').trim();
+    return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+};
+
 export function toStructuredResult(node: any, opts?: { score?: number }): StructuredSymbolResult {
     const result: StructuredSymbolResult = {
         qname: node.qualified_name,
         type: node.symbol_type,
         file: node.file_path,
     };
-    if (node.signature) result.signature = node.signature;
-    if (node.docstring) result.docstring_snippet = node.docstring.slice(0, 200);
+    if (node.signature) result.signature = oneLine(node.signature, MAX_SIGNATURE);
+    if (node.docstring) result.docstring_snippet = oneLine(node.docstring, 200);
     if (node.tags) {
         const tags = typeof node.tags === 'string' ? JSON.parse(node.tags) : node.tags;
         if (tags.length > 0) result.tags = tags;
