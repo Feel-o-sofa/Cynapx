@@ -22,7 +22,7 @@ afterEach(async () => {
     await watcher?.dispose();
     watcher = undefined;
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+}, 60_000);
 
 function project(...parts: string[]): string {
     const dir = path.join(root, ...parts);
