@@ -283,6 +283,11 @@ export class NodeRepository {
         return rows.map(row => this.mapRowToNode(row));
     }
 
+    /** The checksum each file had when it was indexed. */
+    public getFileChecksums(): { file_path: string; checksum: string | null }[] {
+        return this.db.prepare("SELECT file_path, checksum FROM nodes WHERE symbol_type = 'file'").all() as { file_path: string; checksum: string | null }[];
+    }
+
     public getAllFilePaths(): string[] {
         const stmt = this.db.prepare('SELECT DISTINCT file_path FROM nodes');
         const rows = stmt.all() as { file_path: string }[];

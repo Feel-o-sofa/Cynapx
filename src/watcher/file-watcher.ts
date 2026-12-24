@@ -3,6 +3,7 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
+import * as path from 'path';
 import * as chokidar from 'chokidar';
 import { UpdatePipeline } from '../indexer/update-pipeline';
 import { ChangeType } from '../indexer/types';
@@ -56,9 +57,10 @@ export class FileWatcher implements Disposable {
     }
 
     /**
-     * Starts watching the target directory.
+     * Starts watching the target directory. `since` is when the indexing began:
+     * a file written after that, but before the watch is in place, is taken as changed.
      */
-    public start(watchPath: string): void {
+    public start(watchPath: string, since = Date.now()): void {
         log.info(`Starting file watcher on: ${watchPath}`);
 
         // A-6: .gitignore-aware ignore predicate. chokidar invokes this for both
@@ -68,17 +70,25 @@ export class FileWatcher implements Disposable {
         // no fs.stat here; chokidar passes stats separately and unlink paths may
         // not exist). Per-file size limits are enforced in handleChange().
         const dotfileRe = /(^|[\/\\])\../;
+        let ready = false;
         this.watcher = chokidar.watch(watchPath, {
             ignored: (testPath: string) => {
-                if (dotfileRe.test(testPath)) return true;
+                // Below the project only: the project itself may lie in .claude/worktrees.
+                if (dotfileRe.test(path.relative(watchPath, testPath))) return true;
                 return this.fileFilter.isIgnored(testPath);
             },
             persistent: true,
-            ignoreInitial: true // Initial scan is handled separately in bootstrap
+            // As in the first scan. A link back to a parent folder also ended all watching, without an error.
+            followSymlinks: false,
+            // Initial scan is handled separately in bootstrap, except what came after it
+            ignoreInitial: false
         });
 
         this.watcher
-            .on('add', (path) => this.handleChange('ADD', path))
+            .on('ready', () => { ready = true; })
+            .on('add', (path, stats) => {
+                if (ready || (stats && Math.max(Number(stats.mtimeMs), Number(stats.ctimeMs)) >= since)) this.handleChange('ADD', path);
+            })
             .on('change', (path) => this.handleChange('MODIFY', path))
             .on('unlink', (path) => this.handleChange('DELETE', path));
 

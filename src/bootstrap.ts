@@ -122,6 +122,7 @@ async function bootstrap() {
     // `force` rebuilds the index even when it looks up to date.
     const startHostServicesForContext = async (ctx: EngineContext, { index = true, force = false } = {}) => {
         if (ctx.dbManager) return; // already initialised (e.g. re-entrant call)
+        const started = Date.now();
         console.error(`[*] Initializing Host Engine for: ${ctx.projectPath}`);
         await workspaceManager.initializeEngine(ctx.projectHash);
 
@@ -160,6 +161,7 @@ async function bootstrap() {
         if (index) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
+            const lastRun = Date.parse(ctx.metadataRepo!.getIndexedAt() ?? '') || undefined;
             const full = force || ctx.reindexTriggeredByVersion === true;
             if (withoutGit || head !== last || full) {
                 console.error(withoutGit ? `[*] ${ctx.projectPath} is not in a git repository: indexing the files on disk...` : `[*] Synchronizing index...`);
@@ -191,13 +193,14 @@ async function bootstrap() {
                     throw err;
                 }
             }
+            if (!withoutGit) await updatePipeline.syncWorkingTree(ctx.projectPath, lastRun);
         }
 
         if (watchFiles) {
             // A-6: pass the project profile so the watcher's FileFilter honours
             // excludePatterns / maxFileSize in addition to .gitignore.
             const watcher = lifecycle.track(new FileWatcher(updatePipeline, ctx.projectPath, ctx.profile));
-            watcher.start(ctx.projectPath);
+            watcher.start(ctx.projectPath, started);
             // H-6: hold the watcher on the context so unmountProject(hash) can
             // stop it before the DB is closed (otherwise a post-purge flush
             // would write to a closed handle).
