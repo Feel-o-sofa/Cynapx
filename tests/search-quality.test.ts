@@ -11,6 +11,7 @@ import Database from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
 import { NodeRepository } from '../src/db/node-repository';
+import { parseSearchQuery } from '../src/db/symbol-search';
 import { CodeNode, SymbolType } from '../src/types';
 
 const R = 'c:/work/proj/';
@@ -99,9 +100,16 @@ describe('search_symbols keyword search', () => {
 
     it.each([
         ['서버를 종료하는 곳', 'halt'], ['종료를 담당하는 함수는 어디', 'halt'], ['수신을 체크하는 코드', 'probe'], ['run.py를 찾는다', 'locate'],
-        ['tocanonical은 무엇을 하는 함수', 'tocanonical'],
+        ['tocanonical은 무엇을 하는 함수', 'tocanonical'], ['종료하는 곳', 'halt'], ['서버에서는 언제 종료하나요?', 'halt'], ['수신된 것을 체크합니다', 'probe'],
     ])('finds the words of a Korean question without their particles: %s', (query, name) => {
         expect(top(query)[0].split('#')[1]).toBe(name);
+    });
+
+    it.each([
+        ['서버에서는 요청을 어떻게 라우팅하나요', ['서버', '요청', '라우팅']], ['설정 파일들을', ['설정', '파일']], ['JSON을 파싱된 객체로 변환', ['json', '파싱', '객체', '변환']],
+        ['에러가 발생했을 때', ['에러', '발생']], ['캐시TTL', ['캐시', 'ttl']], ['에러 코드 매핑', ['에러', '코드', '매핑']], ['권한 제한', ['권한', '제한']], ['의', ['의']],
+    ])('takes the words of a Korean question apart: %s', (query, terms) => {
+        expect(parseSearchQuery(query).terms).toEqual(terms);
     });
 
     it('takes file.function for the name of that function', () => {

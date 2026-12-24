@@ -14,6 +14,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
+import { entryPointsOf } from '../src/server/tools/_entry-points';
 import { getDirSizeMB } from '../src/utils/paths';
 
 let dir: string;
@@ -62,6 +63,34 @@ describe('entry points of the overview', () => {
         });
         expect(entries).toEqual(['`gui/src/main.tsx` (gui/index.html script)', '`server/app/main.py#app` (FastAPI application)',
             '`gui/src-tauri/src/main.rs#main` (main function)', '`tool.py` (__main__ guard)']);
+    });
+
+    it('are the roots of a Next.js application', async () => {
+        const page = 'export default function Page() { return null; }\n';
+        const { entries } = await overview({
+            'web/package.json': '{ "dependencies": { "next": "15" }, "scripts": { "dev": "next dev" } }',
+            'web/src/app/layout.tsx': page, 'web/src/app/page.tsx': page, 'web/src/app/admin/page.tsx': page, 'web/src/middleware.ts': run,
+        });
+        expect(entries).toEqual(['`web/src/middleware.ts` (Next.js)', '`web/src/app/layout.tsx` (Next.js)', '`web/src/app/page.tsx` (Next.js)']);
+    });
+
+    it('are a function that makes the web application, and a C# program without a Main', async () => {
+        expect((await overview({
+            'shop/__init__.py': 'from flask import Flask\n\ndef helper():\n    return 1\n\ndef create_app(config=None):\n    # Makes it.\n\n    app = Flask(__name__)\n    return app\n',
+            'shop/models.py': 'def load():\n    flask = 1\n',
+        })).entries).toEqual(['`shop/__init__.py#create_app` (Flask application)']);
+        fs.rmSync(path.join(dir, 'shop'), { recursive: true });
+        expect((await overview({ 'Api/Program.cs': 'var app = WebApplication.CreateBuilder(args).Build();\napp.Run();\n' })).entries).toEqual(['`Api/Program.cs` (top-level program)']);
+        expect((await overview({ 'Api/Program.cs': 'class Program { static void Main() { } }\n' })).entries).toEqual(['`Api/Program.cs#program.main` (main function)']);
+    });
+
+    it('are found at once in long files', async () => {
+        const body = 'def long(a):\n' + '    x = 1\n   \n\n    y = call(x)  # app = none\n'.repeat(4000);
+        const files = write({ 'long.py': body + body.replace('long', 'other') + '\nif __name__ == "__main__":\n    long(1)\n' });
+        const db = { prepare: (sql: string) => ({ all: () => sql.includes("symbol_type = 'file'") ? files.map(file_path => ({ file_path })) : [] }) };
+        const start = performance.now();
+        expect(entryPointsOf(db as any, dir)).toEqual([{ at: 'long.py', why: '__main__ guard' }]);
+        expect(performance.now() - start).toBeLessThan(5000);
     });
 
     it('are the scripts of a pyproject.toml', async () => {

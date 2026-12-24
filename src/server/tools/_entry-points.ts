@@ -20,16 +20,39 @@ export interface EntryPoint {
 const MAX_GUARD_FILES = 500;
 /** Folders below the root in which a manifest is looked for: `packages/app/package.json`. */
 const MAX_MANIFEST_DEPTH = 2;
-const MAIN_GUARD = /^if\s+(?:__name__\s*==\s*(['"])__main__\1|(['"])__main__\2\s*==\s*__name__)\s*:/m;
 
-/** `app = FastAPI(...)` at the left margin: a web server runs the file by the name of this variable. */
-const WEB_APP = /^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?(FastAPI|Flask|Starlette|Sanic|Quart)\(/m;
+/** `app = FastAPI(...)`, also `app: Flask = flask.Flask(...)`. */
+const WEB_APP = /^(\s*)(\w+)\s*(?::[^=]+)?=\s*(?:\w+\.)?(FastAPI|Flask|Starlette|Sanic|Quart)\(/;
+const MAIN_GUARD = /^if\s+(?:__name__\s*==\s*(['"])__main__\1|(['"])__main__\2\s*==\s*__name__)\s*:/;
+
+/**
+ * How a Python file starts something: a web application at the left margin, which a server runs by the
+ * name of the variable, a function that makes one (`create_app`), or a `__main__` guard. Read line by
+ * line: one pattern for a function and its body did not end within a minute on real files.
+ */
+function pythonEntry(text: string): { name?: string; why: string; app?: boolean } | undefined {
+    let inFunction: string | undefined, factory: { name: string; why: string; app: boolean } | undefined, guarded = false;
+    for (const line of text.split(/\r?\n/)) {
+        const def = /^(?:async )?def (\w+)/.exec(line);
+        if (def) inFunction = def[1];
+        else if (/^[^\s#)\]}]/.test(line)) inFunction = undefined;
+        if (line.length > 500) continue;
+        const web = WEB_APP.exec(line);
+        if (web && web[1] === '') return { name: web[2], why: `${web[3]} application`, app: true };
+        if (web && inFunction) factory ??= { name: inFunction, why: `${web[3]} application`, app: true };
+        guarded ||= MAIN_GUARD.test(line);
+    }
+    return factory ?? (guarded ? { why: '__main__ guard' } : undefined);
+}
+
+/** The files Next.js starts from, below the folder of its package.json. */
+const NEXT_ROOTS = /^(?:src\/)?(?:app\/layout|app\/page|pages\/_app|pages\/index|middleware)\.[jt]sx?$/;
 /** File names an application starts from, before scripts that merely can be run. */
 const APPLICATION = /^(main|app|__main__|cli|server|manage|bootstrap)\.\w+$/i;
 
 /** A file that is a test, or lies in a folder of tests or of samples for them. */
 export function isBesideTheProject(relativePath: string): boolean {
-    return isTestFilePath(`/${relativePath}`) || /(^|\/)(tests?|__tests__|spec|fixtures|testdata|examples?)\//i.test(relativePath);
+    return isTestFilePath(`/${relativePath}`) || /(^|\/)(tests?|__tests__|spec|fixtures|testdata|examples?|bench(es|marks?)?)\//i.test(relativePath);
 }
 
 /**
@@ -66,6 +89,10 @@ export function entryPointsOf(db: Database, projectRoot: string): EntryPoint[] {
                 const at = sourceOf(path.posix.join(folder, target), files);
                 if (at) add(at, `${manifest} ${why}`);
             }
+            if (/"next"\s*:/.test(read(manifest) ?? '')) {
+                const below = folder === '.' ? '' : `${folder}/`;
+                for (const file of [...files.values()].filter(f => f.startsWith(below) && NEXT_ROOTS.test(f.slice(below.length))).sort(byDepth)) add(file, 'Next.js');
+            }
             const page = path.posix.join(folder, 'index.html');
             for (const [tag] of (read(page) ?? '').matchAll(/<script\b[^>]*>/gi)) {
                 const src = /\bsrc\s*=\s*["']\.?\/?([^"':]+)["']/i.exec(tag);
@@ -89,10 +116,13 @@ export function entryPointsOf(db: Database, projectRoot: string): EntryPoint[] {
     for (const file of python) {
         if (path.posix.basename(file) === '__main__.py') rest.push({ at: file, why: 'python -m' });
         else {
-            const text = read(file) ?? '', web = WEB_APP.exec(text);
-            if (web) rest.push({ at: `${file}#${web[1]}`, why: `${web[2]} application`, app: true });
-            else if (MAIN_GUARD.test(text)) rest.push({ at: file, why: '__main__ guard' });
+            const entry = pythonEntry(read(file) ?? '');
+            if (entry) rest.push({ at: entry.name ? `${file}#${entry.name}` : file, why: entry.why, app: entry.app });
         }
+    }
+    // C# since version 9: the statements of Program.cs are the program, without a Main.
+    for (const file of files.values()) {
+        if (path.posix.basename(file).toLowerCase() === 'program.cs' && !rest.some(e => e.at.startsWith(`${file}#`))) rest.push({ at: file, why: 'top-level program', app: true });
     }
     const fileOf = (e: EntryPoint) => e.at.split('#')[0];
     // A Cargo build script runs, but starts nothing.

@@ -40,10 +40,24 @@ const MAX_NEAREST_SCAN = 250_000;
 /** Words that carry no meaning in a question such as "how are annotations rekeyed". */
 const STOP_WORDS = new Set(['how', 'are', 'is', 'the', 'a', 'an', 'for', 'of', 'to', 'in', 'on', 'and', 'or', 'do', 'does', 'what', 'where', 'which',
     'when', 'with', 'that', 'this', 'it', 'its', 'from', 'by', 'be', 'as', 'if', 'than', 'was', 'were', 'has', 'have', 'will', 'can', 'should', 'no', 'not',
-    '곳', '것', '함수', '코드', '부분', '어디', '어디서', '어떻게', '무엇', '하는', '되는', '있는', '및']);
+    '곳', '것', '때', '함수', '부분', '어디', '어디서', '어떻게', '언제', '무엇', '있는', '있는지', '하나요', '및']);
 
-/** Korean endings, the longest first: `서버를`, `종료하는`, `디렉터리에서` are about 서버, 종료, 디렉터리. */
-const KOREAN_ENDING = /(?:하는지|되는지|인지|합니다|됩니다|하는|되는|하기|되기|한다|된다|하다|되다|하고|되고|하면|되면|하여|해서|에서|에게|으로|부터|까지|처럼|보다|이나|에는|를|을|은|는|이|가|의|에|로|와|과|도|만)$/;
+/** Korean particles, several of which may follow each other: `서버를`, `서버에서는`, `파일들을`. */
+const KOREAN_PARTICLE = /(?:에서|에게|으로|부터|까지|처럼|보다|이나|마다|를|을|은|는|이|가|의|에|로|와|과|도|만|들)$/;
+/** What makes a verb of a noun, in the forms of a question or a remark: `종료하는`, `파싱된`, `생성할`, `종료하나요`, `발생했을`. */
+const KOREAN_VERB = /(?:(?:하|되|시키)(?:는지|는|기|고|면|며|여|다|나요|지)?|합니다|됩니다|합니까|됩니까|한다|된다|한|된|할|될|함|됨|(?:했|됐|되었|하였)(?:을|는지|다|던|나요|습니다)?|해|돼|해서|돼서|해요|돼요|시켜|인지|인가요)(?:주세요|줘)?(?:곳|것)?$/;
+
+/**
+ * A Korean word without its particles and verb endings, two syllables at least. A stem is looked for as a part
+ * of a text, so a cut too many (`매크로` to `매크`) still finds the word; one too few finds nothing.
+ */
+function koreanStem(word: string): string {
+    const cut = (from: string, ending: RegExp) => { const to = from.replace(ending, ''); return to.length >= 2 ? to : from; };
+    let stem = cut(word, KOREAN_VERB);
+    if (stem !== word) return stem;
+    for (let i = 0; i < 3; i++) stem = cut(stem, KOREAN_PARTICLE);
+    return stem;
+}
 
 export function parseSearchQuery(query: string): ParsedQuery {
     // "executeTool()" and "calculateChecksum(file)" name the function, not its arguments.
@@ -52,13 +66,14 @@ export function parseSearchQuery(query: string): ParsedQuery {
     const split = norm
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
         .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-        .replace(/([a-z0-9])(?=[가-힣])/gi, '$1 ') // `run.py를`
+        .replace(/([a-z0-9])(?=[가-힣])/gi, '$1 ').replace(/([가-힣])(?=[a-z0-9])/gi, '$1 ') // `run.py를`, `캐시TTL`
         .toLowerCase()
         .split(/[^\p{L}\p{N}]+/u)
         .filter(t => t.length > 0)
-        .map(t => t.slice(0, MAX_TERM_LENGTH));
+        .map(t => /^[가-힣]+$/.test(t) ? koreanStem(t) : t.slice(0, MAX_TERM_LENGTH));
     const unique = [...new Set(split)];
-    const meaningful = unique.filter(t => !STOP_WORDS.has(t));
+    // A particle on its own is what was written after a Latin word: `JSON을`.
+    const meaningful = unique.filter(t => !STOP_WORDS.has(t) && !(t.length <= 2 && t.replace(KOREAN_PARTICLE, '') === ''));
     const terms = (meaningful.length > 0 ? meaningful : unique).slice(0, MAX_TERMS);
     const hash = norm.lastIndexOf('#');
     const namePart = hash >= 0 ? norm.slice(hash + 1) : (norm.includes('/') ? '' : norm);
@@ -70,12 +85,8 @@ export function parseSearchQuery(query: string): ParsedQuery {
 /** What a word is worth that `count` of `total` symbols have. */
 const rarity = (count: number, total: number): number => Math.log(1 + total / (1 + count));
 
-/** `annotations`, `renamed`, `caching` without their ending, to be found in `annotation`, `rename`, `cache`; `서버를` is found in `서버`. */
+/** `annotations`, `renamed`, `caching` without their ending, to be found in `annotation`, `rename`, `cache`. */
 export function stemOf(term: string): string {
-    if (/^[가-힣]+$/.test(term)) {
-        const word = term.replace(KOREAN_ENDING, '');
-        return word.length >= 2 ? word : term;
-    }
     const stem = /^[a-z]+$/.test(term) ? term.replace(/(?:ing|ed|es|s)$/, '') : term;
     return stem.length >= 4 && !/ss$/.test(term) ? stem : term;
 }
@@ -229,7 +240,8 @@ class SymbolSearch {
             return;
         }
         this.addSubstring(terms);
-        if (terms.length >= 2 && !this.hasNameHit(terms)) this.addDocstring(terms);
+        // One word asks for a name; a Korean one is seldom in a name, but in what describes it.
+        if ((terms.length >= 2 || /[가-힣]/.test(terms[0])) && !this.hasNameHit(terms)) this.addDocstring(terms);
     }
 
     /**
