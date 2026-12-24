@@ -102,6 +102,19 @@ describe('tool answers', () => {
         expect(n === 25 || /truncat|more|of 25|limit/i.test(t), `returned ${n} of 25 with no notice`).toBe(true);
     });
 
+    it('get_hotspots leaves out data files', async () => {
+        const s = setup();
+        s.node('c:/p/schema.json', 'file', { file_path: 'c:/p/schema.json', language: 'json', loc: 9000 });
+        s.node('c:/p/src/app.ts#run');
+        const found = JSON.parse(text(await s.run('get_hotspots', { metric: 'loc' })));
+        expect(found.map((h: any) => h.qualified_name)).toEqual(['c:/p/src/app.ts#run']);
+    });
+
+    it('get_remediation_strategy refuses ends that are no symbols', async () => {
+        const r = await setup().run('get_remediation_strategy', { violation: { policyId: 'x', source: 'a', target: 'b' } });
+        expect(r.isError).toBe(true);
+    });
+
     it('get_hotspots honours limit and refuses a bad one', async () => {
         const s = setup();
         for (let i = 0; i < 25; i++) s.node(`c:/p/src/app.ts#h${i}`, 'function', { loc: 100 + i });

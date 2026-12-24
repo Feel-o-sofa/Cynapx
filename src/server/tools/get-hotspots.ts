@@ -3,12 +3,15 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
+import { DATA_LANGUAGES } from '../../db/node-repository.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { jsonLines } from './_utils.js';
 
 const ALLOWED_METRICS = ['cyclomatic', 'fan_in', 'fan_out', 'loc'] as const;
 type AllowedMetric = typeof ALLOWED_METRICS[number];
+/** A generated JSON schema is long, but nothing to refactor. */
+const CODE = `language NOT IN (${DATA_LANGUAGES.map(l => `'${l}'`).join(', ')})`;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
 
@@ -35,10 +38,10 @@ export const getHotspotsHandler: ToolHandler = {
             return { isError: true, content: [{ type: 'text', text: 'No active project. Call initialize_project first.' }] };
         }
         const db = ctx.dbManager.getDb();
-        const hotspots = db.prepare(`SELECT qualified_name, symbol_type, ${args.metric} FROM nodes WHERE ${args.metric} >= ? ORDER BY ${args.metric} DESC LIMIT ?`).all(threshold, limit);
+        const hotspots = db.prepare(`SELECT qualified_name, symbol_type, ${args.metric} FROM nodes WHERE ${args.metric} >= ? AND ${CODE} ORDER BY ${args.metric} DESC LIMIT ?`).all(threshold, limit);
         const content: ToolResult['content'] = [{ type: "text", text: jsonLines(hotspots) }];
         if (hotspots.length === limit) {
-            const { total } = db.prepare(`SELECT COUNT(*) AS total FROM nodes WHERE ${args.metric} >= ?`).get(threshold) as { total: number };
+            const { total } = db.prepare(`SELECT COUNT(*) AS total FROM nodes WHERE ${args.metric} >= ? AND ${CODE}`).get(threshold) as { total: number };
             if (total > limit) {
                 content.push({ type: 'text', text: `Showing the top ${limit} of ${total}. Raise limit (at most ${MAX_LIMIT}) or threshold to see others.` });
             }

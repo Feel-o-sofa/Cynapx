@@ -94,10 +94,19 @@ export class GitService {
         }
     }
 
+    /** Whether the project lies in a git repository at all, by its files: no process is started. */
+    public isRepository(): boolean {
+        for (let dir = path.resolve(this.basePath); ; dir = path.dirname(dir)) {
+            if (fs.existsSync(path.join(dir, '.git'))) return true;
+            if (path.dirname(dir) === dir) return false;
+        }
+    }
+
     /**
      * Returns the latest commit SHA for a given file.
      */
     public async getLatestCommit(filePath: string): Promise<string> {
+        if (!this.isRepository()) return 'not-in-git';
         try {
             const log = await this.git.log({ file: filePath, maxCount: 1 });
             return log.latest?.hash || 'unknown';

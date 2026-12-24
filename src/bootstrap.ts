@@ -20,6 +20,7 @@ import { LanguageRegistry } from './indexer/language-registry';
 import { createDefaultParser } from './indexer/default-parser';
 import { GitService } from './indexer/git-service';
 import { UpdatePipeline } from './indexer/update-pipeline';
+import { ConsistencyChecker } from './indexer/consistency-checker';
 import { FileWatcher } from './watcher/file-watcher';
 import { LifecycleManager } from './utils/lifecycle-manager';
 import { SecurityProvider } from './utils/security';
@@ -154,7 +155,16 @@ async function bootstrap() {
                 `--no-index keeps it as it is; start without --no-index to rebuild it.`
             );
         }
-        if (index) {
+        // A folder outside git that git never indexed: its files are read from disk.
+        const withoutGit = index && !gitService.isRepository() && !ctx.metadataRepo!.getLastIndexedCommit();
+        if (withoutGit) {
+            console.error(`[*] ${ctx.projectPath} is not in a git repository: indexing the files on disk...`);
+            const nodeRepo = ctx.graphEngine!.nodeRepo;
+            const full = force || ctx.reindexTriggeredByVersion === true || nodeRepo.getAllFilePaths().length === 0;
+            await new ConsistencyChecker(nodeRepo, gitService, updatePipeline, ctx.projectPath).validate(true, full);
+            const edgeCount = (ctx.dbManager!.getDb().prepare('SELECT COUNT(*) as c FROM edges').get() as { c: number }).c;
+            await workspaceManager.onIndexComplete(ctx.projectHash, nodeRepo.getAllNodes().length, edgeCount);
+        } else if (index) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
             const full = force || ctx.reindexTriggeredByVersion === true;

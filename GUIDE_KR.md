@@ -125,7 +125,7 @@ Cynapx는 프로젝트 디렉토리에 절대 쓰지 않습니다. 모든 영속
 | 요구사항 | 버전 | 비고 |
 |----------|------|------|
 | Node.js | >= 22 | 필수 |
-| Git | 최신 버전 | 변경 이력, 최근 변경, churn에 필요 |
+| Git | 최신 버전 | 인덱싱할 파일 목록과 변경 이력, 최근 변경, churn을 제공. Git 밖의 폴더는 디스크에서 인덱싱하며 이 정보는 없음 |
 | Python | 3.9+ | 선택 — `full` 프로파일의 기본 임베딩 제공자인 Jina 사이드카 실행 (§2.7). `torch`와 `transformers` 4.53 이상 필요 (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx는 **npm에 게시되지 않습니다**. `git clone`으로만 설치합니다.
@@ -377,15 +377,26 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 
 **출력 예시:**
 
-```
-Status: ALREADY_INITIALIZED
-Current path: /home/user/my-project
-Disk usage: 142 MB
-
-Registered projects (3):
-  • my-project       /home/user/my-project        nodes: 4821  edges: 18302
-  • api-service      /home/user/api-service        nodes: 2104  edges: 7891
-  • legacy-monolith  /home/user/legacy-monolith    nodes: 9340  edges: 41200
+```json
+{
+  "status": "ALREADY_INITIALIZED",
+  "current_path": "C:\\app",
+  "registered_projects": [
+    {
+      "name": "app",
+      "path": "C:\\app",
+      "db_path": "C:\\Users\\me\\.cynapx\\1c2f…_v2.db",
+      "last_indexed_at": "2026-12-24T16:56:05.125Z",
+      "last_accessed_at": "2026-12-24T16:55:28.808Z",
+      "node_count": 648,
+      "edge_count": 1654,
+      "cynapx_version": "4.11.0",
+      "status": "ok"
+    }
+  ],
+  "embeddings": "disabled",
+  "disk_usage_mb": 142.3
+}
 ```
 
 ---
@@ -402,16 +413,31 @@ Registered projects (3):
 
 **반환값:** 목적, 기술 스택, 아키텍처 형태, 엔트리 포인트, 핫스팟, 문서 헤더를 담은 텍스트 브리핑.
 
-**예시 출력:**
+**출력 예시:**
 
 ```
-Project: my-project  (4,821 symbols · 18,302 edges)
-Languages: TypeScript 78% · Python 14% · Go 8%
+# Project Overview
 
-Most-depended-upon symbols (by fan_in):
-  1. Logger.log              fan_in: 142
-  2. Database.query          fan_in:  97
-  3. UserService.authenticate fan_in: 41
+## Scale
+- 98 files · 648 symbols · 1654 relationships
+
+## Tech Stack
+- **python**: 522 symbols
+- **typescript**: 71 symbols
+
+## Directory Layout
+- `server/tests/` — 19 files, 321 symbols
+- `server/app/` — 21 files, 135 symbols
+
+## Architecture Layers (inferred)
+- layer:core (103 symbols)
+- layer:api (17 symbols)
+
+## Most-Referenced Symbols
+- `c:/app/config.py#get_config` — 30 callers
+
+## Documentation Sections
+...
 ```
 
 ---
@@ -428,7 +454,9 @@ Most-depended-upon symbols (by fan_in):
 | `path` | string | — | `mode`가 `"custom"`일 때 필수인 절대 경로 |
 | `zero_pollution` | boolean | `true` | `false`일 때 프로젝트 루트에 `.cynapx-config` 앵커 파일 작성 |
 
-**반환값:** 총 노드 및 엣지 수가 포함된 성공 메시지.
+**반환값:** 인덱스에 있는 파일, 심볼, 관계의 수를 담은 메시지. 비어 있으면 그렇다고 알립니다.
+
+Git 저장소에서는 Git이 추적하거나 무시하지 않는 파일을 인덱싱합니다. Git 밖의 폴더는 디스크에서 직접 읽습니다. 이때도 `.gitignore`를 따르며, 변경 이력은 없습니다.
 
 **호출 예시:**
 
@@ -442,11 +470,7 @@ zero_pollution: true
 **출력 예시:**
 
 ```
-Project initialized: my-project
-Path: /home/user/my-project
-Nodes indexed: 4,821
-Edges built:  18,302
-Duration: 8.3s
+Successfully initialized project at C:\app. Analysis engine is now active. Indexed: 98 files, 648 symbols, 1654 relationships.
 ```
 
 ---
@@ -488,7 +512,7 @@ Project index purged successfully. Server in PENDING mode. 3 annotation(s) were 
 
 **파라미터:** 없음
 
-**반환값:** 재태깅된 노드 수.
+**반환값:** 완료 메시지.
 
 **호출 예시:**
 
@@ -500,15 +524,7 @@ Project index purged successfully. Server in PENDING mode. 3 annotation(s) were 
 **출력 예시:**
 
 ```
-Re-tagging complete.
-Nodes re-tagged: 4,821
-Pass breakdown:
-  Pass 1 (layer inference):   2,341 nodes updated
-  Pass 2 (role assignment):   1,204 nodes updated
-  Pass 3 (domain grouping):     891 nodes updated
-  Pass 4 (trait detection):     312 nodes updated
-  Pass 5 (propagation):          73 nodes updated
-Duration: 2.1s
+Successfully re-tagged all nodes.
 ```
 
 ---
@@ -519,7 +535,7 @@ Duration: 2.1s
 
 **파라미터:** 없음
 
-**반환값:** 추가된 이력 항목 수.
+**반환값:** 완료 메시지.
 
 **호출 예시:**
 
@@ -531,11 +547,7 @@ Duration: 2.1s
 **출력 예시:**
 
 ```
-Git history backfilled.
-Commits scanned: 1,842
-Symbol-commit mappings added: 23,409
-Churn metrics now available for: 3,201 symbols
-Duration: 14.7s
+Successfully backfilled Git history.
 ```
 
 ---
@@ -572,20 +584,10 @@ semantic: false
 
 **출력 예시:**
 
-```
-Found 3 results for "authenticate" (type: method):
-
-1. UserService.authenticate
-   Type: method | File: src/services/UserService.ts:42
-   Tags: layer:service, role:auth, domain:identity
-
-2. OAuthProvider.authenticate
-   Type: method | File: src/auth/OAuthProvider.ts:88
-   Tags: layer:service, domain:identity
-
-3. BasicAuthMiddleware.authenticate
-   Type: method | File: src/middleware/BasicAuth.ts:15
-   Tags: layer:api, role:middleware
+```json
+[
+{"qname":"c:/app/services/overlay.py#_load_font","type":"function","file":"C:\\app\\services\\overlay.py","signature":"_load_font(size: int)","tags":["layer:core","trait:internal"],"fan_in":13,"score":1}
+]
 ```
 
 ---
@@ -617,13 +619,10 @@ limit: 5
 
 **출력 예시:**
 
-```
-Symbols similar to UserService.authenticate (4):
-
-1. AdminService.authenticate    score: 0.91  src/services/AdminService.ts:51
-2. OAuthProvider.authenticate   score: 0.84  src/auth/OAuthProvider.ts:88
-3. LegacyAuth.verifyUser        score: 0.77  src/legacy/LegacyAuth.ts:203
-4. ApiKeyValidator.validate     score: 0.69  src/auth/ApiKeyValidator.ts:34
+```json
+[
+{"qname":"c:/app/services/latin_ocr.py#latinocr.detect","type":"function","file":"C:\\app\\services\\latin_ocr.py","signature":"detect(self, image)","fan_in":2,"score":0.84}
+]
 ```
 
 ---
@@ -654,28 +653,23 @@ summary_only: false
 **출력 예시:**
 
 ```
-Symbol: UserService.authenticate
-Type:   method
-File:   src/services/UserService.ts  (line 42)
-Tags:   layer:service · role:auth · domain:identity · trait:internal
+### Symbol: c:/app/services/ocr.py#ocrservice.detect
+- **Type**: function
+- **Signature**: detect(self, image: Image.Image, mode: str = "manga")
+- **Docstring**: Detect text regions and return bounding boxes.
+- **File**: C:\app\services\ocr.py (line 405-472)
+- **Structural Tags**: layer:core, role:service, trait:public
 
-Metrics:
-  LOC:         38
-  Cyclomatic:   7
-  Fan-in:       4  (callers)
-  Fan-out:      6  (callees)
+#### Historical Evidence (latest commits of the file; get_symbol_history has those of the symbol):
+- **[af035af]** feat(ocr): choose the device by engine (by Jane Dev)
 
-Recent commits (last 3):
-  a1b2c3d  2026-04-10  "fix: token expiry edge case in authenticate"
-  d4e5f6a  2026-03-28  "refactor: extract TokenValidator from authenticate"
-  b7c8d9e  2026-03-01  "feat: add MFA support to authenticate"
+#### Metrics:
+- LOC: 68, CC: 6
+- Static Coupling: Fan-in: 8, Fan-out: 3
 
-Source (lines 42–80):
-  async authenticate(credentials: Credentials): Promise<AuthResult> {
-    const user = await this.userRepo.findByEmail(credentials.email);
-    if (!user) throw new UnauthorizedError('User not found');
-    ...
-  }
+#### Source Code Snippet:
+    def detect(self, image: Image.Image, mode: str = "manga"):
+        ...
 ```
 
 ---
@@ -691,7 +685,7 @@ Source (lines 42–80):
 | `qualified_name` | string | 필수 | 호출자를 찾을 심볼 |
 | `limit` | number | `100` | 반환할 최대 호출자 수 (최대 `1000`); 더 있으면 안내 블록으로 전체 개수를 알림 |
 
-**반환값:** `{ qname, line, via? }`의 JSON 배열. `line`은 호출 위치, `via`는 디스패치 호출자가 호출하는 인터페이스·기반 메서드입니다.
+**반환값:** `{ qname, line, via?, as_value? }`의 JSON 배열. `line`은 호출 위치, `via`는 디스패치 호출자가 호출하는 인터페이스·기반 메서드입니다. `as_value`는 그 자리에서 호출하지 않고 함수를 값으로 넘긴다는 뜻입니다.
 
 **호출 예시:**
 
@@ -704,8 +698,9 @@ qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 
 ```json
 [
-  { "qname": "/repo/src/backup.ts#Backup.run", "line": 18 },
-  { "qname": "/repo/src/store.ts#persist", "line": 10, "via": "/repo/src/repo.ts#Repo.save" }
+{"qname":"c:/app/backup.ts#backup.run","line":18},
+{"qname":"c:/app/store.ts#persist","line":10,"via":"c:/app/repo.ts#repo.save"},
+{"qname":"c:/app/routes.py#translate","line":92,"as_value":true}
 ]
 ```
 
@@ -733,15 +728,11 @@ qualified_name: "UserService.authenticate"
 
 **출력 예시:**
 
-```
-Callees of UserService.authenticate (6):
-
-1. UserRepository.findByEmail     src/repositories/UserRepository.ts:18
-2. PasswordHasher.verify          src/crypto/PasswordHasher.ts:35
-3. TokenValidator.validate        src/auth/TokenValidator.ts:12
-4. MfaService.check               src/auth/MfaService.ts:44
-5. AuditLogger.logAuthAttempt     src/audit/AuditLogger.ts:67
-6. EventBus.emit                  src/events/EventBus.ts:22
+```json
+[
+{"qname":"c:/app/services/ocr.py#ocrservice._get_easyocr","line":437},
+{"qname":"c:/app/services/ocr.py#textregion","line":465}
+]
 ```
 
 ---
@@ -900,10 +891,10 @@ body: "토큰 TTL은 호출 시점에 env에서 읽으며 캐시되지 않음 �
 **출력 예시:**
 
 ```
-Annotations for UserService.authenticate (2):
+## Annotations for `c:/app/services/ocr.py#ocrservice.detect`
 
-[gotcha]    토큰 TTL은 호출 시점에 env에서 읽으며 캐시되지 않음.
-[decision]  CLI 클라이언트까지 커버하기 위해 컨트롤러가 아닌 여기서 MFA를 강제함.
+### [gotcha] by agent (2026-12-24)
+The first call loads the model and takes seconds.
 ```
 
 ---
@@ -925,11 +916,28 @@ Annotations for UserService.authenticate (2):
 **출력 예시:**
 
 ```
-Declared architecture (cynapx.architecture.json):
-  Layers: api → service → db   (하향만 허용)
+# Architecture Intent
 
-Drift detected (1):
-  ✗ db/Database.ts imports service/UserService.ts  (상향 의존성)
+## Declared Layers
+
+- **api** (`src/api/`): 17 node(s)
+- **data** (`src/data/`): 15 node(s)
+
+## Rules
+
+- **data must not call api**: `data` must NOT depend on `api`
+  - _Rationale_: Dependencies point inward.
+
+## Drift Report
+
+### Unmapped Layers
+All declared layers map to at least one node. ✅
+
+### Rule Health
+- ⚠️ **data must not call api** — violated (1 violation(s))
+
+### Emergent Patterns
+No undeclared emergent dependency patterns detected.
 ```
 
 ---
@@ -967,23 +975,21 @@ Drift detected (1):
 
 **출력 예시:**
 
-```
-Architecture violations found: 3
-
-[1] layer_violation
-    Source: UserRepository.sendWelcomeEmail  (layer:db)
-    Target: EmailService.send               (layer:service)
-    Message: db 레이어 심볼이 service 레이어 심볼을 호출 — 하위 레이어는 상위 레이어에 의존하면 안 됨
-
-[2] circular_dependency
-    Source: OrderService.create             (layer:service)
-    Path:   OrderService.create → InventoryService.reserve → OrderService.confirm → OrderService.create
-    Message: 순환 의존성 사이클 감지 (길이 3)
-
-[3] domain_violation
-    Source: PaymentGateway.charge           (domain:billing)
-    Target: UserService.getProfile          (domain:identity)
-    Message: 안티-커럽션 레이어(ACL) 없이 도메인 간 직접 호출
+```json
+{
+  "declared": true,
+  "violations": [
+    {
+      "source": { "qualified_name": "c:/app/src/data/save.ts#save", "symbol_type": "function", "file_path": "C:\\app\\src\\data\\save.ts", "start_line": 3, "tags": ["trait:public"], "cyclomatic": 1, "loc": 1 },
+      "target": { "qualified_name": "c:/app/src/api/send.ts#send", "symbol_type": "function", "file_path": "C:\\app\\src\\api\\send.ts", "start_line": 1, "tags": ["layer:api"], "cyclomatic": 1, "loc": 1 },
+      "edge": { "from_id": 8, "to_id": 6, "edge_type": "calls", "dynamic": false, "call_site_line": 3 },
+      "policyId": "custom:data must not call api",
+      "description": "Custom rule violation \"data must not call api\": data -> api is not allowed",
+      "rationale": "Dependencies point inward."
+    }
+  ],
+  "customRulesLoaded": true
+}
 ```
 
 ---
@@ -1016,17 +1022,17 @@ violation: {
 
 **출력 예시:**
 
-```
-Strategy: 도메인 이벤트를 통한 의존성 추출 및 역전
-
-Steps:
-  1. UserRepository.sendWelcomeEmail에서 EmailService.send 직접 호출 제거
-  2. 대신 UserRepository에서 UserCreated 도메인 이벤트 발행
-  3. service 레이어에 UserCreated를 구독하는 EmailNotificationHandler 생성
-  4. EventBus에 EmailNotificationHandler 등록
-
-Effort: Medium (예상 2~4시간)
-Risk:   Low — 공개 API 변경 없음; 이벤트 기반 분리는 되돌릴 수 있음
+```json
+{
+  "strategy": "Dependency Inversion via Interface/DTO",
+  "rationale": "Lower layers should not have knowledge of high-level API or Presentation layers.",
+  "steps": [
+    "1. Extract an interface for the required functionality in the Domain/Core layer.",
+    "2. Have the API layer implement this interface.",
+    "3. Use Dependency Injection to provide the implementation to the lower layer.",
+    "4. If transferring data, use simple Data Transfer Objects (DTO) defined in a common layer."
+  ]
+}
 ```
 
 ---
@@ -1056,23 +1062,16 @@ min_count: 5
 
 **출력 예시:**
 
-```
-Latent policies discovered (2):
-
-[POL-001] confidence: 0.94
-  Description: layer:db 심볼이 외부 시스템을 호출할 때는 반드시 role:gateway로
-               태깅된 심볼을 통해서만 호출 — db 레이어에서 직접 HTTP 호출 없음.
-  Examples:
-    • UserRepository → HttpGateway.get
-    • OrderRepository → HttpGateway.post
-    (+ 8개 더)
-
-[POL-002] confidence: 0.88
-  Description: domain:auth 심볼은 최대 1개의 public 메서드만 노출.
-  Examples:
-    • TokenValidator (public 메서드 1개: validate)
-    • MfaService (public 메서드 1개: check)
-    (+ 3개 더)
+```json
+[
+  {
+    "fromTag": "layer:api",
+    "toTag": "layer:core",
+    "occurrence": 50,
+    "probability": 0.94,
+    "description": "Implicit Policy: Components tagged 'layer:api' consistently depend on 'layer:core' (94.0% of cases)."
+  }
+]
 ```
 
 ---
@@ -1144,7 +1143,7 @@ LOW confidence (1 of 1 shown):
 | `threshold` | number | `0` | 이 임계값 이상의 심볼만 포함 |
 | `limit` | number | `20` | 반환할 최대 심볼 수 (최대 `200`) |
 
-**반환값:** 선택한 메트릭 기준 내림차순으로 정렬된 상위 `limit`개 심볼.
+**반환값:** 선택한 메트릭 기준 내림차순으로 정렬된 소스 코드의 상위 `limit`개 심볼. JSON, YAML, Markdown 같은 데이터 파일은 빠집니다.
 
 **호출 예시:**
 
@@ -1157,16 +1156,11 @@ threshold: 10
 **출력 예시:**
 
 ```
-Top hotspots by cyclomatic complexity (threshold: 10):
-
-Rank  Symbol                              CC   LOC  Fan-in  File
-───────────────────────────────────────────────────────────────────────────
- 1    OrderService.processCheckout        34   212     8    src/services/OrderService.ts:88
- 2    ReportGenerator.buildSummary        28   178     3    src/reports/ReportGenerator.ts:44
- 3    RulesEngine.evaluate                24   156    12    src/rules/RulesEngine.ts:201
- 4    MigrationRunner.run                 19   134     1    src/db/MigrationRunner.ts:67
- 5    PaymentGateway.charge               17    98     5    src/gateway/PaymentGateway.ts:33
-(+ 임계값 10 초과 15개 더)
+[
+{"qualified_name":"c:/app/hub.py#run","symbol_type":"function","cyclomatic":188},
+{"qualified_name":"c:/app/dashboard.py#render_html","symbol_type":"function","cyclomatic":115}
+]
+Showing the top 2 of 913. Raise limit (at most 200) or threshold to see others.
 ```
 
 ---
@@ -1258,7 +1252,7 @@ max_depth: 3
 |------|------|------|
 | `qualified_name` | string | 리팩토링할 심볼 |
 
-**반환값:** 제안된 분리 지점, 예상 위험도, 순서화된 단계가 포함된 제안.
+**반환값:** `{ symbol, risk, impactedNodeCount, reasons[], steps[] }`. 단계는 위험 수준에 따른 일반적인 조언이며 코드를 분석한 결과가 아닙니다.
 
 **호출 예시:**
 
@@ -1269,30 +1263,23 @@ qualified_name: "OrderService.processCheckout"
 
 **출력 예시:**
 
-```
-Refactoring Proposal: OrderService.processCheckout (CC=34, risk=87)
-
-Suggested split points:
-  1. Extract validateCart(cart: Cart): ValidationResult
-     — Lines 90–118: 독립적인 7개 검증 분기
-  2. Extract applyDiscounts(cart: Cart, user: User): Cart
-     — Lines 119–154: 부작용 없는 할인 로직
-  3. Extract reserveInventory(items: LineItem[]): Promise<ReservationResult>
-     — Lines 155–189: InventoryService 호출 (비동기/큐 처리 가능)
-  4. Extract chargePayment(total: Money, method: PaymentMethod): Promise<Receipt>
-     — Lines 190–234: PaymentGateway에 전적으로 위임
-
-Estimated risk: Medium
-  — 8개의 호출자가 영향받음; 새 서브메서드로 위임하는
-    파사드 메서드로 호출부 변경 없는 리팩토링 보장
-
-Ordered steps:
-  1. processCheckout 현재 동작을 커버하는 동작 보존(characterization) 테스트 작성 (2개 누락)
-  2. validateCart 추출 → 테스트 통과 확인
-  3. applyDiscounts 추출 → 테스트 통과 확인
-  4. reserveInventory 추출 → 테스트 통과 확인
-  5. chargePayment 추출 → 테스트 통과 확인
-  6. processCheckout → orchestrateCheckout 이름 변경 및 8개 호출자 업데이트
+```json
+{
+  "symbol": "c:/app/services/ocr.py#ocrservice.detect",
+  "risk": "HIGH",
+  "impactedNodeCount": 51,
+  "reasons": [
+    "Broad impact: 51 symbols are transitively affected.",
+    "Core layer symbol: Fundamental logic component."
+  ],
+  "steps": [
+    "1. [Investigation] Review the detailed impact map for c:/app/services/ocr.py#ocrservice.detect.",
+    "2. [Abstraction] Introduce an interface or abstract class to decouple c:/app/services/ocr.py#ocrservice.detect from its callers.",
+    "3. [Incremental] Apply changes using the \"Branch by Abstraction\" pattern.",
+    "4. [Verification] Run full integration tests, focusing on: c:/app/routes.py#translate.",
+    "5. [Cleanup] Update documentation and historical context via 'backfill_history'."
+  ]
+}
 ```
 
 ---
@@ -1361,7 +1348,7 @@ JSON summary:
 | `repair` | boolean | `false` | 감지된 불일치를 자동으로 복구 |
 | `force` | boolean | `false` | 파일 체크섬이 일치해도 전체 재스캔 강제 |
 
-**반환값:** 각 검사의 통과/실패와 복구된 항목이 나열된 일관성 보고서.
+**반환값:** `{ totalFiles, missingFiles[], outdatedFiles[], orphanedNodes[] }`. 차례로 디스크에는 있지만 인덱스에 없는 파일, 그 뒤 바뀐 파일, 인덱스에만 남은 파일입니다. `repair: true`면 모두 복구된 상태입니다.
 
 **호출 예시:**
 
@@ -1373,22 +1360,13 @@ force: false
 
 **출력 예시:**
 
-```
-Consistency check complete.
-
-Checks:
-  [PASS] Registry entry matches current path
-  [PASS] SQLite schema version: v2
-  [WARN] 3개의 오래된 노드 발견 (디스크에서 삭제된 파일)   → 복구됨
-  [WARN] 마지막 인덱싱 이후 수정된 파일 1개              → 복구됨 (증분 재인덱싱)
-  [PASS] Edge referential integrity
-  [PASS] Git HEAD matches backfilled history tip
-
-Repaired:
-  - 삭제된 파일의 오래된 노드 3개 제거
-  - 재인덱싱: src/services/NewFeature.ts (2026-04-17 수정됨)
-
-Graph is now consistent.
+```json
+{
+  "totalFiles": 78,
+  "missingFiles": [],
+  "outdatedFiles": ["C:\\app\\services\\ocr.py"],
+  "orphanedNodes": []
+}
 ```
 
 ---

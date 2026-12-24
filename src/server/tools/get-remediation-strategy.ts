@@ -11,7 +11,8 @@ export const getRemediationStrategyHandler: ToolHandler = {
         if (!args.violation) {
             return { isError: true, content: [{ type: "text", text: "Missing required argument: violation" }] };
         }
-        if (!args.violation.source || !args.violation.target) {
+        const named = (end: any) => typeof end?.qualified_name === 'string';
+        if (!named(args.violation.source) || !named(args.violation.target)) {
             return { isError: true, content: [{ type: "text", text: "Invalid violation object: 'source' and 'target' nodes are required. Pass a violation object returned by check_architecture_violations." }] };
         }
         const strategy = deps.remediationEngine.getRemediationStrategy(args.violation);

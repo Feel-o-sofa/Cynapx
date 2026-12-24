@@ -49,6 +49,19 @@ export const initializeProjectHandler: ToolHandler = {
     }
 };
 
+/** The answer after indexing: what the index holds, or that it holds nothing and why. */
+function initialized(target: string, deps: ToolDeps): ToolResult {
+    const db = deps.workspaceManager.getContextByHash?.(getProjectHash(target))?.dbManager?.getDb();
+    const text = `Successfully initialized project at ${target}. Analysis engine is now active.`;
+    if (!db) return { content: [{ type: 'text', text }] };
+    const count = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
+    const files = count("SELECT COUNT(*) AS n FROM nodes WHERE symbol_type = 'file'");
+    const found = files > 0
+        ? `Indexed: ${files} files, ${count("SELECT COUNT(*) AS n FROM nodes WHERE symbol_type != 'file'")} symbols, ${count('SELECT COUNT(*) AS n FROM edges')} relationships.`
+        : 'The index is empty: no source file of a supported language was found. In a git repository only files that git tracks, or does not ignore, are indexed.';
+    return { content: [{ type: 'text', text: `${text} ${found}` }] };
+}
+
 async function initializeProject(args: any, deps: ToolDeps, progress: ProgressReporter): Promise<ToolResult> {
     // A-4 (Phase 14-5): coarse progress stages. total=4 (validate → register
     // → index → ready). Only emitted when the caller supplied a progressToken.
@@ -83,7 +96,7 @@ async function initializeProject(args: any, deps: ToolDeps, progress: ProgressRe
         await progress.report(3, 4, 'Indexing complete; activating engine');
         deps.markReady(true);
         await progress.report(4, 4, 'Project initialized');
-        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+        return initialized(target, deps);
 
     } else if (mode === 'existing') {
         // Re-use existing indexed DB without re-scanning the filesystem.
@@ -115,7 +128,7 @@ async function initializeProject(args: any, deps: ToolDeps, progress: ProgressRe
         await progress.report(3, 4, 'Indexing complete; activating engine');
         deps.markReady(true);
         await progress.report(4, 4, 'Project initialized');
-        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+        return initialized(target, deps);
 
     } else {
         // mode === 'custom'
@@ -131,6 +144,6 @@ async function initializeProject(args: any, deps: ToolDeps, progress: ProgressRe
         await progress.report(3, 4, 'Indexing complete; activating engine');
         deps.markReady(true);
         await progress.report(4, 4, 'Project initialized');
-        return { content: [{ type: "text", text: `Successfully initialized project at ${target}. Analysis engine is now active.` }] };
+        return initialized(target, deps);
     }
 }

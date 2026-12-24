@@ -125,7 +125,7 @@ Cynapx never writes to your project directory. All persistent data lives in `~/.
 | Requirement | Version | Notes |
 |-------------|---------|-------|
 | Node.js | >= 22 | Required |
-| Git | Any recent | Required for history, recent changes and churn |
+| Git | Any recent | Lists the files to index, and gives history, recent changes and churn. A folder outside Git is indexed from disk, without these |
 | Python | 3.9+ | Optional — runs the Jina embedding sidecar, the default provider under the `full` profile (§2.7). Needs `torch` and `transformers` 4.53 or later (`pip install -r scripts/requirements-ml.txt`) |
 
 > Cynapx is **not published to npm**. Installation is via `git clone` only.
@@ -377,15 +377,26 @@ Tool: get_setup_context
 
 **Example output:**
 
-```
-Status: ALREADY_INITIALIZED
-Current path: /home/user/my-project
-Disk usage: 142 MB
-
-Registered projects (3):
-  • my-project       /home/user/my-project        nodes: 4821  edges: 18302
-  • api-service      /home/user/api-service        nodes: 2104  edges: 7891
-  • legacy-monolith  /home/user/legacy-monolith    nodes: 9340  edges: 41200
+```json
+{
+  "status": "ALREADY_INITIALIZED",
+  "current_path": "C:\\app",
+  "registered_projects": [
+    {
+      "name": "app",
+      "path": "C:\\app",
+      "db_path": "C:\\Users\\me\\.cynapx\\1c2f…_v2.db",
+      "last_indexed_at": "2026-12-24T16:56:05.125Z",
+      "last_accessed_at": "2026-12-24T16:55:28.808Z",
+      "node_count": 648,
+      "edge_count": 1654,
+      "cynapx_version": "4.11.0",
+      "status": "ok"
+    }
+  ],
+  "embeddings": "disabled",
+  "disk_usage_mb": 142.3
+}
 ```
 
 ---
@@ -412,17 +423,28 @@ include_clusters: true
 **Example output:**
 
 ```
-Project: my-project  (4,821 symbols · 18,302 edges)
-Languages: TypeScript 78% · Python 14% · Go 8%
+# Project Overview
 
-Most-depended-upon symbols (by fan_in):
-  1. Logger.log              fan_in: 142
-  2. Database.query          fan_in:  97
-  3. UserService.authenticate fan_in: 41
+## Scale
+- 98 files · 648 symbols · 1654 relationships
 
-Busiest modules:
-  • src/db/database.ts        symbols: 38
-  • src/server/api-server.ts  symbols: 31
+## Tech Stack
+- **python**: 522 symbols
+- **typescript**: 71 symbols
+
+## Directory Layout
+- `server/tests/` — 19 files, 321 symbols
+- `server/app/` — 21 files, 135 symbols
+
+## Architecture Layers (inferred)
+- layer:core (103 symbols)
+- layer:api (17 symbols)
+
+## Most-Referenced Symbols
+- `c:/app/config.py#get_config` — 30 callers
+
+## Documentation Sections
+...
 ```
 
 ---
@@ -439,7 +461,9 @@ Parse a project and build the SQLite knowledge graph. Safe to call on an already
 | `path` | string | — | Absolute path to the project. Required when `mode` is `"custom"` |
 | `zero_pollution` | boolean | `true` | When `false`, writes a `.cynapx-config` anchor file to the project root |
 
-**Returns:** Success message with total node and edge counts.
+**Returns:** A message with the number of files, symbols and relationships in the index. If it is empty, the message says so.
+
+In a Git repository the files that Git tracks or does not ignore are indexed. A folder outside Git is read from disk: `.gitignore` files count there too, and there is no history.
 
 **Example call:**
 
@@ -453,11 +477,7 @@ zero_pollution: true
 **Example output:**
 
 ```
-Project initialized: my-project
-Path: /home/user/my-project
-Nodes indexed: 4,821
-Edges built:  18,302
-Duration: 8.3s
+Successfully initialized project at C:\app. Analysis engine is now active. Indexed: 98 files, 648 symbols, 1654 relationships.
 ```
 
 ---
@@ -499,7 +519,7 @@ Re-run the full 5-pass structural tagging algorithm over every indexed node. Thi
 
 **Parameters:** none
 
-**Returns:** Count of re-tagged nodes.
+**Returns:** A confirmation.
 
 **Example call:**
 
@@ -511,15 +531,7 @@ Tool: re_tag_project
 **Example output:**
 
 ```
-Re-tagging complete.
-Nodes re-tagged: 4,821
-Pass breakdown:
-  Pass 1 (layer inference):   2,341 nodes updated
-  Pass 2 (role assignment):   1,204 nodes updated
-  Pass 3 (domain grouping):     891 nodes updated
-  Pass 4 (trait detection):     312 nodes updated
-  Pass 5 (propagation):          73 nodes updated
-Duration: 2.1s
+Successfully re-tagged all nodes.
 ```
 
 ---
@@ -530,7 +542,7 @@ Walk the Git log for all indexed files and store the latest commits of each file
 
 **Parameters:** none
 
-**Returns:** Count of history entries added.
+**Returns:** A confirmation.
 
 **Example call:**
 
@@ -542,11 +554,7 @@ Tool: backfill_history
 **Example output:**
 
 ```
-Git history backfilled.
-Commits scanned: 1,842
-Symbol-commit mappings added: 23,409
-Churn metrics now available for: 3,201 symbols
-Duration: 14.7s
+Successfully backfilled Git history.
 ```
 
 ---
@@ -583,20 +591,10 @@ semantic: false
 
 **Example output:**
 
-```
-Found 3 results for "authenticate" (type: method):
-
-1. UserService.authenticate
-   Type: method | File: src/services/UserService.ts:42
-   Tags: layer:service, role:auth, domain:identity
-
-2. OAuthProvider.authenticate
-   Type: method | File: src/auth/OAuthProvider.ts:88
-   Tags: layer:service, domain:identity
-
-3. BasicAuthMiddleware.authenticate
-   Type: method | File: src/middleware/BasicAuth.ts:15
-   Tags: layer:api, role:middleware
+```json
+[
+{"qname":"c:/app/services/overlay.py#_load_font","type":"function","file":"C:\\app\\services\\overlay.py","signature":"_load_font(size: int)","tags":["layer:core","trait:internal"],"fan_in":13,"score":1}
+]
 ```
 
 ---
@@ -628,13 +626,10 @@ limit: 5
 
 **Example output:**
 
-```
-Symbols similar to UserService.authenticate (4):
-
-1. AdminService.authenticate    score: 0.91  src/services/AdminService.ts:51
-2. OAuthProvider.authenticate   score: 0.84  src/auth/OAuthProvider.ts:88
-3. LegacyAuth.verifyUser        score: 0.77  src/legacy/LegacyAuth.ts:203
-4. ApiKeyValidator.validate     score: 0.69  src/auth/ApiKeyValidator.ts:34
+```json
+[
+{"qname":"c:/app/services/latin_ocr.py#latinocr.detect","type":"function","file":"C:\\app\\services\\latin_ocr.py","signature":"detect(self, image)","fan_in":2,"score":0.84}
+]
 ```
 
 ---
@@ -665,28 +660,23 @@ summary_only: false
 **Example output:**
 
 ```
-Symbol: UserService.authenticate
-Type:   method
-File:   src/services/UserService.ts  (line 42)
-Tags:   layer:service · role:auth · domain:identity · trait:internal
+### Symbol: c:/app/services/ocr.py#ocrservice.detect
+- **Type**: function
+- **Signature**: detect(self, image: Image.Image, mode: str = "manga")
+- **Docstring**: Detect text regions and return bounding boxes.
+- **File**: C:\app\services\ocr.py (line 405-472)
+- **Structural Tags**: layer:core, role:service, trait:public
 
-Metrics:
-  LOC:         38
-  Cyclomatic:   7
-  Fan-in:       4  (callers)
-  Fan-out:      6  (callees)
+#### Historical Evidence (latest commits of the file; get_symbol_history has those of the symbol):
+- **[af035af]** feat(ocr): choose the device by engine (by Jane Dev)
 
-Recent commits (last 3):
-  a1b2c3d  2026-04-10  "fix: token expiry edge case in authenticate"
-  d4e5f6a  2026-03-28  "refactor: extract TokenValidator from authenticate"
-  b7c8d9e  2026-03-01  "feat: add MFA support to authenticate"
+#### Metrics:
+- LOC: 68, CC: 6
+- Static Coupling: Fan-in: 8, Fan-out: 3
 
-Source (lines 42–80):
-  async authenticate(credentials: Credentials): Promise<AuthResult> {
-    const user = await this.userRepo.findByEmail(credentials.email);
-    if (!user) throw new UnauthorizedError('User not found');
-    ...
-  }
+#### Source Code Snippet:
+    def detect(self, image: Image.Image, mode: str = "manga"):
+        ...
 ```
 
 ---
@@ -702,7 +692,7 @@ List the symbols that call a given symbol (one hop of incoming edges). For a met
 | `qualified_name` | string | required | The symbol whose callers you want |
 | `limit` | number | `100` | Maximum number of callers to return (at most `1000`); a note reports the total when more match |
 
-**Returns:** JSON array of `{ qname, line, via? }`. `line` is the call site; `via` names the interface or base method a dispatch caller calls.
+**Returns:** JSON array of `{ qname, line, via?, as_value? }`. `line` is the call site; `via` names the interface or base method a dispatch caller calls. `as_value` says that the function is not called there but handed over as a value.
 
 **Example call:**
 
@@ -715,8 +705,9 @@ qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 
 ```json
 [
-  { "qname": "/repo/src/backup.ts#Backup.run", "line": 18 },
-  { "qname": "/repo/src/store.ts#persist", "line": 10, "via": "/repo/src/repo.ts#Repo.save" }
+{"qname":"c:/app/backup.ts#backup.run","line":18},
+{"qname":"c:/app/store.ts#persist","line":10,"via":"c:/app/repo.ts#repo.save"},
+{"qname":"c:/app/routes.py#translate","line":92,"as_value":true}
 ]
 ```
 
@@ -744,15 +735,11 @@ qualified_name: "UserService.authenticate"
 
 **Example output:**
 
-```
-Callees of UserService.authenticate (6):
-
-1. UserRepository.findByEmail     src/repositories/UserRepository.ts:18
-2. PasswordHasher.verify          src/crypto/PasswordHasher.ts:35
-3. TokenValidator.validate        src/auth/TokenValidator.ts:12
-4. MfaService.check               src/auth/MfaService.ts:44
-5. AuditLogger.logAuthAttempt     src/audit/AuditLogger.ts:67
-6. EventBus.emit                  src/events/EventBus.ts:22
+```json
+[
+{"qname":"c:/app/services/ocr.py#ocrservice._get_easyocr","line":437},
+{"qname":"c:/app/services/ocr.py#textregion","line":465}
+]
 ```
 
 ---
@@ -926,10 +913,10 @@ Retrieve agent annotations for a symbol — or the most recent annotations acros
 **Example output:**
 
 ```
-Annotations for UserService.authenticate (2):
+## Annotations for `c:/app/services/ocr.py#ocrservice.detect`
 
-[gotcha]    Token TTL is read from env at call time, not cached.
-[decision]  MFA enforced here rather than in the controller so CLI clients are covered too.
+### [gotcha] by agent (2026-12-24)
+The first call loads the model and takes seconds.
 ```
 
 ---
@@ -958,11 +945,28 @@ Tool: get_architecture
 **Example output:**
 
 ```
-Declared architecture (cynapx.architecture.json):
-  Layers: api → service → db   (downward-only)
+# Architecture Intent
 
-Drift detected (1):
-  ✗ db/Database.ts imports service/UserService.ts  (upward dependency)
+## Declared Layers
+
+- **api** (`src/api/`): 17 node(s)
+- **data** (`src/data/`): 15 node(s)
+
+## Rules
+
+- **data must not call api**: `data` must NOT depend on `api`
+  - _Rationale_: Dependencies point inward.
+
+## Drift Report
+
+### Unmapped Layers
+All declared layers map to at least one node. ✅
+
+### Rule Health
+- ⚠️ **data must not call api** — violated (1 violation(s))
+
+### Emergent Patterns
+No undeclared emergent dependency patterns detected.
 ```
 
 ---
@@ -1000,24 +1004,21 @@ Tool: check_architecture_violations
 
 **Example output:**
 
-```
-Architecture violations found: 3
-
-[1] layer_violation
-    Source: UserRepository.sendWelcomeEmail  (layer:db)
-    Target: EmailService.send               (layer:service)
-    Message: db layer symbol calls service layer symbol — lower layer must not depend on higher layer
-
-[2] circular_dependency
-    Source: OrderService.create             (layer:service)
-    Target: OrderService.create             (layer:service)
-    Path:   OrderService.create → InventoryService.reserve → OrderService.confirm → OrderService.create
-    Message: Circular dependency cycle detected (length 3)
-
-[3] domain_violation
-    Source: PaymentGateway.charge           (domain:billing)
-    Target: UserService.getProfile          (domain:identity)
-    Message: Cross-domain direct call without an anti-corruption layer
+```json
+{
+  "declared": true,
+  "violations": [
+    {
+      "source": { "qualified_name": "c:/app/src/data/save.ts#save", "symbol_type": "function", "file_path": "C:\\app\\src\\data\\save.ts", "start_line": 3, "tags": ["trait:public"], "cyclomatic": 1, "loc": 1 },
+      "target": { "qualified_name": "c:/app/src/api/send.ts#send", "symbol_type": "function", "file_path": "C:\\app\\src\\api\\send.ts", "start_line": 1, "tags": ["layer:api"], "cyclomatic": 1, "loc": 1 },
+      "edge": { "from_id": 8, "to_id": 6, "edge_type": "calls", "dynamic": false, "call_site_line": 3 },
+      "policyId": "custom:data must not call api",
+      "description": "Custom rule violation \"data must not call api\": data -> api is not allowed",
+      "rationale": "Dependencies point inward."
+    }
+  ],
+  "customRulesLoaded": true
+}
 ```
 
 ---
@@ -1050,17 +1051,17 @@ violation: {
 
 **Example output:**
 
-```
-Strategy: Extract and invert dependency via domain event
-
-Steps:
-  1. Remove the direct call to EmailService.send from UserRepository.sendWelcomeEmail
-  2. Emit a UserCreated domain event from UserRepository instead
-  3. Create an EmailNotificationHandler in the service layer that subscribes to UserCreated
-  4. Register EmailNotificationHandler with the EventBus
-
-Effort: Medium (estimated 2–4 hours)
-Risk:   Low — no public API changes; event-driven decoupling is reversible
+```json
+{
+  "strategy": "Dependency Inversion via Interface/DTO",
+  "rationale": "Lower layers should not have knowledge of high-level API or Presentation layers.",
+  "steps": [
+    "1. Extract an interface for the required functionality in the Domain/Core layer.",
+    "2. Have the API layer implement this interface.",
+    "3. Use Dependency Injection to provide the implementation to the lower layer.",
+    "4. If transferring data, use simple Data Transfer Objects (DTO) defined in a common layer."
+  ]
+}
 ```
 
 ---
@@ -1090,25 +1091,16 @@ min_count: 5
 
 **Example output:**
 
-```
-Latent policies discovered (2):
-
-[POL-001] confidence: 0.94
-  Description: All layer:db symbols that call external systems do so exclusively via
-               symbols tagged role:gateway — no direct HTTP calls from db layer.
-  Examples:
-    • UserRepository → HttpGateway.get (not HttpClient.fetch)
-    • OrderRepository → HttpGateway.post
-    • ProductRepository → HttpGateway.put
-    (+ 8 more)
-
-[POL-002] confidence: 0.88
-  Description: Every domain:auth symbol exposes at most one public method.
-  Examples:
-    • TokenValidator (1 public method: validate)
-    • MfaService (1 public method: check)
-    • SessionManager (1 public method: refresh)
-    (+ 3 more)
+```json
+[
+  {
+    "fromTag": "layer:api",
+    "toTag": "layer:core",
+    "occurrence": 50,
+    "probability": 0.94,
+    "description": "Implicit Policy: Components tagged 'layer:api' consistently depend on 'layer:core' (94.0% of cases)."
+  }
+]
 ```
 
 ---
@@ -1180,7 +1172,7 @@ Rank the top symbols by a chosen complexity or coupling metric.
 | `threshold` | number | `0` | Only include symbols with a metric value above this threshold |
 | `limit` | number | `20` | Maximum number of symbols to return (at most `200`) |
 
-**Returns:** Top `limit` symbols sorted descending by the chosen metric.
+**Returns:** Top `limit` symbols of source code sorted descending by the chosen metric. Data files such as JSON, YAML and Markdown are left out.
 
 **Example call:**
 
@@ -1193,16 +1185,11 @@ threshold: 10
 **Example output:**
 
 ```
-Top hotspots by cyclomatic complexity (threshold: 10):
-
-Rank  Symbol                              CC   LOC  Fan-in  File
-───────────────────────────────────────────────────────────────────────────
- 1    OrderService.processCheckout        34   212     8    src/services/OrderService.ts:88
- 2    ReportGenerator.buildSummary        28   178     3    src/reports/ReportGenerator.ts:44
- 3    RulesEngine.evaluate                24   156    12    src/rules/RulesEngine.ts:201
- 4    MigrationRunner.run                 19   134     1    src/db/MigrationRunner.ts:67
- 5    PaymentGateway.charge               17    98     5    src/gateway/PaymentGateway.ts:33
-(+ 15 more above threshold 10)
+[
+{"qualified_name":"c:/app/hub.py#run","symbol_type":"function","cyclomatic":188},
+{"qualified_name":"c:/app/dashboard.py#render_html","symbol_type":"function","cyclomatic":115}
+]
+Showing the top 2 of 913. Raise limit (at most 200) or threshold to see others.
 ```
 
 ---
@@ -1294,7 +1281,7 @@ Generate a risk-aware, step-by-step refactoring proposal for a symbol, taking it
 |------|------|-------------|
 | `qualified_name` | string | The symbol to refactor |
 
-**Returns:** Proposal with suggested split points, estimated risk, and ordered steps.
+**Returns:** `{ symbol, risk, impactedNodeCount, reasons[], steps[] }`. The steps are general advice by risk level, not an analysis of the code.
 
 **Example call:**
 
@@ -1305,30 +1292,23 @@ qualified_name: "OrderService.processCheckout"
 
 **Example output:**
 
-```
-Refactoring Proposal: OrderService.processCheckout (CC=34, risk=87)
-
-Suggested split points:
-  1. Extract validateCart(cart: Cart): ValidationResult
-     — Lines 90–118: 7 independent validation branches
-  2. Extract applyDiscounts(cart: Cart, user: User): Cart
-     — Lines 119–154: discount logic with no side effects
-  3. Extract reserveInventory(items: LineItem[]): Promise<ReservationResult>
-     — Lines 155–189: calls InventoryService (can be async/queued)
-  4. Extract chargePayment(total: Money, method: PaymentMethod): Promise<Receipt>
-     — Lines 190–234: delegates entirely to PaymentGateway
-
-Estimated risk: Medium
-  — 8 callers affected; ensure all pass through a facade method
-    that delegates to the new sub-methods for a zero-diff refactor
-
-Ordered steps:
-  1. Write characterization tests covering processCheckout current behavior (2 tests missing)
-  2. Extract validateCart → run tests green
-  3. Extract applyDiscounts → run tests green
-  4. Extract reserveInventory → run tests green
-  5. Extract chargePayment → run tests green
-  6. Rename processCheckout → orchestrateCheckout and update 8 callers
+```json
+{
+  "symbol": "c:/app/services/ocr.py#ocrservice.detect",
+  "risk": "HIGH",
+  "impactedNodeCount": 51,
+  "reasons": [
+    "Broad impact: 51 symbols are transitively affected.",
+    "Core layer symbol: Fundamental logic component."
+  ],
+  "steps": [
+    "1. [Investigation] Review the detailed impact map for c:/app/services/ocr.py#ocrservice.detect.",
+    "2. [Abstraction] Introduce an interface or abstract class to decouple c:/app/services/ocr.py#ocrservice.detect from its callers.",
+    "3. [Incremental] Apply changes using the \"Branch by Abstraction\" pattern.",
+    "4. [Verification] Run full integration tests, focusing on: c:/app/routes.py#translate.",
+    "5. [Cleanup] Update documentation and historical context via 'backfill_history'."
+  ]
+}
 ```
 
 ---
@@ -1403,7 +1383,7 @@ Verify that the knowledge graph reflects the current state of the files on disk 
 | `repair` | boolean | `false` | Automatically repair any detected inconsistencies |
 | `force` | boolean | `false` | Force a full re-scan even if file checksums match |
 
-**Returns:** Consistency report listing pass/fail for each check, plus any repaired items.
+**Returns:** `{ totalFiles, missingFiles[], outdatedFiles[], orphanedNodes[] }`: files on disk that are not in the index, files that changed since, and files in the index that are gone. With `repair: true` these have been repaired.
 
 **Example call:**
 
@@ -1415,22 +1395,13 @@ force: false
 
 **Example output:**
 
-```
-Consistency check complete.
-
-Checks:
-  [PASS] Registry entry matches current path
-  [PASS] SQLite schema version: v2
-  [WARN] 3 stale nodes found (files deleted from disk)   → repaired
-  [WARN] 1 file modified since last index                → repaired (incremental re-index)
-  [PASS] Edge referential integrity
-  [PASS] Git HEAD matches backfilled history tip
-
-Repaired:
-  - Removed 3 stale nodes for deleted files
-  - Re-indexed: src/services/NewFeature.ts (modified 2026-04-17)
-
-Graph is now consistent.
+```json
+{
+  "totalFiles": 78,
+  "missingFiles": [],
+  "outdatedFiles": ["C:\\app\\services\\ocr.py"],
+  "orphanedNodes": []
+}
 ```
 
 ---

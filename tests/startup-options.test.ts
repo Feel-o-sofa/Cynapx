@@ -207,9 +207,28 @@ describe('projects without commits', () => {
         expect(state(dir).version).toBe(getVersion());
     });
 
-    it('starts in a folder without git, and says why nothing is indexed', async () => {
-        const server = await run(['--path', folder('a', { 'a.py': 'x = 1\n' }), '--no-watch']);
-        expect(server.stderr).toContain('Index not updated');
+    it('indexes a folder without git from disk, and sees what changed while it was off', async () => {
+        const dir = folder('a', { 'util.py': 'def helper():\n    return 1\n', '.gitignore': 'out\n' });
+        for (const ignored of ['out', 'node_modules']) {
+            fs.mkdirSync(path.join(dir, ignored));
+            fs.writeFileSync(path.join(dir, ignored, 'skip.py'), 'def skipped():\n    return 1\n');
+        }
+        const names = () => withDb(dir, db => (db.prepare("SELECT symbol_name AS s FROM nodes WHERE symbol_type = 'function' ORDER BY s").all() as { s: string }[]).map(r => r.s));
+        const server = await run(['--path', dir, '--no-watch']);
+        expect(server.stderr).toContain('not in a git repository');
+        expect(server.stderr).not.toContain('Index not updated');
+        expect(names()).toEqual(['helper']);
+        fs.writeFileSync(path.join(dir, 'main.py'), 'def run():\n    return 2\n');
+        await run(['--path', dir, '--no-watch'], async s => {
+            expect(await s.call('initialize_project', { mode: 'current', path: dir })).toMatch(/Indexed: 2 files, 2 symbols/);
+        });
+        expect(names()).toEqual(['helper', 'run']);
+    });
+
+    it('says so when there is nothing to index', async () => {
+        await run(['--path', gitProject('a'), '--no-watch'], async s => {
+            expect(await s.call('initialize_project', { mode: 'current', path: folder('empty') })).toContain('The index is empty');
+        });
     });
 });
 

@@ -6,6 +6,16 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — every tool run and compared with the guide (phase 78)
+
+- **A folder outside git**: `syncWithGit` refused, only stderr said so, and `initialize_project` reported success. The start now uses
+  `ConsistencyChecker.validate` for a project that has no `.git` above it and that git never indexed (`last_indexed_commit` is
+  empty). An index made with git whose `.git` is gone is still kept as it is, not replaced from disk.
+- **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when
+  a format changes. `propose_refactor` gives general advice by risk level, and the guide says so now.
+
+---
+
 ## 2026-12-25 — search by the words of a question, shorter answers (phases 76, 77)
 
 - **Measured, not guessed**: a commit's subject is the question, a function that still has lines of the commit (`git blame`) is the

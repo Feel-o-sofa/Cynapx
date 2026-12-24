@@ -31,7 +31,7 @@ const DEAD_CODE_SYMBOL_TYPES = ['function', 'method'];
  * as a CI job under `function`, but nothing calls those, so call fan-in cannot
  * judge them.
  */
-const DEAD_CODE_DATA_LANGUAGES = ['yaml', 'json', 'markdown', 'config', 'toml', 'xml'];
+export const DATA_LANGUAGES = ['yaml', 'json', 'markdown', 'config', 'toml', 'xml'];
 
 /**
  * What find_dead_code can judge: a named function or method in a code file.
@@ -40,7 +40,7 @@ const DEAD_CODE_DATA_LANGUAGES = ['yaml', 'json', 'markdown', 'config', 'toml', 
  */
 const DEAD_CODE_ANALYZABLE = `
     n.symbol_type IN (${DEAD_CODE_SYMBOL_TYPES.map(t => `'${t}'`).join(', ')})
-    AND n.language NOT IN (${DEAD_CODE_DATA_LANGUAGES.map(l => `'${l}'`).join(', ')})
+    AND n.language NOT IN (${DATA_LANGUAGES.map(l => `'${l}'`).join(', ')})
     AND n.qualified_name NOT LIKE '%#'
     AND n.qualified_name NOT LIKE '%#default'`;
 

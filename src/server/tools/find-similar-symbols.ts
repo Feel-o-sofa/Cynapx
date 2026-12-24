@@ -29,7 +29,7 @@ export const findSimilarSymbolsHandler: ToolHandler = {
         const limit = Math.max(1, Math.min(100, rawLimit));
 
         // Look up the query node
-        const node = ctx.graphEngine.nodeRepo.getNodeByQualifiedName(args.qualified_name);
+        const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node || node.id === undefined || node.id === null) {
             return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         }
