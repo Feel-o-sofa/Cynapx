@@ -136,7 +136,6 @@ function likeAll(column: string, terms: string[]): { sql: string; params: string
 const IN_TESTS = /\/(tests?|fixtures?|examples?)\//i;
 const mentionsTests = (terms: string[]) => terms.some(t => t.startsWith('test') || t.startsWith('fixture') || t.startsWith('example'));
 
-/** One search: the candidates found so far and the tiers that add to them. */
 /**
  * After the first section of a document, sections and code take turns. A section holds 1,300 letters where a
  * docstring holds 60, so almost any word is in one, and a row of them hid the code. Counting a word less in a
@@ -157,6 +156,7 @@ function codeAmongSections(rows: NodeRow[]): NodeRow[] {
     return out;
 }
 
+/** One search: the candidates found so far and the tiers that add to them. */
 class SymbolSearch {
     private readonly found = new Map<number, { row: NodeRow; order: number; fromDoc: boolean }>();
     private readonly editDistance = new Map<number, number>();
