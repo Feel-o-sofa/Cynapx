@@ -10,28 +10,25 @@ import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { directChildrenOfType, inferProdFilePath, truncate } from './test-spec-helpers';
 import { toCanonical } from '../../utils/paths';
+import { fileStamp } from '../../utils/file-stamp';
 
-/** What was read from a go.mod, or a package directory's non-test .go files, while its modification time stays the same. */
-const goModCache = new Map<string, { mtimeMs: number; modulePath: string | undefined }>();
-const goPackageFilesCache = new Map<string, { mtimeMs: number; files: string[] }>();
-
-function mtimeOf(target: string): number | undefined {
-    try { return fs.statSync(target).mtimeMs; } catch { return undefined; }
-}
+/** What was read from a go.mod, or a package directory's non-test .go files, while its stamp stays the same. */
+const goModCache = new Map<string, { stamp: string; modulePath: string | undefined }>();
+const goPackageFilesCache = new Map<string, { stamp: string; files: string[] }>();
 
 /** Walk up from `dir` to find the nearest go.mod and read its module path. */
 function findGoModule(dir: string): { modulePath: string; moduleDir: string } | null {
     for (;;) {
         const file = path.join(dir, 'go.mod');
-        const mtimeMs = mtimeOf(file);
-        if (mtimeMs !== undefined) {
+        const stamp = fileStamp(file);
+        if (stamp !== undefined) {
             let entry = goModCache.get(file);
-            if (entry?.mtimeMs !== mtimeMs) {
+            if (entry?.stamp !== stamp) {
                 let modulePath: string | undefined;
                 try {
                     modulePath = fs.readFileSync(file, 'utf8').match(/^\s*module\s+(\S+)/m)?.[1];
                 } catch { /* unreadable: no module */ }
-                goModCache.set(file, entry = { mtimeMs, modulePath });
+                goModCache.set(file, entry = { stamp, modulePath });
             }
             return entry!.modulePath ? { modulePath: entry!.modulePath, moduleDir: dir } : null;
         }
@@ -43,17 +40,17 @@ function findGoModule(dir: string): { modulePath: string; moduleDir: string } | 
 
 /** Non-test .go files directly inside a package directory. */
 function listGoPackageFiles(pkgDir: string): string[] {
-    const mtimeMs = mtimeOf(pkgDir);
-    if (mtimeMs === undefined) return [];
+    const stamp = fileStamp(pkgDir);
+    if (stamp === undefined) return [];
     const cached = goPackageFilesCache.get(pkgDir);
-    if (cached?.mtimeMs === mtimeMs) return cached.files;
+    if (cached?.stamp === stamp) return cached.files;
     let files: string[] = [];
     try {
         files = fs.readdirSync(pkgDir)
             .filter(f => f.endsWith('.go') && !f.endsWith('_test.go'))
             .map(f => path.join(pkgDir, f));
     } catch { /* not a directory, or unreadable */ }
-    goPackageFilesCache.set(pkgDir, { mtimeMs, files });
+    goPackageFilesCache.set(pkgDir, { stamp, files });
     return files;
 }
 

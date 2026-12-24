@@ -5,11 +5,12 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileStamp } from '../../utils/file-stamp';
 
 const PACKAGE = /^\s*package\s+([\w.]+)/m;
 
-/** The names in a folder, read again when its modification time differs. */
-const listings = new Map<string, { mtimeMs: number; names: Set<string> }>();
+/** The names in a folder, read again when its stamp differs. */
+const listings = new Map<string, { stamp: string; names: Set<string> }>();
 
 /**
  * The names in a folder; none when there is no such folder. Most imports name a library, and
@@ -17,14 +18,13 @@ const listings = new Map<string, { mtimeMs: number; names: Set<string> }>();
  * parse time of a Java project.
  */
 function namesIn(dir: string): ReadonlySet<string> {
-    let mtimeMs: number | undefined;
-    try { mtimeMs = fs.statSync(dir, { throwIfNoEntry: false })?.mtimeMs; } catch { /* unreadable */ }
-    if (mtimeMs === undefined) { listings.delete(dir); return new Set(); }
+    const stamp = fileStamp(dir);
+    if (stamp === undefined) { listings.delete(dir); return new Set(); }
     let entry = listings.get(dir);
-    if (entry?.mtimeMs !== mtimeMs) {
+    if (entry?.stamp !== stamp) {
         let names: string[] = [];
         try { names = fs.readdirSync(dir); } catch { /* not a folder, or unreadable */ }
-        listings.set(dir, entry = { mtimeMs, names: new Set(names) });
+        listings.set(dir, entry = { stamp, names: new Set(names) });
     }
     return entry!.names;
 }
