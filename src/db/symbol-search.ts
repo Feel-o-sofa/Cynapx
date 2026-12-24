@@ -101,10 +101,15 @@ function likeAll(column: string, terms: string[]): { sql: string; params: string
     };
 }
 
+const IN_TESTS = /\/(tests?|fixtures?|examples?)\//i;
+const mentionsTests = (terms: string[]) => terms.some(t => t.startsWith('test') || t.startsWith('fixture') || t.startsWith('example'));
+
 /** One search: the candidates found so far and the tiers that add to them. */
 class SymbolSearch {
     private readonly found = new Map<number, { row: NodeRow; order: number; fromDoc: boolean }>();
     private readonly editDistance = new Map<number, number>();
+    /** Rows that have only some of the words. */
+    private readonly partial = new Set<number>();
     private readonly where: string;
     private readonly params: unknown[];
     private readonly fetchCap: number;
@@ -208,6 +213,35 @@ class SymbolSearch {
         this.addFts(terms, 'or');
     }
 
+    /** A symbol of the program itself, not a file or a test (unless the query asks for tests). */
+    private isProgram(row: NodeRow, terms: string[]): boolean {
+        return row.symbol_type !== 'file' && (mentionsTests(terms) || !IN_TESTS.test(String(row.qualified_name)));
+    }
+
+    /** Whether the name of a symbol of the program has the query, whole or word by word. */
+    answered(terms: string[]): boolean {
+        const { joined } = this.parsed;
+        return [...this.found.values()].some(({ row }) => {
+            const name = nameOf(row);
+            return this.isProgram(row, terms) && ((joined !== '' && name.includes(joined)) || terms.every(t => name.includes(t)));
+        });
+    }
+
+    /**
+     * "send message to agent" has all its words in one test only; the function is `send`.
+     * Symbols with some of the words follow those of the program with all of them.
+     */
+    addPartial(terms: string[]): void {
+        this.addDocstring(terms); // passed over when the name of a test had the words
+        const before = new Set(this.found.keys());
+        const names = terms.filter(t => t.length > 2);
+        if (names.length > 0) {
+            this.add(this.rows(`SELECT n.* FROM nodes n WHERE n.symbol_name COLLATE NOCASE IN (${names.map(() => '?').join(',')}) ${this.where} LIMIT 50`, ...names, ...this.params));
+        }
+        this.addFts(terms, 'or');
+        for (const id of this.found.keys()) if (!before.has(id)) this.partial.add(id);
+    }
+
     /** The query text itself, for a query with no letter or digit ("%", "==", "$"). */
     gatherLiteral(text: string): void {
         this.add(this.rows(
@@ -259,7 +293,7 @@ class SymbolSearch {
         for (const t of top) this.editDistance.set(t.id, t.d);
     }
 
-    private score(row: NodeRow, order: number, fromDoc: boolean, terms: string[], mentionsTests: boolean): number {
+    private score(row: NodeRow, order: number, fromDoc: boolean, terms: string[], testsAsked: boolean): number {
         const { joined, pathKey } = this.parsed;
         const qn = String(row.qualified_name).toLowerCase();
         const name = nameOf(row);
@@ -284,7 +318,8 @@ class SymbolSearch {
         const type = String(row.symbol_type);
         if (type === 'class' || type === 'interface' || type === 'function' || type === 'method') s += 6;
         else if (type !== 'file') s -= 4;
-        if (!mentionsTests && /\/(tests?|fixtures?|examples?)\//.test(qn)) s -= 12;
+        if (!testsAsked && IN_TESTS.test(qn)) s -= 12;
+        if (this.partial.has(row.id as number)) s += (terms.includes(last) ? 14 : 0) - 20;
         if (fromDoc) s += 10;
         const d = this.editDistance.get(row.id as number);
         if (d !== undefined) s += 80 - 20 * d;
@@ -293,10 +328,13 @@ class SymbolSearch {
     }
 
     ranked(terms: string[]): NodeRow[] {
-        const mentionsTests = terms.some(t => t.startsWith('test') || t.startsWith('fixture') || t.startsWith('example'));
+        const testsAsked = mentionsTests(terms);
         return [...this.found.values()]
-            .map(({ row, order, fromDoc }) => ({ row, s: this.score(row, order, fromDoc, terms, mentionsTests) }))
-            .sort((a, b) => b.s - a.s)
+            .map(({ row, order, fromDoc }) => ({
+                row, s: this.score(row, order, fromDoc, terms, testsAsked),
+                first: this.partial.size > 0 && !this.partial.has(row.id as number) && this.isProgram(row, terms),
+            }))
+            .sort((a, b) => Number(b.first) - Number(a.first) || b.s - a.s)
             .slice(0, this.limit)
             .map(x => x.row);
     }
@@ -328,5 +366,6 @@ export function searchSymbolRows(db: Database, query: string, limit: number, fil
     }
     if (search.size === 0) search.gatherNearest();
     if (search.size === 0 && terms.length > 1) search.gatherAny(terms);
+    else if (terms.length > 1 && !/[/#]/.test(parsed.pathKey) && !search.answered(terms)) search.addPartial(terms);
     return search.ranked(terms);
 }

@@ -51,6 +51,9 @@ beforeAll(() => {
     add('src/indexer/language-registry.ts#languageregistry', 'class');
     for (let i = 0; i < 12; i++) add(`src/misc/registry${i}.ts#registry${i}`, 'function', { fan_in: 50 });
     add('src/misc/odd.ts#100%', 'function');
+    add('src/mail/post.ts#deliver', 'function', { fan_in: 3 });
+    add('src/mail/post.ts#inherit', 'function', { docstring: 'Lets one deliver what another left, a letter for the neighbour.' });
+    add('tests/post.test.ts#testdeliverlettertoneighbour', 'function');
     add('src/misc/odd.ts#a_b', 'function');
     add('src/misc/odd.ts#axb', 'function');
 });
@@ -72,6 +75,14 @@ describe('search_symbols keyword search', () => {
         expect(top('get_node_by_id')[0]).toBe('src/graph/graph-engine.ts#graphengine.getnodebyid');
         expect(top('GraphEngine.traverse()')[0]).toBe('src/graph/graph-engine.ts#graphengine.traverse');
         expect(top('calculateChecksum(filePath)')[0]).toBe('src/utils/checksum.ts#calculatechecksum');
+    });
+
+    it('goes on to symbols with some of the words when only a test or a description has all', () => {
+        const found = top('deliver letter to neighbour');
+        expect(found[0]).toBe('src/mail/post.ts#inherit');
+        expect(found.slice(1, 3).sort()).toEqual(['src/mail/post.ts#deliver', 'tests/post.test.ts#testdeliverlettertoneighbour']);
+        // A name with every word answers the question: nothing is added.
+        expect(top('calculate file checksum')).toEqual(['src/utils/checksum.ts#calculatefilechecksum']);
     });
 
     it('finds a file by a path in either slash style, and a symbol in it', () => {
