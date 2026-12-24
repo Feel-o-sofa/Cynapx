@@ -250,15 +250,27 @@ export function mainDeclaration(node: ts.Node): ts.ConstructorDeclaration | ts.A
         const all = node.parent.members.filter(ts.isConstructorDeclaration);
         return all.find(c => c.body) ?? all[0];
     }
-    return ts.isAccessor(node) ? accessorPair(node)[0] : undefined;
+    return ts.isAccessor(node) && isMemberOfSymbol(node) ? accessorPair(node)[0] : undefined;
 }
 
-/** The getter and the setter of the property an accessor belongs to, the getter first. */
+/** Whether an accessor belongs to something with a name: a class, an interface, or an object that others reach (see functionOwner). */
+function isMemberOfSymbol(node: ts.AccessorDeclaration): boolean {
+    const parent: ts.Node = node.parent;
+    if (ts.isClassDeclaration(parent) || ts.isInterfaceDeclaration(parent)) return true;
+    return ts.isObjectLiteralExpression(parent) && (isModuleObject(parent) || isReturnedObject(parent)) && !inAnonymousFunction(parent);
+}
+
+/** The members next to an accessor, itself included. */
+function membersAround(node: ts.AccessorDeclaration): readonly ts.Node[] {
+    const parent: ts.Node = node.parent;
+    if (ts.isObjectLiteralExpression(parent)) return parent.properties;
+    return ts.isClassLike(parent) || ts.isInterfaceDeclaration(parent) || ts.isTypeLiteralNode(parent) ? parent.members.filter(m => !ts.isSemicolonClassElement(m)) : [node];
+}
+
+/** The getter and the setter of the property an accessor belongs to, the getter first. A static one of the same name has the same name in the graph. */
 export function accessorPair(node: ts.AccessorDeclaration): ts.AccessorDeclaration[] {
-    const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node.parent) ? node.parent.properties
-        : ts.isClassLike(node.parent) || ts.isInterfaceDeclaration(node.parent) || ts.isTypeLiteralNode(node.parent) ? node.parent.members : [node];
-    const name = nameText(node.name), isStatic = hasStatic(node);
-    const same = members.filter((m): m is ts.AccessorDeclaration => ts.isAccessor(m) && nameText(m.name) === name && hasStatic(m) === isStatic);
+    const name = nameText(node.name);
+    const same = membersAround(node).filter((m): m is ts.AccessorDeclaration => ts.isAccessor(m) && nameText(m.name) === name);
     return [...same.filter(ts.isGetAccessorDeclaration).slice(0, 1), ...same.filter(ts.isSetAccessorDeclaration).slice(0, 1)];
 }
 
@@ -269,13 +281,9 @@ export function accessorPair(node: ts.AccessorDeclaration): ts.AccessorDeclarati
  */
 export function declaredRange(node: ts.Node): [ts.Node, ts.Node] {
     if (!ts.isAccessor(node)) return [node, node];
-    const pair = accessorPair(node).sort((a, b) => a.pos - b.pos);
-    return pair.length === 2 && pair[0].end === pair[1].pos ? [pair[0], pair[1]]
-        : pair.length === 2 && ts.isObjectLiteralExpression(node.parent) && pair[1].pos - pair[0].end === 1 ? [pair[0], pair[1]]
-        : [node, node];
+    const members = membersAround(node), pair = accessorPair(node).sort((a, b) => a.pos - b.pos);
+    return pair.length === 2 && members.indexOf(pair[1]) - members.indexOf(pair[0]) === 1 ? [pair[0], pair[1]] : [node, node];
 }
-
-const hasStatic = (node: ts.AccessorDeclaration) => !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
 
 function holdsFunction(member: ts.ObjectLiteralElementLike): boolean {
     if (ts.isMethodDeclaration(member) || ts.isAccessor(member)) return true;

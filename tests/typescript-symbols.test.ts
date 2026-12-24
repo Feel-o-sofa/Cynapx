@@ -244,6 +244,31 @@ describe('getters and setters', () => {
         expect(size.end_line).toBe(size.start_line);
     });
 
+    it('of something without a name belong to what is around it', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() { return 1; }
+            function each(f: () => void) { f(); }
+            each(() => { const o = { get val() { return x(); } }; });
+            each(() => { const o = { get val() { return x(); } }; });
+            function pair() { return [{ get at() { return x(); } }, { get at() { return x(); } }]; }
+            function make() { return class { get at() { return x(); } }; }
+            type Typed = { get at(): number };
+            const store = { get at() { return x(); } };
+            function view() { return { get at() { return x(); } }; }
+            class Both { static get n() { return x(); } get n() { return x(); } }
+            class Semi { get n() { return 1; };
+                set n(v) {} }
+            store.at;
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'function #each', 'function #pair', 'function #make', 'method #store.at',
+            'function #view', 'method #view.at', 'class #both', 'method #both.n', 'class #semi', 'method #semi.n']);
+        expect(g.calls.filter(c => c.endsWith('#x'))).toEqual(['file -> #x', 'file -> #x', '#pair -> #x', '#pair -> #x', '#make -> #x',
+            '#store.at -> #x', '#view.at -> #x', '#both.n -> #x', '#both.n -> #x']);
+        expect(g.calls).toContain('file -> #store.at');
+        const semi = g.node('#semi.n')!;
+        expect(semi.end_line - semi.start_line).toBe(1);
+    });
+
     it('of a library are not symbols of the project', async () => {
         const g = await parse({ 'a.ts': 'function n(m: Map<string, string>) { return m.size; }\n' });
         expect(g.calls).toEqual([]);
