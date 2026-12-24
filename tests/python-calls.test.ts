@@ -624,3 +624,38 @@ describe('the type of a local variable, with functions inside functions', () => 
         expect(await runs(body, from)).toEqual(expected);
     });
 });
+
+describe('Python types as current code writes them', () => {
+    const base = 'from typing import Annotated, ClassVar, Optional, Union, Any\n\nclass Base:\n    def run(self): pass\n    def copy(self) -> "Base": return self\n\nclass Other:\n    def run(self): pass\n\ndef mk() -> Base | None: pass\nasync def amk() -> Optional["Base"]: pass\n\n';
+    const to = async (body: string) => (await calls({ 'm.py': base + body })).filter(e => /^m\.py#(go|h\.go) -> .*\.run$/.test(e)).map(e => e.split('#').pop());
+    it.each([
+        ['X | None', 'def go(x: Base | None): x.run()\n'], ['None | X in quotes', 'def go(x: "None | Base"): x.run()\n'],
+        ['Optional of a quoted name', 'def go(x: Optional["Base"]): x.run()\n'], ['Union with None', 'def go(x: Union[Base, None] = None): x.run()\n'],
+        ['Annotated', 'def go(x: Annotated[Base, "doc"]): x.run()\n'], ['an annotated local', 'def go():\n    x: Base | None = load()\n    x.run()\n'],
+        ['a returned X | None', 'def go():\n    x = mk()\n    x.run()\n'], ['a walrus', 'def go():\n    if (x := mk()): x.run()\n'],
+        ['await', 'async def go():\n    x = await amk()\n    x.run()\n'], ['one or None', 'def go(on):\n    x = Base() if on else None\n    x.run()\n'],
+        ['a default', 'def go(x: Base | None = None):\n    y = x or Base()\n    y.run()\n'], ['a method of a parameter', 'def go(x: Base):\n    x = x.copy()\n    x.run()\n'],
+        ['a comprehension', 'def go(xs: list[Base]):\n    return [x.run() for x in xs]\n'], ['enumerate', 'def go(xs: list[Base]):\n    for i, x in enumerate(xs): x.run()\n'],
+        ['values of a dict', 'def go(xs: dict[str, Base]):\n    for x in xs.values(): x.run()\n'], ['items of a dict', 'def go(xs: dict[str, Base]):\n    for k, x in xs.items(): x.run()\n'],
+        ['a dict by key', 'def go(xs: dict[str, Base]):\n    xs["a"].run()\n'], ['a field in the class body', 'class H:\n    f: Base | None = None\n    def go(self): self.f.run()\n'],
+        ['an annotated attribute', 'class H:\n    def __init__(self):\n        self.f: Base | None = None\n    def go(self): self.f.run()\n'],
+        ['a list attribute', 'class H:\n    def __init__(self, fs: list[Base]):\n        self.fs = fs\n    def go(self):\n        for f in self.fs: f.run()\n'],
+        ['a loop, whatever the name is afterwards', 'def go(xs: list[Base]):\n    for x in xs:\n        x.run()\n    x = Other()\n'],
+        ['a parameter given a new value', 'def go(x: Other | None = None):\n    x = Base()\n    x.run()\n'],
+    ])('%s', async (_name, body) => { expect(await to(body)).toEqual(['base.run']); });
+
+    it.each([
+        ['a choice of two types', 'def go(x: Base | Other): x.run()\n'], ['Any', 'def go(x: Any): x.run()\n'],
+        ['one or the other', 'def go(on):\n    x = Base() if on else Other()\n    x.run()\n'], ['the keys of a dict', 'def go(xs: dict[str, Base]):\n    for x in xs: x.run()\n'],
+        ['a lambda of that name', 'def go(x: Base):\n    return lambda x: x.run()\n'], ['a loop that gives it another value', 'def go(xs: list[Base], y):\n    for x in xs:\n        x = y\n        x.run()\n        x = Other()\n'],
+        ['a comprehension over something unknown', 'def go(x: Base, ys):\n    return [x.run() for x in ys]\n'],
+    ])('gives no edge for %s', async (_name, body) => { expect(await to(body)).toEqual([]); });
+
+    it('takes a class with a leading underscore for a class, and a constant for its value', async () => {
+        const out = await calls({
+            'p.py': 'class _Base:\n    def run(self): pass\n\nclass _Kid(_Base):\n    def a(self): super().run()\n    def b(self): super(_Kid, self).run()\n    def c(self): _Base.run(self)\n\ndef d(x: _Base): x.run()\ndef e() -> _Base: return _Base()\ndef f(): e().run()\n\nCACHE = _Base()\n_CACHE = _Base()\ndef g(): CACHE.run()\ndef h(): _CACHE.run()\n',
+            'q.py': 'import p\nfrom p import CACHE\ndef i(): CACHE.run()\ndef j(): p._Base.run(None)\n',
+        });
+        expect(out.filter(e => e.endsWith('-> p.py#_base.run')).map(e => e.split(' ')[0].split('#')[1])).toEqual(['_kid.a', '_kid.b', '_kid.c', 'd', 'f', 'g', 'h', 'i', 'j']);
+    });
+});

@@ -9,6 +9,7 @@ import { CodeNode, SymbolType, Visibility } from '../types';
 import * as fs from 'fs';
 import * as path from 'path';
 import { calculateChecksum } from '../utils/checksum';
+import { splitTopLevel, withoutNone } from './optional-type';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
 import { isConstructorName } from '../utils/symbol-names';
@@ -208,7 +209,7 @@ export function typeParameterBounds(defNode: Parser.SyntaxNode): Map<string, str
  * Go map's value type `map[string]*Client`.
  */
 export function elementType(raw: string): string | undefined {
-    const t = raw.trim().replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '');
+    const t = withoutNone(raw).replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '');
     const goMap = /^map\[[^\]]*\]\s*(.+)$/s.exec(t);
     if (goMap) return namedType(goMap[1]);
     const goSlice = /^\[\d*\]\s*(.+)$/s.exec(t);
@@ -217,6 +218,14 @@ export function elementType(raw: string): string | undefined {
     if (rustSlice) return namedType(rustSlice[1]);
     const generic = /^(?:[\w.]+(?:\.|::))?(?:list|List|set|Set|frozenset|FrozenSet|Sequence|MutableSequence|Iterable|Iterator|Collection|Vec|VecDeque|HashSet|BTreeSet|ArrayList|LinkedList|Deque|tuple|Tuple|IEnumerable|IList|ICollection|IReadOnlyList|MutableList|Array|vector|deque|unordered_set|multiset|array|span|initializer_list)\s*[\[<]\s*([^,\]>]+)/s.exec(t);
     return generic ? namedType(generic[1].trim()) : undefined;
+}
+
+/** The type of a map's values: `dict[str, Repo]`, `Map<String, Client>`, `Dictionary<int, Client>`. */
+export function mapValueType(raw: string): string | undefined {
+    const t = withoutNone(raw).replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '');
+    const map = /^(?:[\w.]+(?:\.|::))?(?:dict|Dict|defaultdict|DefaultDict|OrderedDict|Mapping|MutableMapping|Map|MutableMap|HashMap|LinkedHashMap|TreeMap|SortedMap|ConcurrentHashMap|ConcurrentMap|BTreeMap|Dictionary|IDictionary|IReadOnlyDictionary|ConcurrentDictionary|SortedDictionary)\s*[\[<](.+)[\]>]$/s.exec(t);
+    const args = map ? splitTopLevel(map[1], ',') : [];
+    return args.length === 2 ? pythonType(args[1]) : undefined;
 }
 
 const OWN_SCOPE = new Set(['function_definition', 'class_definition', 'function_item']);
@@ -249,6 +258,44 @@ function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNod
     });
 }
 
+type FieldRawType = (access: Parser.SyntaxNode) => string | undefined;
+
+/**
+ * What the loops of a definition yield, over a parameter, a local collection, or a field of the
+ * caller's own type. Python: also over `xs.values()`, `sorted(xs)` and the like.
+ */
+function loopsOf(defNode: Parser.SyntaxNode, fieldRawType?: FieldRawType) {
+    const paramRaw = parameterRawTypes(defNode);
+    const localRaw = localRawTypes(defNode);
+    const rawOf = (n: Parser.SyntaxNode | null | undefined) => !n ? undefined : /identifier$/.test(n.type) ? paramRaw.get(n.text) ?? localRaw.get(n.text) : fieldRawType?.(n);
+    const argumentsOf = (call: Parser.SyntaxNode) => call.childForFieldName('arguments')?.namedChildren ?? [];
+    /** The value type of the map in `m.values()` / `m.items()`. */
+    const valuesOf = (call: Parser.SyntaxNode, method: string) => {
+        const fn = call.childForFieldName('function');
+        if (fn?.type !== 'attribute' || fn.childForFieldName('attribute')?.text !== method || argumentsOf(call).length > 0) return undefined;
+        const raw = rawOf(fn.childForFieldName('object'));
+        return raw ? mapValueType(raw) : undefined;
+    };
+    const elementOf = (iterable: Parser.SyntaxNode | null | undefined): string | undefined => {
+        if (!iterable) return undefined;
+        if (iterable.type === 'reference_expression') return elementOf(iterable.childForFieldName('value') ?? iterable.namedChildren[0]); // Rust `&xs`
+        if (iterable.type === 'call') { // Python
+            return /^(?:sorted|reversed|list|tuple|set|iter)$/.test(iterable.childForFieldName('function')?.text ?? '')
+                ? elementOf(argumentsOf(iterable)[0]) : valuesOf(iterable, 'values');
+        }
+        const raw = rawOf(iterable);
+        return raw ? elementType(raw) : undefined;
+    };
+    /** Python `for x in xs`, `for i, x in enumerate(xs)`, `for k, x in m.items()`: x and its type. */
+    const variableOf = (left: Parser.SyntaxNode | null, right: Parser.SyntaxNode | null): { name: Parser.SyntaxNode; type: string | undefined } | undefined => {
+        if (left?.type === 'identifier') return { name: left, type: elementOf(right) };
+        if (left?.type !== 'pattern_list' || left.namedChildren.length !== 2 || right?.type !== 'call') return undefined;
+        const type = right.childForFieldName('function')?.text === 'enumerate' ? elementOf(argumentsOf(right)[0]) : valuesOf(right, 'items');
+        return { name: left.namedChildren[1], type };
+    };
+    return { elementOf, variableOf };
+}
+
 /**
  * Local variables typed by how they are assigned in a definition's body:
  * `c = Client()` (Python), `Client c = new Client()` / `var c = new Client()`
@@ -256,20 +303,19 @@ function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNod
  * Client::new()` (Rust), `val c = Client()` (Kotlin). A name assigned two
  * different types is left out: which one a call sees is unknown.
  */
-export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: Parser.SyntaxNode) => string | undefined): Map<string, string> {
-    const { bind, result } = typeBindings();
-    const paramRaw = parameterRawTypes(defNode);
-    const localRaw = localRawTypes(defNode);
-    // A loop's iterable: a parameter, a local collection, or a field of the caller's own type.
-    const elementOf = (iterable: Parser.SyntaxNode | null | undefined): string | undefined => {
-        if (!iterable) return undefined;
-        if (iterable.type === 'reference_expression') return elementOf(iterable.childForFieldName('value') ?? iterable.namedChildren[0]); // Rust `&xs`
-        const raw = /identifier$/.test(iterable.type) ? paramRaw.get(iterable.text) ?? localRaw.get(iterable.text) : fieldRawType?.(iterable);
-        return raw ? elementType(raw) : undefined;
-    };
+export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: FieldRawType): Map<string, string> {
+    const { bind, declare, result } = typeBindings();
+    const params = parameterTypes(defNode);
+    const { elementOf, variableOf } = loopsOf(defNode, fieldRawType);
     for (const n of ownNodes(defNode, LOCAL_DECLARATIONS)) {
         switch (n.type) {
             case 'assignment': // Python
+                declare(n.childForFieldName('left'), pythonType(n.childForFieldName('type')?.text ?? ''));
+                bind(n.childForFieldName('left'), valueType(n.childForFieldName('right'), params));
+                break;
+            case 'named_expression': // Python `if (c := make()):`
+                bind(n.childForFieldName('name'), valueType(n.childForFieldName('value'), params));
+                break;
             case 'assignment_expression': // PHP `$c = new Client()`, C#, C++
                 bind(n.childForFieldName('left'), valueType(n.childForFieldName('right')));
                 break;
@@ -308,7 +354,8 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
                     bind(kotlinVar.namedChildren.find(c => c.type === 'simple_identifier'),
                         declared ? namedType(declared.text) : elementOf(kotlinVar.nextNamedSibling));
                 } else { // Python
-                    bind(n.childForFieldName('left'), elementOf(n.childForFieldName('right')));
+                    const loop = variableOf(n.childForFieldName('left'), n.childForFieldName('right'));
+                    bind(loop?.name, loop?.type);
                 }
                 break;
             }
@@ -355,13 +402,18 @@ export function localTypes(defNode: Parser.SyntaxNode, fieldRawType?: (access: P
  */
 function typeBindings() {
     const types = new Map<string, string | null>();
+    const declared = new Map<string, string>();
     const bind = (nameNode: Parser.SyntaxNode | null | undefined, typeName: string | undefined) => {
         if (!nameNode || !typeName || !/identifier$|^variable_name$|^name$/.test(nameNode.type)) return;
         const prior = types.get(nameNode.text);
         types.set(nameNode.text, prior === undefined || prior === typeName ? typeName : null);
     };
-    const result = () => new Map([...types].filter((e): e is [string, string] => e[1] !== null));
-    return { bind, result };
+    /** `c: Client = make()`: what is written counts, whatever is assigned. */
+    const declare = (nameNode: Parser.SyntaxNode | null | undefined, typeName: string | undefined) => {
+        if (nameNode?.type === 'identifier' && typeName) declared.set(nameNode.text, typeName);
+    };
+    const result = () => new Map([...[...types].filter((e): e is [string, string] => e[1] !== null), ...declared]);
+    return { bind, declare, result };
 }
 
 /**
@@ -370,7 +422,7 @@ function typeBindings() {
  * struct fields `c *client.Client` / `c: Client` (Go, Rust), Kotlin properties.
  */
 export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string> {
-    const { bind, result } = typeBindings();
+    const { bind, declare, result } = typeBindings();
     for (const t of typeNodes) {
         for (const n of t.descendantsOfType(['assignment', 'assignment_expression', 'field_declaration', 'property_declaration', 'property_promotion_parameter', 'class_parameter'])) {
             if (n.type === 'assignment_expression') { // PHP `$this->client = new Client()`
@@ -392,14 +444,11 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
                     bind(phpPropertyName(e.childForFieldName('name') ?? e.namedChildren[0]), typeName ?? valueType(value));
                 }
             } else if (n.type === 'assignment') {
-                const left = n.childForFieldName('left');
-                if (left?.type === 'attribute' && SELF_RECEIVERS.has(left.childForFieldName('object')?.text ?? '')) {
+                const attribute = pythonAttribute(n, t);
+                if (attribute) {
                     // `self.repo = repo` with `repo: Repo` a parameter of the enclosing method (constructor injection).
-                    const right = n.childForFieldName('right');
-                    let method: Parser.SyntaxNode | null = n.parent;
-                    while (method && method.type !== 'function_definition') method = method.parent;
-                    const injected = right?.type === 'identifier' && method ? parameterTypes(method).get(right.text) : undefined;
-                    bind(left.childForFieldName('attribute'), injected ?? valueType(right));
+                    declare(attribute.name, pythonType(n.childForFieldName('type')?.text ?? ''));
+                    bind(attribute.name, valueType(n.childForFieldName('right'), attribute.method ? parameterTypes(attribute.method) : new Map()));
                 }
             } else if (n.type === 'field_declaration') {
                 const names = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust, C++
@@ -425,6 +474,20 @@ export function memberTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string>
         }
     }
     return result();
+}
+
+/** Python `self.client = ...` in a method, or `client: Client` in the class body itself: the attribute, and the method. */
+function pythonAttribute(assignment: Parser.SyntaxNode, typeNode: Parser.SyntaxNode): { name: Parser.SyntaxNode; method?: Parser.SyntaxNode } | undefined {
+    const left = assignment.childForFieldName('left');
+    if (left?.type === 'identifier') {
+        const body = assignment.parent?.type === 'expression_statement' ? assignment.parent.parent : undefined;
+        return typeNode.type === 'class_definition' && body?.parent?.id === typeNode.id ? { name: left } : undefined;
+    }
+    if (left?.type !== 'attribute' || !SELF_RECEIVERS.has(left.childForFieldName('object')?.text ?? '')) return undefined;
+    let method = assignment.parent;
+    while (method && method.type !== 'function_definition') method = method.parent;
+    const name = left.childForFieldName('attribute');
+    return name ? { name, method: method ?? undefined } : undefined;
 }
 
 /**
@@ -497,6 +560,12 @@ export function elementAccessBase(text: string): string | undefined {
 export function memberRawTypes(typeNodes: Parser.SyntaxNode[]): Map<string, string> {
     const types = new Map<string, string>();
     for (const t of typeNodes) {
+        for (const n of t.type === 'class_definition' ? t.descendantsOfType('assignment') : []) { // Python `self.items: list[Item] = []`, `self.items = items`
+            const attribute = pythonAttribute(n, t), right = n.childForFieldName('right');
+            const raw = n.childForFieldName('type')?.text
+                ?? (attribute?.method && right?.type === 'identifier' ? parameterRawTypes(attribute.method).get(right.text) : undefined);
+            if (attribute && raw && !types.has(attribute.name.text)) types.set(attribute.name.text, raw);
+        }
         for (const n of t.descendantsOfType('field_declaration')) {
             const direct = n.namedChildren.filter(c => c.type === 'field_identifier'); // Go, Rust
             const names = direct.length > 0 ? direct : declarators(n).map(declaredName).filter((d): d is Parser.SyntaxNode => d?.type === 'field_identifier'); // C++
@@ -514,7 +583,20 @@ export function memberRawTypes(typeNodes: Parser.SyntaxNode[]): Map<string, stri
  * the call that produced it, written `callee()` for the update pipeline to
  * resolve through the callee's declared return type.
  */
-function valueType(expr: Parser.SyntaxNode | null | undefined): string | undefined {
+function valueType(expr: Parser.SyntaxNode | null | undefined, names?: ReadonlyMap<string, string>): string | undefined {
+    // Python: `names` has the types of the function's parameters.
+    switch (names && expr?.type) {
+        case 'identifier': return names!.get(expr!.text);
+        case 'parenthesized_expression':
+        case 'await': return valueType(expr!.namedChildren[0], names);
+        case 'conditional_expression': // `Client() if on else None`
+        case 'boolean_operator': { // `client or Client()`
+            const [first, second, third] = expr!.namedChildren;
+            if (expr!.type === 'boolean_operator' && expr!.childForFieldName('operator')?.text !== 'or') return undefined;
+            const values = (third ? [first, third] : [first, second]).filter(v => v && v.type !== 'none').map(v => valueType(v, names));
+            return new Set(values).size === 1 ? values[0] : undefined;
+        }
+    }
     const constructed = constructedType(expr);
     if (constructed || !expr) return constructed;
     // Rust `load()?`: the value inside the Result, resolved by the pipeline.
@@ -525,14 +607,17 @@ function valueType(expr: Parser.SyntaxNode | null | undefined): string | undefin
     const callee = expr.type === 'call' || expr.type === 'call_expression' ? (expr.childForFieldName('function') ?? expr.namedChildren[0])
         : expr.type === 'method_invocation' ? expr : undefined;
     if (!callee) return undefined;
-    const text = expr.type === 'method_invocation'
+    let text = expr.type === 'method_invocation'
         ? [expr.childForFieldName('object')?.text, expr.childForFieldName('name')?.text].filter(Boolean).join('.')
         : callee.text;
+    // `text = text.copy()` with a parameter `text: Text`: what `Text.copy` returns.
+    const head = names && /^(\w+)\./.exec(text)?.[1], known = head && names!.get(head);
+    if (known) text = `${known}${text.slice(head.length)}`;
     // A chain of argument-less calls is kept too: `find().unwrap` → `find().unwrap()`.
     return /^[\w$.:]+(?:\(\)\??[\w$.:]*)*$/.test(text) ? `${text.replace(/::/g, '.')}()` : undefined;
 }
 
-const LOCAL_DECLARATIONS = ['assignment', 'assignment_expression', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration',
+const LOCAL_DECLARATIONS = ['assignment', 'named_expression', 'assignment_expression', 'local_variable_declaration', 'variable_declaration', 'short_var_declaration', 'let_declaration', 'property_declaration',
     'for_statement', 'enhanced_for_statement', 'foreach_statement', 'for_expression', 'declaration', 'for_range_loop'];
 
 /** The type an expression constructs: `Client()`, `new Client()`, `&pkg.T{}`, `T { .. }`, `T::new()`. */
@@ -583,26 +668,24 @@ export function baseTypeNames(classNode: Parser.SyntaxNode): string[] {
 
 /** `*client.Client`, `&mut Client`, `"Client"`, `Optional[Client]` → `Client`; anything else → undefined. */
 function namedType(text: string): string | undefined {
-    let t = text.trim().replace(/^["']|["']$/g, '');
-    const optional = /^Optional\[(.+)\]$/s.exec(t);
-    if (optional) t = optional[1];
-    t = t.replace(/^\?/, '').replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
+    let t = withoutNone(text).replace(/^\?/, '').replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
     // Type arguments of an enclosing type are not part of its path: `SkipList<K, C>::Iterator`.
     const segments = splitTypePath(t);
     const name = segments.pop() ?? '';
     // Type names are capitalized; this also skips primitives such as `int`.
-    if (!/^[A-Z]\w*$/.test(name)) return undefined;
+    if (!/^_*[A-Z]\w*$/.test(name)) return undefined;
     // A nested type keeps the enclosing types it is written with: `SkipList.Iterator`,
     // `Map.Entry`. A lowercase segment is a module or namespace and ends the path.
     const outer: string[] = [];
-    while (segments.length > 0 && /^[A-Z]\w*$/.test(segments[segments.length - 1])) outer.unshift(segments.pop()!);
+    while (segments.length > 0 && /^_*[A-Z]\w*$/.test(segments[segments.length - 1])) outer.unshift(segments.pop()!);
     return [...outer, name].join('.');
 }
 
 /** namedType for Python, with the module as written: `futures.Future`. The update pipeline looks for the class in that module only. */
 function pythonType(text: string): string | undefined {
     const type = namedType(text);
-    const module = type && /^(?:["']|Optional\[)*((?:[a-z_]\w*\.)+)[A-Z]/.exec(text.trim());
+    if (type === 'Any') return undefined;
+    const module = type && /^((?:(?!_*[A-Z])\w+\.)+)_*[A-Z]/.exec(withoutNone(text));
     return module ? `${module[1]}${type}` : type;
 }
 
@@ -677,10 +760,7 @@ function boundIdentifiers(target: Parser.SyntaxNode): Parser.SyntaxNode[] {
 
 /** `Optional[Service]`, `Service | None`, `"Service"`, `pkg.Service` → `Service` / `pkg.Service`; anything else (generics, unions) → undefined. */
 function annotationType(text: string): string | undefined {
-    let t = text.trim().replace(/^["']|["']$/g, '');
-    const optional = /^Optional\[(.+)\]$/s.exec(t);
-    if (optional) t = optional[1].trim();
-    t = t.replace(/\s*\|\s*None$|^None\s*\|\s*/g, '');
+    const t = withoutNone(text);
     return /^[A-Za-z_][\w.]*$/.test(t) ? t : undefined;
 }
 
@@ -1143,22 +1223,54 @@ export class TreeSitterParser implements CodeParser {
             if (!types) memberRawTypeCache.set(typeName, types = memberRawTypes(typeNodesOf(typeName)));
             return types;
         };
-        const localTypesOf = (defNode: Parser.SyntaxNode) => {
-            let types = localTypeCache.get(defNode.id);
-            if (!types) {
-                // `self.items`, `this.items`, `l.Nodes` (Go receiver): a field of the caller's own type.
+        /** `self.items`, `this.items`, `l.Nodes` (Go receiver): a field of the caller's own type. */
+        const fieldRawTypeIn = (defNode: Parser.SyntaxNode): FieldRawType => {
                 const owner = ownerOf(defNode);
                 const receiverVar = provider.receiverName?.(defNode);
-                const fieldRawType = (access: Parser.SyntaxNode) => {
+                return access => {
                     if (!owner || !['selector_expression', 'field_expression', 'field_access', 'attribute', 'member_access_expression', 'navigation_expression'].includes(access.type)) return undefined;
                     const object = access.namedChildren[0];
                     const field = access.namedChildren[access.namedChildren.length - 1];
                     const self = object && (SELF_RECEIVERS.has(object.text) || object.text === receiverVar);
                     return self && field && field.id !== object.id ? memberRawTypesOf(owner.name).get(field.text.replace(/^\./, '')) : undefined;
                 };
-                localTypeCache.set(defNode.id, types = localTypes(defNode, fieldRawType));
-            }
+        };
+        const localTypesOf = (defNode: Parser.SyntaxNode) => {
+            let types = localTypeCache.get(defNode.id);
+            if (!types) localTypeCache.set(defNode.id, types = localTypes(defNode, fieldRawTypeIn(defNode)));
             return types;
+        };
+        /**
+         * Python: the type a name has where the call stands, when the code around the call says so:
+         * the loop or comprehension that binds it, or an assignment earlier in the function's own block
+         * (`headers = Headers(headers)`). Otherwise `undefined`, and all bindings in the function count.
+         */
+        const typeAtCall = (call: Parser.SyntaxNode, caller: Parser.SyntaxNode, name: string): string | undefined => {
+            const names = (n: Parser.SyntaxNode | null) => (n ? boundIdentifiers(n) : []).some(i => i.text === name);
+            const rebinds = (block: Parser.SyntaxNode) => block.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'as_pattern_target'])
+                .some(n => names(n.childForFieldName('left') ?? n.childForFieldName('name') ?? n.namedChildren[0]));
+            const { variableOf } = loopsOf(caller, fieldRawTypeIn(caller));
+            const typeIn = (loop: Parser.SyntaxNode) => {
+                const variable = variableOf(loop.childForFieldName('left'), loop.childForFieldName('right'));
+                return variable?.name.text === name ? variable.type : undefined;
+            };
+            let inside = call;
+            for (let p = call.parent; p; inside = p, p = p.parent) {
+                if (p.id === caller.id) return undefined;
+                if (p.type === 'lambda' && p.childForFieldName('parameters')?.descendantsOfType('identifier').some(i => i.text === name)) return undefined;
+                if (/_comprehension$|^generator_expression$/.test(p.type)) {
+                    const clauses = p.namedChildren.filter(c => c.type === 'for_in_clause' && names(c.childForFieldName('left')));
+                    if (clauses.length > 0) return clauses.length === 1 ? typeIn(clauses[0]) : undefined;
+                } else if (p.type === 'for_statement' && names(p.childForFieldName('left')) && inside.id === p.childForFieldName('body')?.id) {
+                    return rebinds(inside) ? undefined : typeIn(p);
+                } else if (p.type === 'block' && p.parent?.id === caller.id) {
+                    const before = p.namedChildren.filter(c => c.endIndex <= inside.startIndex).reverse();
+                    const last = before.find(rebinds)?.namedChildren[0];
+                    if (last?.type !== 'assignment' || last.childForFieldName('left')?.text !== name) return undefined;
+                    return pythonType(last.childForFieldName('type')?.text ?? '') ?? valueType(last.childForFieldName('right'), parameterTypes(caller));
+                }
+            }
+            return undefined;
         };
 
         /** A collection expression's declared type: a parameter, a local, or a field of the caller's own type. */
@@ -1440,21 +1552,24 @@ export class TreeSitterParser implements CodeParser {
                             const accessed = elementAccessBase(qualifier);
                             if (callerNode && accessed) {
                                 const raw = rawTypeOfText(accessed, callerNode, owner?.name, receiverVar);
-                                const element = raw ? elementType(raw) : undefined;
+                                // Of a map only what is looked up by a key: `m.first()` is an entry, if anything.
+                                const element = raw ? elementType(raw) ?? (/(?:\]|\.(?:get|pop)\([^()]+\))$/.test(qualifier) ? mapValueType(raw) : undefined) : undefined;
                                 if (element) qualifier = element;
                             }
                             // A parameter, a local, or (where `foo` means `this.foo`) a field.
                             if (callerNode && /^[\w$]+$/.test(qualifier)) {
                                 // Python: a function inside another also sees the outer one's names.
                                 const scope = provider.languageName === 'python' ? localScope(node, callerNode, qualifier) ?? callerNode : callerNode;
-                                if (scope !== 'expression') qualifier = parameterTypes(scope).get(qualifier)
+                                const here = provider.languageName === 'python' && (scope === 'expression' || scope.id === callerNode.id) ? typeAtCall(node, callerNode, qualifier) : undefined;
+                                if (here) qualifier = here;
+                                else if (scope !== 'expression') qualifier = parameterTypes(scope).get(qualifier)
                                     ?? localTypesOf(scope).get(qualifier)
                                     ?? (provider.implicitMemberCalls && owner ? memberTypesOf(owner.name).get(qualifier) : undefined)
                                     ?? qualifier;
                                 // Python `R = TypeVar("R", bound=Repo)`: a parameter `r: R` is a Repo.
                                 qualifier = typeVarBounds.get(qualifier) ?? qualifier;
                                 // `c = m.Client()` with `import pkg.mod as m`: the class is in `pkg.mod`.
-                                const written = qualifier !== originalQualifier && /^([a-z_]\w*)\.((?:\w+\.)*[A-Z]\w*)$/.exec(qualifier);
+                                const written = qualifier !== originalQualifier && /^((?!_*[A-Z])\w+)\.((?:\w+\.)*_*[A-Z]\w*)$/.exec(qualifier);
                                 const module = written && provider.languageName === 'python' && scope !== 'expression' ? aliasedModule(written[1], scope) : undefined;
                                 if (written && module) qualifier = `${module}.${written[2]}`;
                             }
@@ -1481,7 +1596,7 @@ export class TreeSitterParser implements CodeParser {
                                     ? `${owner?.name ?? 'self'}.${rest}`
                                     : (owner && /^[\w$]+$/.test(rest) ? memberTypesOf(owner.name).get(rest) : undefined) ?? `self.${rest}`;
                                 // `self.x = m.Client()`: `m` is an alias where the attribute is set, whatever this method calls `m`.
-                                const typed = provider.languageName === 'python' ? /^([a-z_]\w*)\.((?:\w+\.)*[A-Z]\w*)$/.exec(qualifier) : null;
+                                const typed = provider.languageName === 'python' ? /^((?!_*[A-Z])\w+)\.((?:\w+\.)*_*[A-Z]\w*)$/.exec(qualifier) : null;
                                 if (typed && typed[1] !== 'self') {
                                     const all = importAliases.filter(a => a.alias === typed[1]), top = all.filter(a => a.scope === null);
                                     const modules = new Set((top.length > 0 ? top : all).map(a => a.module));

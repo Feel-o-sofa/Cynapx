@@ -27,6 +27,7 @@ import { CodeNode } from '../types';
 import { GraphEngine } from '../graph/graph-engine';
 import { FullScanStrategy, IncrementalSyncStrategy } from './sync-strategies';
 import { Logger } from '../utils/logger';
+import { withoutNone } from './optional-type';
 import { headingSlugsUpgraded, legacyHeadingQname } from './markdown-parser';
 import { filesAffectedByConfigs, readConfigChanges, recordConfigChanges } from './typescript-config-sync';
 
@@ -101,16 +102,14 @@ function returnTypeName(ret: string | undefined): string | undefined {
     if (!ret) return undefined;
     let t = ret.trim();
     if (t.startsWith('(')) t = t.slice(1).split(',')[0];
-    t = t.replace(/^["']|["']$/g, '').trim();
-    const optional = /^Optional\[(.+)\]$/s.exec(t);
-    if (optional) t = optional[1];
+    t = withoutNone(t);
     t = t.replace(/^&\s*(?:'\w+\s+)?(?:mut\s+)?/, '').replace(/^\*+/, '').replace(/^(?:dyn|impl)\s+/, '');
     // A smart pointer is transparent to method calls: `Box<Client>` is a Client.
     const pointer = /^(?:[\w:]+::)?(?:Box|Rc|Arc)\s*<(.+)>$/s.exec(t);
     if (pointer) return returnTypeName(pointer[1]);
     t = t.replace(/[<\[].*$/s, '');
     const name = t.split(/::|\./).pop() ?? '';
-    return /^[A-Z]\w*$/.test(name) ? name : undefined;
+    return /^_*[A-Z]\w*$/.test(name) ? name : undefined;
 }
 
 /**
@@ -325,7 +324,7 @@ function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | 
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
             // A lowercase qualifier is a module when the file imports one of
             // that name, otherwise a variable whose type is not known.
-            if (!/^[A-Z]/.test(last) && ![...imports].some(f => moduleNames(f).includes(last.toLowerCase()))) return undefined;
+            if (!/^_*[A-Z]/.test(last) && ![...imports].some(f => moduleNames(f).includes(last.toLowerCase()))) return undefined;
         }
     }
     const name = lastName(target.slice(hash + 1).replace(/^\w+:(?!:)/, '').replace(/[<\[].*$/s, ''));
@@ -1758,7 +1757,7 @@ export class UpdatePipeline {
             // module. Without it, a parameter `c: Client` would make `Client.run`
             // match module `client`, and a variable `logger` type `Logger`.
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
-            const written = PYTHON_FILE.test(callerFile) ? /^(\.*[a-z_]\w*(?:\.[a-z_]\w*)*)\.([A-Z]\w*(?:\.[A-Z]\w*)*)$/.exec(qualifier) : null;
+            const written = PYTHON_FILE.test(callerFile) ? /^(\.*(?!_*[A-Z])\w+(?:\.(?!_*[A-Z])\w+)*)\.(_*[A-Z]\w*(?:\._*[A-Z]\w*)*)$/.exec(qualifier) : null;
             if (written) {
                 // Python `concurrent.futures.Future`: the class of that module, or one that a package of that name passes on.
                 const files = filesOfModule(written[1], callerFile, imports);
@@ -1766,18 +1765,21 @@ export class UpdatePipeline {
                 const type = this.symbolsNamed(written[2]).find(n => n.symbol_type === 'class' && scope.has(toCanonical(n.file_path)));
                 if (type) return lookup(`${type.qualified_name}.${name}`) ?? this.resolveInherited(type, name, new Set());
                 candidates = [];
-            } else if (/^[A-Z]/.test(last)) {
+            } else if (/^_*[A-Z]/.test(last)) { // `_Client` is a private class
                 // Find the type first, then the member on it or its bases. Matching
                 // `Type.member` by name alone would take a same-named member of a
                 // different type that happens to share the type's name.
                 // `SkipList.Iterator`, `Outer.Inner`: the nested type by its path first.
-                const nested = /^[A-Z]\w*(?:\.[A-Z]\w*)+$/.test(qualifier)
+                const nested = /^_*[A-Z]\w*(?:\._*[A-Z]\w*)+$/.test(qualifier)
                     ? pickInScope(this.symbolsNamed(qualifier).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface'), callerFile, imports)
                     : undefined;
                 const type = nested ?? this.typeInScope(last, callerFile, imports);
                 if (type) {
                     return lookup(`${type.qualified_name}.${name}`) ?? this.memberElsewhere(type, name);
                 }
+                // `CACHE.get()`: no type, but perhaps a module variable written like a constant.
+                const viaConstant = variableIn && this.resolveOnModuleVar(callerFile, qualifier, name, imports, variableIn);
+                if (viaConstant !== undefined) return viaConstant;
                 candidates = this.symbolsNamed(`${last}.${name}`).filter(isCallable);
             } else {
                 this.seenNames?.add(name);
