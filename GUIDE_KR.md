@@ -640,7 +640,7 @@ limit: 5
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `qualified_name` | string | 필수 | 완전한정명 (예: `UserService.authenticate`) |
-| `include_source` | boolean | `true` | 소스 코드 스니펫 포함 (100줄에서 잘림) |
+| `include_source` | boolean | `true` | 소스 코드 포함. 100줄이 넘으면 처음 50줄과, 심볼 안에 정의된 것의 목록(이름, 줄, 시그니처)을 보여 줍니다 |
 | `summary_only` | boolean | `false` | 메트릭만 반환 — 소스와 커밋 이력 제외 |
 
 **반환값:** 포맷된 텍스트 블록.

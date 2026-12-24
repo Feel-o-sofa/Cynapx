@@ -119,7 +119,7 @@ export function jsonObjectLines(object: Record<string, unknown>): string {
 }
 
 const MAX_SIGNATURE = 300;
-const oneLine = (text: string, max: number): string => {
+export const oneLine = (text: string, max: number): string => {
     const line = text.replace(/\s+/g, ' ').trim();
     return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
