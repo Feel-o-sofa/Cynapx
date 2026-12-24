@@ -76,13 +76,13 @@ export class MetricsCalculator {
 
     /**
      * Calculates cyclomatic complexity for a **tree-sitter** `SyntaxNode` by
-     * walking the real syntax tree and counting nodes whose `.type` appears in
+     * searching the real syntax tree and counting nodes whose `.type` appears in
      * `decisionPoints` (the per-language list from
      * `LanguageProvider.getDecisionPoints()`).
      *
      * Formula: CC = number of decision points + 1.
      *
-     * Because we walk the parsed AST — not raw text — keywords like `if` that
+     * Because we search the parsed AST — not raw text — keywords like `if` that
      * appear inside string literals or comments are *not* counted: tree-sitter
      * parses those as opaque leaf nodes (`string_literal`, `comment`, ...) whose
      * type never matches a decision point, and we never descend into them
@@ -94,42 +94,20 @@ export class MetricsCalculator {
      * add a branch.
      */
     public static calculateCyclomaticComplexityTreeSitter(node: any, decisionPoints: string[]): number {
-        if (!node) return 1;
-        const points = new Set(decisionPoints);
+        if (!node || decisionPoints.length === 0) return 1;
         let complexity = 1;
-
-        // Iterative DFS over the tree-sitter cursor/children API to avoid deep
-        // recursion on large functions.
-        const stack: any[] = [node];
-        while (stack.length > 0) {
-            const current = stack.pop();
-
-            if (points.has(current.type)) {
-                if (OPERATOR_NODE_TYPES.has(current.type)) {
-                    // Only short-circuit logical operators are decision points.
-                    const opNode = typeof current.childForFieldName === 'function'
-                        ? current.childForFieldName('operator')
-                        : null;
-                    if (opNode && LOGICAL_OPERATORS.has(opNode.text)) {
-                        complexity++;
-                    }
-                } else if (CASE_LABEL_NODE_TYPES.has(current.type)) {
-                    // `case X:` adds a branch; bare `default:` (no value) does not.
-                    if ((current.namedChildCount ?? 0) > 0) {
-                        complexity++;
-                    }
-                } else {
-                    complexity++;
-                }
-            }
-
-            const childCount = current.childCount ?? 0;
-            for (let i = 0; i < childCount; i++) {
-                const child = current.child(i);
-                if (child) stack.push(child);
+        // One native search: visiting every node from here takes a call into the parser for each.
+        for (const current of node.descendantsOfType(decisionPoints)) {
+            if (OPERATOR_NODE_TYPES.has(current.type)) {
+                // Only short-circuit logical operators are decision points.
+                if (LOGICAL_OPERATORS.has(current.childForFieldName('operator')?.text)) complexity++;
+            } else if (CASE_LABEL_NODE_TYPES.has(current.type)) {
+                // `case X:` adds a branch; bare `default:` (no value) does not.
+                if ((current.namedChildCount ?? 0) > 0) complexity++;
+            } else {
+                complexity++;
             }
         }
-
         return complexity;
     }
 }

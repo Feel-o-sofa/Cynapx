@@ -791,7 +791,8 @@ function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, Modul
         const list = bindings.get(name);
         if (list) list.push(what); else bindings.set(name, [what]);
     };
-    const nested = (n: Parser.SyntaxNode, types: string[]) => { for (let p = n.parent; p; p = p.parent) if (types.includes(p.type)) return p; return null; };
+    const parentOf = perNode(n => n.parent);
+    const nested = (n: Parser.SyntaxNode, types: string[]) => { for (let p = parentOf(n); p; p = parentOf(p)) if (types.includes(p.type)) return p; return null; };
     const assignmentValue = (a: Parser.SyntaxNode): ModuleVar | 'none' | 'other' => {
         const annotation = a.childForFieldName('type');
         const right = a.childForFieldName('right');
@@ -807,8 +808,9 @@ function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, Modul
         }
         return 'other';
     };
-    const declaredGlobal = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
-        .filter(g => nested(g, ['function_definition']) === fn).flatMap(g => g.namedChildren.map(c => c.text)));
+    const globalStatements = root.descendantsOfType('global_statement');
+    const declaredGlobal = perNode(fn => new Set(globalStatements
+        .filter(g => nested(g, ['function_definition'])?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text))));
     for (const a of root.descendantsOfType(['assignment', 'augmented_assignment', 'for_statement', 'named_expression'])) {
         const fn = nested(a, ['function_definition']);
         const owner = nested(a, ['function_definition', 'class_definition']);
@@ -1037,6 +1039,10 @@ export class TreeSitterParser implements CodeParser {
 
         // 2. Map for context-aware relation extraction
         const nodeToSymbolMap = new Map<number, string>(); 
+
+        // Asking a node for its parent walks down from the root: once per node is enough.
+        const parentOf = perNode(n => n.parent);
+        const inErrorRegion = (n: Parser.SyntaxNode) => tree.rootNode.hasError && hasErrorAncestor(n);
 
         // First pass: Extract Definitions. Names are collected before qnames are
         // built because a definition's qname depends on its owner (below).
@@ -1268,7 +1274,7 @@ export class TreeSitterParser implements CodeParser {
                 return variable?.name.text === name ? variable.type : undefined;
             };
             let inside = call;
-            for (let p = call.parent; p; inside = p, p = p.parent) {
+            for (let p = parentOf(call); p; inside = p, p = parentOf(p)) {
                 if (p.id === caller.id) return undefined;
                 if (p.type === 'lambda' && p.childForFieldName('parameters')?.descendantsOfType('identifier').some(i => i.text === name)) return undefined;
                 if (/_comprehension$|^generator_expression$/.test(p.type)) {
@@ -1276,7 +1282,7 @@ export class TreeSitterParser implements CodeParser {
                     if (clauses.length > 0) return clauses.length === 1 ? typeIn(clauses[0]) : undefined;
                 } else if (p.type === 'for_statement' && names(p.childForFieldName('left')) && inside.id === p.childForFieldName('body')?.id) {
                     return rebinds(inside) ? undefined : typeIn(p);
-                } else if (p.type === 'block' && p.parent?.id === caller.id) {
+                } else if (p.type === 'block' && parentOf(p)?.id === caller.id) {
                     // Most names are bound nowhere in the function's block.
                     if (!rebinds(p)) return undefined;
                     const before = p.namedChildren.filter(c => c.endIndex <= inside.startIndex).reverse();
@@ -1340,7 +1346,7 @@ export class TreeSitterParser implements CodeParser {
             }
         }
         const enclosingFunction = (n: Parser.SyntaxNode | null): Parser.SyntaxNode | null => {
-            for (let p = n; p; p = p.parent) if (p.type === 'function_definition') return p;
+            for (let p = n; p; p = parentOf(p)) if (p.type === 'function_definition') return p;
             return null;
         };
         /** The module an alias names for a call in `caller`, or undefined when it names none or is ambiguous. */
@@ -1375,8 +1381,8 @@ export class TreeSitterParser implements CodeParser {
             const names = new Set<string>();
             for (const d of defNode.descendantsOfType(['function_definition', 'class_definition'])) {
                 if (d.id === defNode.id) continue;
-                let p = d.parent;
-                while (p && p.type !== 'function_definition' && p.type !== 'class_definition') p = p.parent;
+                let p = parentOf(d);
+                while (p && p.type !== 'function_definition' && p.type !== 'class_definition') p = parentOf(p);
                 const id = d.childForFieldName('name');
                 if (p?.id === defNode.id && id) names.add(id.text);
             }
@@ -1393,7 +1399,7 @@ export class TreeSitterParser implements CodeParser {
                     if (id) names.add(id.text);
                 }
                 // What a nested def or class binds is its own, not this function's.
-                const ownScope = (n: Parser.SyntaxNode) => { for (let p = n.parent; p; p = p.parent) if (p.type === 'function_definition' || p.type === 'class_definition') return p.id === defNode.id; return false; };
+                const ownScope = (n: Parser.SyntaxNode) => { for (let p = parentOf(n); p; p = parentOf(p)) if (p.type === 'function_definition' || p.type === 'class_definition') return p.id === defNode.id; return false; };
                 for (const target of defNode.descendantsOfType(['assignment', 'for_statement', 'named_expression', 'augmented_assignment'])) {
                     if (!ownScope(target)) continue;
                     const left = target.childForFieldName('left') ?? target.childForFieldName('name');
@@ -1412,7 +1418,7 @@ export class TreeSitterParser implements CodeParser {
         const { vars: moduleVars, bound: moduleOwn } = provider.languageName === 'python' ? pythonModuleVars(tree.rootNode) : { vars: {}, bound: new Set<string>() };
         /** `[x.run() for x in xs]`, `lambda x: x.run()`: names bound by an expression around the node. */
         const boundByExpression = (n: Parser.SyntaxNode, name: string): boolean => {
-            for (let p = n.parent; p && p.type !== 'function_definition' && p.type !== 'class_definition'; p = p.parent) {
+            for (let p = parentOf(n); p && p.type !== 'function_definition' && p.type !== 'class_definition'; p = parentOf(p)) {
                 const targets = p.type === 'lambda' ? [p.childForFieldName('parameters')]
                     : /_comprehension$|^generator_expression$/.test(p.type) ? p.namedChildren.filter(c => c.type === 'for_in_clause').map(c => c.childForFieldName('left')) : [];
                 if (targets.some(t => t && (t.text === name || t.descendantsOfType('identifier').some(i => i.text === name)))) return true;
@@ -1463,13 +1469,13 @@ export class TreeSitterParser implements CodeParser {
 
                 // Determine context (fromQName) by walking up the AST
                 let fromQName = canonicalFilePath;
-                let current: Parser.SyntaxNode | null = node.parent;
+                let current: Parser.SyntaxNode | null = parentOf(node);
                 while (current) {
                     if (nodeToSymbolMap.has(current.id)) {
                         fromQName = nodeToSymbolMap.get(current.id)!;
                         break;
                     }
-                    current = current.parent;
+                    current = parentOf(current);
                 }
                 const callerNode = current;
 
@@ -1483,7 +1489,7 @@ export class TreeSitterParser implements CodeParser {
                     const relative = provider.languageName === 'php' ? type?.toLowerCase() : undefined;
                     if (relative === 'self' || relative === 'static') type = owner?.name;
                     else if (isBase || relative === 'parent') type = owner?.node && baseTypeNames(owner.node)[0];
-                    if (!type || hasErrorAncestor(node) && fromQName === canonicalFilePath) continue;
+                    if (!type || inErrorRegion(node) && fromQName === canonicalFilePath) continue;
                     edges.push({ from_qname: fromQName, to_qname: type, edge_type: 'calls', dynamic: false, call_site_line: node.startPosition.row + 1, constructs: typeof created === 'object' ? created.packages : true });
                 } else if (cName.endsWith('.expr')) {
                     // Call expression
@@ -1510,15 +1516,15 @@ export class TreeSitterParser implements CodeParser {
                     // A call outside any definition, inside a region the grammar could
                     // not parse, is usually a misread declaration (Kotlin's
                     // `: Builder<Builder> {` header read as a call with a lambda).
-                    if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
+                    if (fromQName === canonicalFilePath && inErrorRegion(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
                     // A function used as a value, not called.
                     const onlyProperty = prefix === 'attr';
                     const handedOver = prefix === 'ref' || onlyProperty;
                     if (onlyProperty) {
                         // The callee of a call, and what `ref` has already.
-                        const parent = node.parent?.parent;
-                        if ((parent?.type === 'call' && parent.childForFieldName('function')?.id === node.parent!.id) || matchedValues.has(node.id)) continue;
+                        const attribute = parentOf(node), parent = attribute && parentOf(attribute);
+                        if ((parent?.type === 'call' && parent.childForFieldName('function')?.id === attribute!.id) || matchedValues.has(node.id)) continue;
                     }
                     if (handedOver && (node.parent?.type === 'argument_list' && node.parent.parent?.type === 'class_definition' || SELF_RECEIVERS.has(callee.name))) continue;
                     // `super().m()`: the call to `super` itself is not a call to anything indexed.
