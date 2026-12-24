@@ -32,11 +32,14 @@ const MAX_TERMS = 8;
 const MAX_TERM_LENGTH = 100;
 const MAX_QUERY_LENGTH = 1000;
 const MAX_NEAREST = 200;
+/** Up to this many symbols, each is looked at for the words of a question. */
+const MAX_WORD_SCAN = 20_000;
 /** The nearest-name scan reads at most this many names, so its cost stays bounded on huge indexes. */
 const MAX_NEAREST_SCAN = 250_000;
 
 /** Words that carry no meaning in a question such as "how are annotations rekeyed". */
-const STOP_WORDS = new Set(['how', 'are', 'is', 'the', 'a', 'an', 'for', 'of', 'to', 'in', 'on', 'and', 'or', 'do', 'does', 'what', 'where', 'which']);
+const STOP_WORDS = new Set(['how', 'are', 'is', 'the', 'a', 'an', 'for', 'of', 'to', 'in', 'on', 'and', 'or', 'do', 'does', 'what', 'where', 'which',
+    'when', 'with', 'that', 'this', 'it', 'its', 'from', 'by', 'be', 'as', 'if', 'than', 'was', 'were', 'has', 'have', 'will', 'can', 'should', 'no', 'not']);
 
 export function parseSearchQuery(query: string): ParsedQuery {
     // "executeTool()" and "calculateChecksum(file)" name the function, not its arguments.
@@ -57,6 +60,15 @@ export function parseSearchQuery(query: string): ParsedQuery {
     const joined = namePart.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, '').replace(/^\.+|\.+$/g, '').slice(0, MAX_TERM_LENGTH);
     const pathKey = norm.toLowerCase().replace(/\s+/g, '');
     return { terms, joined, pathKey };
+}
+
+/** What a word is worth that `count` of `total` symbols have. */
+const rarity = (count: number, total: number): number => Math.log(1 + total / (1 + count));
+
+/** `annotations`, `renamed`, `caching` without their ending, to be found in `annotation`, `rename`, `cache`. */
+export function stemOf(term: string): string {
+    const stem = /^[a-z]+$/.test(term) ? term.replace(/(?:ing|ed|es|s)$/, '') : term;
+    return stem.length >= 4 && !/ss$/.test(term) ? stem : term;
 }
 
 export function escapeLike(text: string): string {
@@ -110,6 +122,8 @@ class SymbolSearch {
     private readonly editDistance = new Map<number, number>();
     /** Rows that have only some of the words. */
     private readonly partial = new Set<number>();
+    /** What each stem of the query is worth: the rarer in the index, the more. Set when rows with some of the words are asked for. */
+    private weights: Map<string, number> | undefined;
     private readonly where: string;
     private readonly params: unknown[];
     private readonly fetchCap: number;
@@ -209,8 +223,41 @@ class SymbolSearch {
         if (terms.length >= 2 && !this.hasNameHit(terms)) this.addDocstring(terms);
     }
 
+    /**
+     * Symbols with some of the words, in the middle of a name too (names are stored in lowercase, so
+     * the full-text index has `rekeylegacyannotations` as one word) and in signature and docstring.
+     * Reads the narrow columns of every symbol once; a huge index is asked by prefix instead.
+     */
     gatherAny(terms: string[]): void {
-        this.addFts(terms, 'or');
+        const stems = [...new Set(terms.map(stemOf))];
+        const { n } = this.db.prepare('SELECT COUNT(*) AS n FROM nodes').get() as { n: number };
+        if (n > MAX_WORD_SCAN) {
+            const count = this.db.prepare('SELECT COUNT(*) AS n FROM fts_symbols WHERE fts_symbols MATCH ?');
+            this.weights = new Map(stems.map(stem => [stem, rarity((count.get(`"${stem}"*`) as { n: number }).n, n)]));
+            this.addFts(stems, 'or');
+            return;
+        }
+        const seen: Array<{ id: number; inName: number; inText: number }> = [];
+        const having = stems.map(() => 0);
+        for (const [id, name, text] of this.db.prepare(`
+            SELECT n.id, lower(coalesce(n.symbol_name, n.qualified_name)), lower(coalesce(n.docstring, '') || ' ' || coalesce(n.signature, '')) FROM nodes n
+            WHERE 1 ${this.where}`).raw().iterate(...this.params) as Iterable<[number, string, string]>) {
+            let inName = 0, inText = 0;
+            for (let i = 0; i < stems.length; i++) {
+                if (name.includes(stems[i])) inName |= 1 << i;
+                else if (text.includes(stems[i])) inText |= 1 << i;
+                else continue;
+                having[i]++;
+            }
+            if (inName | inText) seen.push({ id, inName, inText });
+        }
+        const weights = having.map(count => rarity(count, n));
+        this.weights = new Map(stems.map((stem, i) => [stem, weights[i]]));
+        const worth = (s: { inName: number; inText: number }) => weights.reduce((sum, w, i) => sum + (s.inName >> i & 1 ? 2 * w : s.inText >> i & 1 ? w : 0), 0);
+        const best = seen.map(s => ({ id: s.id, s: worth(s) })).sort((a, b) => b.s - a.s).slice(0, this.fetchCap);
+        if (best.length === 0) return;
+        const byId = new Map(this.rows(`SELECT n.* FROM nodes n WHERE n.id IN (${best.map(() => '?').join(',')})`, ...best.map(b => b.id)).map(row => [row.id as number, row]));
+        this.add(best.map(b => byId.get(b.id)!));
     }
 
     /** A symbol of the program itself, not a file or a test (unless the query asks for tests). */
@@ -245,7 +292,7 @@ class SymbolSearch {
         if (names.length > 0) {
             this.add(this.rows(`SELECT n.* FROM nodes n WHERE n.symbol_name COLLATE NOCASE IN (${names.map(() => '?').join(',')}) ${this.where} LIMIT 50`, ...names, ...this.params));
         }
-        this.addFts(terms, 'or');
+        this.gatherAny(terms);
         for (const id of this.found.keys()) if (!before.has(id)) this.partial.add(id);
     }
 
@@ -314,6 +361,7 @@ class SymbolSearch {
             else if (name.includes(joined)) s += 45;
         }
         if ((pathKey.includes('/') || pathKey.includes('#')) && qn.endsWith(pathKey)) s += 120;
+        if (this.weights && (this.partial.size === 0 || this.partial.has(row.id as number))) return this.weightedScore(row, order, qn, name, last, testsAsked);
         let nameHits = 0;
         let pathHits = 0;
         for (const t of terms) {
@@ -327,12 +375,27 @@ class SymbolSearch {
         if (type === 'class' || type === 'interface' || type === 'function' || type === 'method') s += 6;
         else if (type !== 'file') s -= 4;
         if (!testsAsked && IN_TESTS.test(qn)) s -= 12;
-        if (this.partial.has(row.id as number)) s += (terms.includes(last) ? 14 : 0) - 20;
         if (fromDoc) s += 10;
         const d = this.editDistance.get(row.id as number);
         if (d !== undefined) s += 80 - 20 * d;
         s += Math.log1p(Number(row.fan_in) || 0) * 1.5;
         return s - (name.length * 0.05 + order * 0.02);
+    }
+
+    /** For a symbol with some of the words: which words, and where. */
+    private weightedScore(row: NodeRow, order: number, qn: string, name: string, last: string, testsAsked: boolean): number {
+        const text = `${row.docstring ?? ''} ${row.signature ?? ''}`.toLowerCase();
+        let s = 0;
+        for (const [stem, weight] of this.weights!) {
+            if (last === stem) s += weight * 3;
+            else if (name.includes(stem)) s += weight * 2;
+            else if (text.includes(stem)) s += weight;
+            else if (qn.includes(stem)) s += weight * 0.7;
+        }
+        const type = String(row.symbol_type);
+        if (type !== 'class' && type !== 'interface' && type !== 'function' && type !== 'method') s *= 0.7;
+        if (!testsAsked && IN_TESTS.test(qn)) s *= 0.7;
+        return s + Math.log1p(Number(row.fan_in) || 0) * 0.3 - order * 0.005;
     }
 
     ranked(terms: string[]): NodeRow[] {

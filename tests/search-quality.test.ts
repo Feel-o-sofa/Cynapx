@@ -89,6 +89,11 @@ describe('search_symbols keyword search', () => {
         expect(top('calculate file checksum')).toEqual(['src/utils/checksum.ts#calculatefilechecksum']);
     });
 
+    it('finds the words of a question inside names, without their endings, the rare ones first', () => {
+        expect(top('where are the canonicals registered')[0]).toBe('src/utils/paths.ts#tocanonical');
+        expect(top('how is a neighbour redispatched when it failed')[0]).toBe('src/mail/again.ts#redispatch');
+    });
+
     it('takes file.function for the name of that function', () => {
         expect(top('hub.dispatch')[0]).toBe('src/mail/hub.ts#dispatch');
     });

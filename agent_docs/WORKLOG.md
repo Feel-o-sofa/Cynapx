@@ -6,6 +6,17 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — search by the words of a question (phase 76)
+
+- **Measured, not guessed**: a commit's subject is the question, a function that still has lines of the commit (`git blame`) is the
+  right answer. 433 commits of three projects: top five 37% to 55%, mean reciprocal rank 0.27 to 0.44. The 215 questions made
+  from docstrings stay where they were.
+- What did it: reading `symbol_name`, signature and docstring of every symbol once (names are stored in lowercase, so the
+  full-text index cannot see a word in the middle of one), and weighing a word by how rare it is. About 10 ms per 1,000
+  symbols; above 20,000 symbols the full-text index is asked by prefix instead. Only when no name has the whole query.
+
+---
+
 ## 2026-12-25 — Python calls that depend on other classes (phases 72 to 74), React callbacks
 
 What changed is in `CHANGELOG.md`. Found by listing, with Python's `ast`, every call of a method name of the project that has no edge.
