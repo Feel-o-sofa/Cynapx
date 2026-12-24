@@ -203,6 +203,14 @@ const others: Record<string, Project> = {
         'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n', '<?php\nnamespace Q;\nfunction help() { return 3; }\n'],
         'src/Use.php': ['<?php\nnamespace P;\nclass UseIt extends Client { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nfunction go2() { return help(); }\n'],
     }),
+    phpnames: variants({
+        'composer.json': ['{ "autoload": { "psr-4": { "P\\\\": "src/" } } }\n', '{ "autoload": { "psr-4": { "P\\\\": "src/" } } }\n', '{ "autoload": { "psr-4": { "Other\\\\": "src/" } } }\n'],
+        'src/Base.php': ['<?php\nnamespace P;\nclass Base { public function run() { return 1; } }\n', '<?php\nnamespace P;\nclass Base { }\n'],
+        'src/Sub/Base.php': ['<?php\nnamespace P\\Sub;\nclass Base { public function run() { return 2; } }\n'],
+        'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n'],
+        'src/Client.php': ['<?php\nnamespace P;\nclass Client extends \\P\\Base { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nclass Client extends Sub\\Base { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nclass Client extends \\Vendor\\Base { function go() { return $this->run(); } }\n'],
+        'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Base;\nclass App extends Base { function go() { return $this->run(); } }\n'],
+    }),
     rust: variants({
         'src/main.rs': ['mod util;\nmod base;\nuse util::Client;\nfn go(c: Client) -> i32 { c.run() }\n', 'mod util;\nmod base;\nfn go() -> i32 { util::help() }\n', 'mod util;\nmod base;\nuse crate::util::make;\nfn go() -> i32 { make().run() }\n', 'mod base;\nuse base::help;\nfn go() -> i32 { help() }\n'],
         'src/util.rs': ['pub struct Client;\nimpl Client { pub fn run(&self) -> i32 { 1 } }\npub fn help() -> i32 { 1 }\n', 'pub struct Client;\npub fn make() -> Client { Client }\n', 'use crate::base::Run;\npub struct Client;\nimpl Run for Client { fn run(&self) -> i32 { 2 } }\npub fn make() -> Client { Client }\n', 'pub use crate::base::help;\n'],
