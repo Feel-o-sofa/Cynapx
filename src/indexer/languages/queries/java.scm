@@ -11,3 +11,6 @@
 
 (method_invocation name: (identifier) @call.name) @call.expr
 (import_declaration [(scoped_identifier) (identifier)] @import.name)
+(object_creation_expression type: (_) @new.name) @new.expr
+; `super(name)` in a constructor runs the one of the superclass.
+(explicit_constructor_invocation constructor: (super)) @new.expr

@@ -21,8 +21,13 @@ What changed is in `CHANGELOG.md`.
 - `overriddenMethods` skips constructors: `new Base()` does not run a subclass's.
 - **A file waits for names it uses on a class without having found them** (`awaitedNames`), and for class fields, which may
   become accessors. Parsing takes about 5% more CPU time.
-- Left: a read through an interface's property signature has no node to lead to. In the other languages `Foo()` does not
-  lead to its constructor (`__init__`, Java constructors), so impact analysis of what one calls stops there.
+- Left: a read through an interface's property signature has no node to lead to.
+
+**Object creation in the other languages (phase 65).** `new.expr` captures in the queries give a `calls` edge marked
+`constructs`, whose target is looked up as a base class is (`resolveCreated`), not as a function of that name. Each class
+has one edge to its own constructor, told by the kind of its syntax node: stored names have lost their case, and Java's
+`Local.local()` is a method (the gold set found that). The new gold edges were read off the fixtures' source by hand.
+Left: C++ `Client c(1);`, `Client{1}` and constructors defined out of line; Go and Rust struct literals; Java `Client::new`.
 
 ---
 

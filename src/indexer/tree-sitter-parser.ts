@@ -11,6 +11,7 @@ import * as path from 'path';
 import { calculateChecksum } from '../utils/checksum';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
+import { isConstructorName } from '../utils/symbol-names';
 import { MetricsCalculator } from './metrics-calculator';
 import { includePathText, resolveQuotedInclude } from './languages/c-include';
 
@@ -1309,6 +1310,19 @@ export class TreeSitterParser implements CodeParser {
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
             .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
 
+        // `Client()` and `new Client()` name the class, which runs its constructor:
+        // who uses what the constructor calls is found through the class.
+        const constructors = new Set<string>();
+        const isConstructor = (def: Definition, owner: string) => def.node.type === 'constructor_declaration' || isConstructorName(def.name)
+            || (provider.languageName === 'cpp' && def.name === owner);
+        for (const def of definitions) {
+            const owner = isFunction(def.type) ? ownerOf(def.node) : undefined;
+            const from = owner?.node && nodeToSymbolMap.get(owner.node.id), to = nodeToSymbolMap.get(def.node.id);
+            if (!from || !to || constructors.has(to) || !isConstructor(def, owner!.name)) continue;
+            constructors.add(to);
+            edges.push({ from_qname: from, to_qname: to, edge_type: 'calls', dynamic: false, call_site_line: def.node.startPosition.row + 1 });
+        }
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -1327,7 +1341,18 @@ export class TreeSitterParser implements CodeParser {
                 }
                 const callerNode = current;
 
-                if (cName.endsWith('.expr')) {
+                if (cName === 'new.expr') {
+                    const written = match.captures.find(c => c.name === 'new.name')?.node;
+                    const owner = callerNode ? ownerOf(callerNode) : undefined;
+                    const isBase = !written && /^(?:super|:\s*base)\b/.test(node.text);
+                    let type = isBase ? undefined : provider.createdType ? provider.createdType(node, written, normalizedFilePath) : written?.text;
+                    // PHP `new self()`, `new static()`, `new parent()`.
+                    const relative = provider.languageName === 'php' ? type?.toLowerCase() : undefined;
+                    if (relative === 'self' || relative === 'static') type = owner?.name;
+                    else if (isBase || relative === 'parent') type = owner?.node && baseTypeNames(owner.node)[0];
+                    if (!type || hasErrorAncestor(node) && fromQName === canonicalFilePath) continue;
+                    edges.push({ from_qname: fromQName, to_qname: type, edge_type: 'calls', dynamic: false, call_site_line: node.startPosition.row + 1, constructs: true });
+                } else if (cName.endsWith('.expr')) {
                     // Call expression
                     const prefix = cName.split('.')[0];
                     const nameCapture = match.captures.find(c => c.name === `${prefix}.name`);

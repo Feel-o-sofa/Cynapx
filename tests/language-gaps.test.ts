@@ -81,7 +81,7 @@ describe('Java and Kotlin anonymous classes', () => {
         const g = await parse('Anon.java', 'public class B {\n  void go() {}\n  public void run() {\n    Runnable r = new Runnable() { public void run() { go(); } };\n  }\n}\n');
         expect(symbols(g).sort()).toEqual(['b', 'b.go', 'b.run']);
         // The call inside the anonymous method belongs to the method that creates it.
-        expect(edges(g, 'calls')).toEqual(['b.run -> b.go']);
+        expect(edges(g, 'calls')).toEqual(['b.run -> Runnable', 'b.run -> b.go']);
     });
 
     it('keeps real nested and local classes', async () => {

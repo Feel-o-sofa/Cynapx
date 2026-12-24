@@ -6,6 +6,7 @@
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { symbolNotFoundResult } from './_utils.js';
+import { isConstructorName } from '../../utils/symbol-names.js';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
@@ -39,10 +40,12 @@ export const getCallersHandler: ToolHandler = {
         }
         // `new Foo()` names the class, which runs its constructor: those are the
         // constructor's callers, listed `via` the class.
-        if (node.qualified_name.endsWith('.constructor')) {
-            const owner = ctx.graphEngine.getNodeByQualifiedName(node.qualified_name.slice(0, -'.constructor'.length));
+        const [ownerName, member] = [node.qualified_name.slice(0, node.qualified_name.lastIndexOf('.')), node.qualified_name.slice(node.qualified_name.lastIndexOf('.') + 1)];
+        const namedAfterClass = member === ownerName.split(/[#.]/).pop();
+        if ((isConstructorName(member) || namedAfterClass) && callers.some(c => c.qname === ownerName)) {
+            const owner = ctx.graphEngine.getNodeByQualifiedName(ownerName);
             for (const r of owner?.symbol_type === 'class' ? ctx.graphEngine.getIncomingEdgesWithCallerNames(owner.id!) : []) {
-                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: owner!.qualified_name });
+                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: ownerName });
             }
         }
         // Stable call-site order so truncation is deterministic.

@@ -84,6 +84,22 @@
     [
       "src/gold/Local.java:11 Local.local",
       "src/gold/Repo.java:4 Repo.save"
+    ],
+    [
+      "src/gold/Factory.java:3 Factory",
+      "src/gold/Client.java:3 Client"
+    ],
+    [
+      "src/gold/Factory.java:6 Factory.make",
+      "src/gold/Client.java:3 Client"
+    ],
+    [
+      "src/gold/Service.java:10 Service.build",
+      "src/gold/Client.java:3 Client"
+    ],
+    [
+      "src/gold/Service.java:10 Service.build",
+      "src/gold/Service.java:3 Service"
     ]
   ],
   "cases": {
@@ -99,6 +115,7 @@
     "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
     "generic_bound": "<R extends Repo> ... r.save(): a type parameter's bound types the receiver.",
     "element_type": "for (Client c : cs): the loop variable's declared type.",
-    "container_access": "cs.get(0) on List<Client>, and on a local List<Repo>: the element type."
+    "container_access": "cs.get(0) on List<Client>, and on a local List<Repo>: the element type.",
+    "object_creation": "Creating an object calls the class; the class calls its constructor, which owns the calls in its body. A method that only shares the class's name in another case is no constructor."
   }
 }

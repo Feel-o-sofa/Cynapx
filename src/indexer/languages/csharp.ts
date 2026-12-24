@@ -55,6 +55,13 @@ export const csharpDescriptor: LanguageDescriptor = {
     ],
     defaultSymbolType: 'function',
     implicitMemberCalls: true,
+    // `Client c = new();`, `Client C { get; } = new();`: the declared type.
+    createdType(expression, written) {
+        if (written) return written.text;
+        let p = expression.parent;
+        while (p && (p.type === 'equals_value_clause' || p.type === 'variable_declarator')) p = p.parent;
+        return p?.type === 'variable_declaration' || p?.type === 'property_declaration' ? p.childForFieldName('type')?.text : undefined;
+    },
     decisionPoints: ['if_statement', 'for_statement', 'foreach_statement', 'while_statement', 'switch_section', 'catch_clause'],
     normalizeDocstring(raw: string): string {
         return raw

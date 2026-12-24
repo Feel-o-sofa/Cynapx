@@ -85,6 +85,8 @@ export interface LanguageDescriptor {
      * languages where it always names a free function (Python, Rust, Go, JS).
      */
     implicitMemberCalls?: boolean;
+    /** See LanguageProvider.createdType. */
+    createdType?: LanguageProvider['createdType'];
     /**
      * Optional visibility rule for languages where it is not (only) a keyword:
      * Go exports by capitalization, Rust items are private without `pub`.
@@ -159,6 +161,10 @@ export function createLanguageProvider(descriptor: LanguageDescriptor): Language
 
     if (descriptor.visibilityOf) {
         provider.visibilityOf = descriptor.visibilityOf;
+    }
+
+    if (descriptor.createdType) {
+        provider.createdType = descriptor.createdType;
     }
 
     if (descriptor.implicitMemberCalls) {

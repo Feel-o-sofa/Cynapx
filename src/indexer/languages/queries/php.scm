@@ -16,3 +16,4 @@
 (member_call_expression name: (name) @call.name) @call.expr
 (nullsafe_member_call_expression name: (name) @call.name) @call.expr
 (scoped_call_expression name: (name) @call.name) @call.expr
+(object_creation_expression [(name) (qualified_name)] @new.name) @new.expr

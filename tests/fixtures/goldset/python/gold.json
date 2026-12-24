@@ -116,6 +116,14 @@
     [
       "pkg/local.py:27 Service.run",
       "pkg/store.py:6 Repo.save"
+    ],
+    [
+      "pkg/factory.py:8 Holder",
+      "pkg/factory.py:9 Holder.__init__"
+    ],
+    [
+      "pkg/local.py:23 Service",
+      "pkg/local.py:24 Service.__init__"
     ]
   ],
   "cases": {
@@ -133,6 +141,7 @@
     "element_type": "for r in rs, with rs: list[Repo]: the loop variable takes the collection's element type.",
     "typevar_bound": "R = TypeVar('R', bound=Repo); r: R: the TypeVar's bound types the receiver.",
     "local_collection": "items: list[Repo] = [] then a loop, and cs[0] on list[Client]: the element type.",
-    "injected_attribute": "self.repo = repo in __init__(self, repo: Repo): the attribute takes the parameter's declared type."
+    "injected_attribute": "self.repo = repo in __init__(self, repo: Repo): the attribute takes the parameter's declared type.",
+    "object_creation": "Creating an object calls the class; the class calls its constructor, which owns the calls in its body. A method that only shares the class's name in another case is no constructor."
   }
 }

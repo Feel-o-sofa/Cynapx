@@ -284,7 +284,7 @@ function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | 
         return undefined; // a file
     } else {
         const qualifier = /^(.+)\.[^.]+$/s.exec(target)?.[1];
-        if (edge.edge_type === 'calls' && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
+        if (edge.edge_type === 'calls' && !edge.constructs && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
             if (/[()\[\]]/.test(qualifier) || /^(self|this)\./.test(qualifier)) return undefined;
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
             // A lowercase qualifier is a module when the file imports one of
@@ -1482,6 +1482,7 @@ export class UpdatePipeline {
     private resolveNodeId(edge: any, side: 'from' | 'to', internalMap: Map<string, number>, imports: ReadonlySet<string> = new Set()): number | undefined {
         if (side === 'to' && edge.edge_type === 'calls') {
             if (edge.local_receiver) return undefined;
+            if (edge.constructs) return this.resolveCreated(edge.from_qname, edge.to_qname, imports)?.id;
             return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var)
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
@@ -1950,6 +1951,19 @@ export class UpdatePipeline {
         };
         for (const init of inits) follow(init, names.get(init) ?? new Set(), 0);
         return scope;
+    }
+
+    /** The class `new Name()` creates: one nested in the types around the caller, or found as a base class is. */
+    private resolveCreated(fromQName: string, text: string, imports: ReadonlySet<string>): CodeNode | undefined {
+        const [file, member = ''] = toCanonical(fromQName).split('#');
+        const name = text.replace(/[<\[(].*$/s, '').trim().replace(/::/g, '.');
+        const around = member.split('.');
+        for (let i = around.length; i > 0 && !name.includes('#'); i--) {
+            const nested = this.nodeRepo.getNodeByQualifiedName(toCanonical(`${file}#${around.slice(0, i).join('.')}.${name}`));
+            if (nested?.symbol_type === 'class') return nested;
+        }
+        const type = this.resolveBase(`${file}#`, text, imports);
+        return type?.symbol_type === 'class' ? type : undefined;
     }
 
     /** The bases a stored type has edges to. */

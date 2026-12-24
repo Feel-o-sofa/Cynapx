@@ -42,6 +42,18 @@ function collectPhpAsserts(method: Parser.SyntaxNode): string[] {
     return out;
 }
 
+/** The class a qualified name (`\App\Client`, `Sub\Client`) stands for, through composer's PSR-4 map. */
+function phpQualifiedClass(node: Parser.SyntaxNode, absFilePath: string): string | undefined {
+    const raw = node.text;
+    let fqn = raw.slice(1);
+    if (!raw.startsWith('\\')) {
+        const ns = node.tree.rootNode.descendantsOfType('namespace_definition')[0]?.childForFieldName('name')?.text;
+        fqn = ns ? `${ns}\\${raw}` : raw;
+    }
+    const file = resolvePhpClassFile(fqn, absFilePath);
+    return file && toCanonical(`${file}#${fqn.split('\\').pop()!}`);
+}
+
 export const phpDescriptor: LanguageDescriptor = {
     name: 'php',
     extensions: ['php'],
@@ -79,19 +91,9 @@ export const phpDescriptor: LanguageDescriptor = {
             let target = node.text;
             if (node.type === 'qualified_name') {
                 if (!absFilePath) return;
-                const raw = node.text;
-                let fqn: string;
-                if (raw.startsWith('\\')) {
-                    fqn = raw.slice(1);
-                } else {
-                    const ns = node.tree.rootNode.descendantsOfType('namespace_definition')[0]
-                        ?.childForFieldName('name')?.text;
-                    fqn = ns ? `${ns}\\${raw}` : raw;
-                }
-                const file = resolvePhpClassFile(fqn, absFilePath);
-                if (!file) return; // vendor or unknown class: emit no relation so resolveBase cannot match a same-named local class
-                const shortName = fqn.split('\\').pop()!;
-                target = toCanonical(`${file}#${shortName}`);
+                const known = phpQualifiedClass(node, absFilePath);
+                if (!known) return; // vendor or unknown class: emit no relation so resolveBase cannot match a same-named local class
+                target = known;
             }
             edges.push({
                 from_qname: fromQName,
@@ -100,6 +102,9 @@ export const phpDescriptor: LanguageDescriptor = {
                 dynamic: false
             });
         }
+    },
+    createdType(_expression, written, absFilePath) {
+        return written?.type === 'qualified_name' ? phpQualifiedClass(written, absFilePath) : written?.text;
     },
     extractTestSpecs(root, filePath, fileQname): TestSpec[] {
         const specs: TestSpec[] = [];
