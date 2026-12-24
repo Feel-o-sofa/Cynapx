@@ -155,13 +155,37 @@ describe('a function imported by name is the one of that package', () => {
         ]);
     });
 
-    it('Kotlin: the folder that matches most of the package, and none for a library or when two match alike', async () => {
+    it('Kotlin: the package the file declares counts, not its folder, and a library is not the project', async () => {
         await put({
-            'a/util/U.kt': kt('org.x.a.util', 'fun help() {}\nfun max() {}'), 'b/util/U.kt': kt('org.x.b.util', 'fun help() {}'),
-            'q/A.kt': kt('q', 'import org.x.b.util.help\nfun a() { help() }'), 'q/B.kt': kt('q', 'import lib.util.help\nfun b() { help() }'),
+            'a/util/U.kt': kt('org.x.a.util', 'fun help() {}\nfun retry() {}'), 'b/util/U.kt': kt('org.x.b.util', 'fun help() {}'), 'game/math/Max.kt': kt('game.math', 'fun max() {}'),
+            'flat/One.kt': kt('one', 'fun near() {}'), 'flat/Two.kt': kt('two', 'import one.near\nfun f() { near() }'),
+            'q/A.kt': kt('q', 'import org.x.b.util.help\nfun a() { help() }'), 'q/B.kt': kt('q', 'import org.lib.util.retry\nfun b() { retry() }'),
             'q/C.kt': kt('q', 'import kotlin.math.max\nfun c() { max() }'),
         });
-        expect(edges('calls')).toEqual(['q/a.kt#a -> b/util/u.kt#help']);
+        expect(edges('calls')).toEqual(['flat/two.kt#f -> flat/one.kt#near', 'q/a.kt#a -> b/util/u.kt#help']);
+    });
+
+    it('PHP: a vendor namespace with the last part of one of the project is not that one; case does not count', async () => {
+        await put({
+            'src/Util/r.php': '<?php\nnamespace App\\Util;\nfunction retry() {}\n',
+            'src/a.php': '<?php\nnamespace App;\nuse function Vendor\\Util\\retry;\nfunction a() { retry(); }\n',
+            'src/b.php': '<?php\nnamespace App;\nuse function app\\util\\retry;\nfunction b() { retry(); }\n',
+        });
+        expect(edges('calls')).toEqual(['src/b.php#b -> src/util/r.php#retry']);
+    });
+
+    it('whichever file of a batch comes first', async () => {
+        await put({ 'a/A.kt': kt('a', 'import p.help\nfun a() { help() }'), 'z/Help.kt': kt('p', 'fun help() {}') });
+        expect(edges('calls')).toEqual(['a/a.kt#a -> z/help.kt#help']);
+    });
+
+    it('follows a file into another package', async () => {
+        await put({ 'x/Help.kt': kt('p', 'fun help() {}'), 'y/Help.kt': kt('r', 'fun help() {}'), 'q/A.kt': kt('q', 'import p.help\nfun a() { help() }') });
+        expect(edges('calls')).toEqual(['q/a.kt#a -> x/help.kt#help']);
+        await put({ 'x/Help.kt': kt('r', 'fun help() {}') });
+        expect(edges('calls')).toEqual([]);
+        await put({ 'y/Help.kt': kt('p', 'fun help() {}') });
+        expect(edges('calls')).toEqual(['q/a.kt#a -> y/help.kt#help']);
     });
 
     it('PHP: `use function`, in a group and with an alias', async () => {

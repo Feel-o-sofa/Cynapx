@@ -259,6 +259,17 @@ function ownNodes(defNode: Parser.SyntaxNode, types: string[]): Parser.SyntaxNod
     });
 }
 
+/** Languages whose files say which package their symbols are in. */
+const PACKAGE_LANGUAGES = new Set(['java', 'kotlin', 'php']);
+
+/** `package a.b` as `a.b`, `namespace A\B` as `A.B`; an empty name when the file declares none. */
+function declaredPackages(root: Parser.SyntaxNode): string[] {
+    const names = root.namedChildren
+        .filter(n => n.type === 'package_declaration' || n.type === 'package_header' || n.type === 'namespace_definition')
+        .map(n => n.namedChildren.find(c => /identifier$|^namespace_name$/.test(c.type))?.text.replace(/[\s`]/g, '').replace(/\\/g, '.') ?? '');
+    return names.length > 0 ? [...new Set(names)] : [''];
+}
+
 /** Computes something about a node once: walking the tree is what parsing a Python file spends its time on. */
 function perNode<T>(compute: (node: Parser.SyntaxNode) => T): (node: Parser.SyntaxNode) => T {
     const known = new Map<number, T>();
@@ -1711,6 +1722,7 @@ export class TreeSitterParser implements CodeParser {
             ...(testSpecs && testSpecs.length > 0 ? { testSpecs } : {}),
             ...(importWords.size > 0 ? { importWords: [...importWords] } : {}),
             ...(Object.keys(moduleVars).length > 0 ? { moduleVars } : {}),
+            ...(PACKAGE_LANGUAGES.has(provider.languageName) ? { packages: declaredPackages(tree.rootNode) } : {}),
         };
     }
 

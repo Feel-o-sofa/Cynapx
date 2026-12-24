@@ -91,6 +91,8 @@ export interface DeltaGraph {
     exports?: string[];
     /** TypeScript and JavaScript: each member of the file's classes and interfaces (`box.size`), with a hash of its declaration without bodies. */
     members?: Record<string, string>;
+    /** Java, Kotlin and PHP: the packages (namespaces) the file declares; an empty name for none. */
+    packages?: string[];
     /**
      * Names (lowercase) that this file takes from a module that does not export
      * them, and that no edge stands for. When one appears, the file is resolved again.
