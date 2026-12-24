@@ -171,6 +171,47 @@ describe('calls', () => {
     });
 });
 
+describe('functions made by a wrapper', () => {
+    it('are symbols with their callers and calls: useCallback, debounce, nested wrappers', async () => {
+        const g = await parse({ 'a.tsx': `
+            import * as React from 'react';
+            import { useCallback, useEffect, useMemo, memo, forwardRef } from 'react';
+            import _, { debounce } from 'lodash';
+            function send(q: string) {}
+            const search = debounce((q: string) => send(q), 300);
+            const init = _.once(function () { send('i'); });
+            const Row = memo(forwardRef((p, ref) => { send('r'); return null; }));
+            function Page() {
+                const search = useCallback(() => { send('p'); }, []);
+                const drop = React.useCallback(async (e: Event) => { search(); }, [search]);
+                const total = useMemo(() => { send('m'); return 1; }, [search]);
+                useEffect(() => { drop(); }, [drop, search]);
+                return <div onDrop={drop} />;
+            }
+            search('outer');
+        ` });
+        expect(g.symbols.filter(s => !/#send$/.test(s)).sort()).toEqual([
+            'function #init', 'function #page', 'function #page.drop', 'function #page.search', 'function #row', 'function #search',
+        ]);
+        expect(g.calls.filter(c => /#(send|search|page[.]\w+)$/.test(c)).sort()).toEqual([
+            '#init -> #send', '#page -> #page.drop', '#page -> #send', '#page.drop -> #page.search', '#page.search -> #send',
+            '#row -> #send', '#search -> #send', 'file -> #search',
+        ]);
+        expect(g.asValues).toEqual(['#page -> #page.drop']);
+    });
+
+    it('are not what an event handler or a value is assigned to', async () => {
+        const g = await parse({ 'a.ts': `
+            function go() {}
+            const off = emitter.once('ready', () => go());
+            const same = memo(Base, (a, b) => { go(); return a === b; });
+            const rows = items.map(() => go());
+        ` });
+        expect(g.symbols).toEqual(['function #go']);
+        expect(g.calls).toEqual(Array(3).fill('file -> #go'));
+    });
+});
+
 describe('functions used as values', () => {
     it('are linked to where they are handed over, and not counted as calls', async () => {
         const g = await parse({ 'lib.ts': 'export function away() {}\nexport class Repo { save() {} }\n', 'a.tsx': `
