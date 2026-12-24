@@ -359,6 +359,15 @@ describe('self.x.m() where another class of the hierarchy sets x', () => {
         expect(await from({ 'base.py': base.replace('Db()', 'connect()'), 'user.py': user('(Base)') })).toEqual([]);
     });
 
+    it('an attribute that is only None hides nothing', async () => {
+        const out = await calls({
+            'db.py': db,
+            'mixin.py': 'class Mixin:\n    on_x = None\n    db = None\n    def close(self):\n        self.db = None\n    def go(self):\n        self.on_x()\n        self.db.save()\n',
+            'app.py': 'from db import Db\nfrom mixin import Mixin\n\nclass App(Mixin):\n    def __init__(self):\n        self.db = Db()\n    def on_x(self):\n        return 1\n',
+        });
+        expect(out.filter(e => e.startsWith('mixin.py#mixin.go')).sort()).toEqual(['mixin.py#mixin.go -> app.py#app.on_x', 'mixin.py#mixin.go -> db.py#db.save']);
+    });
+
     it('a callback kept in the attribute comes before a method of the subclass', async () => {
         const out = await calls({
             'mixin.py': 'class Mixin:\n    def __init__(self, cb):\n        self.done = cb\n    def go(self):\n        self.done()\n',

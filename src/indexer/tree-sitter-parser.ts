@@ -1510,6 +1510,8 @@ export class TreeSitterParser implements CodeParser {
             const owner = target ? ownerOf(n) : undefined;
             if (!target || !owner?.name || !owner.node) continue;
             const set: Parser.SyntaxNode[] = target.type === 'attribute' ? [target] : target.type === 'identifier' ? [] : target.descendantsOfType('attribute');
+            // `on_done = None` is a place for something, not something: what a subclass has there counts.
+            if (n.type === 'assignment' && !n.childForFieldName('type') && (n.childForFieldName('right')?.type ?? 'none') === 'none') continue;
             const names = set.filter(a => SELF_RECEIVERS.has(a.childForFieldName('object')?.text ?? '')).map(a => a.childForFieldName('attribute')?.text);
             if (n.type === 'assignment' && target.type === 'identifier') names.push(pythonAttribute(n, owner.node)?.name.text);
             for (const name of names) {
