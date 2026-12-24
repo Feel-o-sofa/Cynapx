@@ -11,6 +11,12 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 - **A folder outside git**: `syncWithGit` refused, only stderr said so, and `initialize_project` reported success. The start now uses
   `ConsistencyChecker.validate` for a project that has no `.git` above it and that git never indexed (`last_indexed_commit` is
   empty). An index made with git whose `.git` is gone is still kept as it is, not replaced from disk.
+- **The watcher** tested its dotfile rule on the absolute path, so nothing below `.claude/worktrees` was watched. It now starts with
+  `since`, the time the indexing began, and takes the files that are newer. **Left:** chokidar lists a folder before it watches it. A
+  file created in between, a few milliseconds at the start, is seen only at the next change in that folder.
+- **One TypeScript program for all files of a batch** was tried and dropped. `node_modules` brings in global declarations, which
+  change the types of files that do not import them (267 edges differed on `src/`). Split so that the output is equal, it is 8 %
+  faster at best. Compare in a tree with `node_modules`, with signatures.
 - **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when
   a format changes. `propose_refactor` gives general advice by risk level, and the guide says so now.
 
