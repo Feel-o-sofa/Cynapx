@@ -81,6 +81,8 @@ export class NodeRepository {
     private _updateTagsStmt?: Statement;
     private _bySymbolNameStmt?: Statement;
     private _updateClusterStmt?: Statement;
+    private _byIdStmt?: Statement;
+    private _byQualifiedNameStmt?: Statement;
 
     constructor(public db: Database) { }
 
@@ -101,6 +103,8 @@ export class NodeRepository {
         this._updateTagsStmt = undefined;
         this._bySymbolNameStmt = undefined;
         this._updateClusterStmt = undefined;
+        this._byIdStmt = undefined;
+        this._byQualifiedNameStmt = undefined;
     }
 
     public createNode(node: CodeNode): number {
@@ -228,14 +232,14 @@ export class NodeRepository {
     }
 
     public getNodeById(id: number): CodeNode | null {
-        const stmt = this.db.prepare('SELECT * FROM nodes WHERE id = ?');
-        const row = stmt.get(id) as NodeRow | undefined;
+        if (!this._byIdStmt) this._byIdStmt = this.db.prepare('SELECT * FROM nodes WHERE id = ?');
+        const row = this._byIdStmt.get(id) as NodeRow | undefined;
         return row ? this.mapRowToNode(row) : null;
     }
 
     public getNodeByQualifiedName(qualifiedName: string): CodeNode | null {
-        const stmt = this.db.prepare('SELECT * FROM nodes WHERE qualified_name = ?');
-        const row = stmt.get(qualifiedName) as NodeRow | undefined;
+        if (!this._byQualifiedNameStmt) this._byQualifiedNameStmt = this.db.prepare('SELECT * FROM nodes WHERE qualified_name = ?');
+        const row = this._byQualifiedNameStmt.get(qualifiedName) as NodeRow | undefined;
         return row ? this.mapRowToNode(row) : null;
     }
 
