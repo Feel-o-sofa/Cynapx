@@ -3,6 +3,7 @@
  * Licensed under the MIT License (MIT).
  * See LICENSE in the project root for license information.
  */
+import * as fs from 'fs';
 import * as path from 'path';
 import * as chokidar from 'chokidar';
 import { UpdatePipeline } from '../indexer/update-pipeline';
@@ -12,6 +13,7 @@ import { LanguageRegistry } from '../indexer/language-registry';
 import { FileFilter } from '../utils/file-filter';
 import { ProjectProfile } from '../utils/profile';
 import { Logger } from '../utils/logger';
+import { toCanonical } from '../utils/paths';
 
 
 const log = new Logger('FileWatcher');
@@ -20,11 +22,22 @@ const log = new Logger('FileWatcher');
 // re-indexing on change.
 const METADATA_EXTENSIONS = ['yaml', 'yml', 'md', 'mdx', 'json', 'jsonc'];
 
+const extensionOf = (file: string): string => file.slice(file.lastIndexOf('.') + 1).toLowerCase();
+
+function statOf(file: string): fs.Stats | undefined {
+    try { return fs.statSync(file); } catch { return undefined; }
+}
+
+/** Gone, and not merely unreadable at the moment. */
+function isGone(file: string): boolean {
+    try { fs.lstatSync(file); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT'; }
+}
+
 /**
  * FileWatcher monitors the file system for changes and triggers the update pipeline.
  */
 export class FileWatcher implements Disposable {
-    private watcher: chokidar.FSWatcher | null = null;
+    private watcher: { close(): unknown } | null = null;
     private queue: { event: ChangeType, path: string }[] = [];
     private timer: NodeJS.Timeout | null = null;
     private readonly BATCH_THRESHOLD = 50;
@@ -63,19 +76,22 @@ export class FileWatcher implements Disposable {
     public start(watchPath: string, since = Date.now()): void {
         log.info(`Starting file watcher on: ${watchPath}`);
 
+        if (process.platform === 'win32') {
+            this.watchTree(watchPath, since);
+            log.info('File watcher is active.');
+            return;
+        }
+
         // A-6: .gitignore-aware ignore predicate. chokidar invokes this for both
         // directories (during traversal — so gitignored trees like dist/ are
         // pruned, not just filtered per-event) and files. Keep the dotfile rule
         // as a cheap first check, then defer to FileFilter (pattern-level only —
         // no fs.stat here; chokidar passes stats separately and unlink paths may
         // not exist). Per-file size limits are enforced in handleChange().
-        const dotfileRe = /(^|[\/\\])\../;
         let ready = false;
-        this.watcher = chokidar.watch(watchPath, {
+        const watcher = chokidar.watch(watchPath, {
             ignored: (testPath: string) => {
-                // Below the project only: the project itself may lie in .claude/worktrees.
-                if (dotfileRe.test(path.relative(watchPath, testPath))) return true;
-                return this.fileFilter.isIgnored(testPath);
+                return this.isLeftOut(watchPath, testPath);
             },
             persistent: true,
             // As in the first scan. A link back to a parent folder also ended all watching, without an error.
@@ -84,7 +100,8 @@ export class FileWatcher implements Disposable {
             ignoreInitial: false
         });
 
-        this.watcher
+        this.watcher = watcher;
+        watcher
             .on('ready', () => { ready = true; })
             .on('add', (path, stats) => {
                 if (ready || (stats && Math.max(Number(stats.mtimeMs), Number(stats.ctimeMs)) >= since)) this.handleChange('ADD', path);
@@ -95,10 +112,80 @@ export class FileWatcher implements Disposable {
         log.info('File watcher is active.');
     }
 
+    /** Dotted names below the project (the project itself may lie in .claude/worktrees) and what the filter ignores. */
+    private isLeftOut(root: string, target: string): boolean {
+        return /(^|[\/\\])\../.test(path.relative(root, target)) || this.fileFilter.isIgnored(target);
+    }
+
+    /**
+     * Watches the whole tree with one handle, which Windows offers. chokidar opens
+     * one for each file: that held up the server for 10 s in a project of 3,000
+     * files, and Windows does not let go of a folder while they are open.
+     */
+    private watchTree(root: string, since: number): void {
+        const changed = new Map<string, boolean>();
+        let timer: NodeJS.Timeout | undefined, rescan: NodeJS.Timeout | undefined;
+        let scannedAt = since, pause = 1000;
+        const catchUp = () => {
+            rescan = undefined;
+            const start = Date.now();
+            this.queueNewerThan(root, scannedAt);
+            scannedAt = start;
+            pause = Math.max(1000, 10 * (Date.now() - start)); // an installation of packages goes on for long
+        };
+        const settle = () => {
+            timer = undefined;
+            const batch = [...changed];
+            changed.clear();
+            let indexed: string[] | undefined;
+            for (const [target, renamed] of batch) {
+                const stat = statOf(target);
+                if (stat?.isFile()) this.handleChange(renamed ? 'ADD' : 'MODIFY', target);
+                // Only a folder that is new here: one also "changes" with each file in it. Its files give no events when it was moved.
+                else if (stat?.isDirectory()) { if (renamed && !fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) this.queueFilesIn(root, target); }
+                else if (renamed && isGone(target)) {
+                    this.handleChange('DELETE', target);
+                    indexed ??= this.pipeline.indexedFiles();
+                    const inside = toCanonical(target) + '/';
+                    for (const file of indexed) if (toCanonical(file).startsWith(inside)) this.handleChange('DELETE', file);
+                }
+            }
+        };
+        const watcher = fs.watch(root, { recursive: true }, (event, name) => {
+            // No name: more happened at once than Windows could note down.
+            if (name === null) { rescan ??= setTimeout(catchUp, pause); return; }
+            const target = path.join(root, name);
+            if (this.isLeftOut(root, target)) return;
+            changed.set(target, event === 'rename' || changed.get(target) === true);
+            timer ??= setTimeout(settle, 50);
+        });
+        watcher.on('error', error => log.error('File watcher stopped:', { detail: error }));
+        this.watcher = { close: () => { clearTimeout(timer); clearTimeout(rescan); watcher.close(); } };
+        catchUp(); // what was written while the index was being built
+    }
+
+    /** Queues the files written, moved or made since a time, and the indexed ones that are gone. */
+    private queueNewerThan(root: string, since: number): void {
+        this.queueFilesIn(root, root, since);
+        for (const file of this.pipeline.indexedFiles()) if (!fs.existsSync(file)) this.handleChange('DELETE', file);
+    }
+
+    private queueFilesIn(root: string, folder: string, since = 0): void {
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; } // gone again, or not ours to read
+        for (const entry of entries) {
+            const target = path.join(folder, entry.name);
+            if (this.isLeftOut(root, target)) continue;
+            if (entry.isDirectory()) { this.queueFilesIn(root, target, since); continue; }
+            if (!this.watchedExtensions.has(extensionOf(target))) continue;
+            const stat = statOf(target);
+            if (stat?.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) >= since) this.handleChange('ADD', target);
+        }
+    }
+
     private handleChange(event: ChangeType, filePath: string): void {
         if (this.disposed) return;
-        const ext = filePath.slice(filePath.lastIndexOf('.') + 1).toLowerCase();
-        if (!this.watchedExtensions.has(ext)) return;
+        if (!this.watchedExtensions.has(extensionOf(filePath))) return;
 
         // A-6: defence-in-depth — chokidar's `ignored` predicate already prunes
         // gitignored paths, but re-check (and enforce the profile's maxFileSize)

@@ -1663,6 +1663,11 @@ export class UpdatePipeline {
         }
     }
 
+    /** The path of every file in the index. */
+    public indexedFiles(): string[] {
+        return this.nodeRepo.getAllFilePaths();
+    }
+
     /**
      * The events whose file the index does not hold as it is on disk now. After
      * a git sync these are the changes git does not know yet: uncommitted
