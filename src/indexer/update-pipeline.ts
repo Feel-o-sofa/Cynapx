@@ -13,7 +13,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, memberKey, valueKey } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
@@ -232,17 +232,24 @@ function codeFingerprint(file: string): string | undefined {
 /** The key for a file a resolution of another file went through (DeltaGraph.resolvedThrough). */
 const throughKey = (key: string) => `through/${key}`;
 
-/** The module a go.mod names; undefined when it is gone or names none. */
-function goModuleOf(goMod: string): string | undefined {
-    try { return /^\s*module\s+(\S+)/m.exec(fs.readFileSync(goMod, 'utf8'))?.[1]; } catch { return undefined; }
+/** Files that decide which imports name a file of the project, with the language concerned. */
+const MODULE_MAPS: Record<string, { language: string; read(text: string): string | undefined }> = {
+    'go.mod': { language: 'go', read: text => /^\s*module\s+(\S+)/m.exec(text)?.[1] },
+    'composer.json': {
+        language: 'php',
+        read: text => {
+            const json = JSON.parse(text);
+            const maps = [json.autoload?.['psr-4'], json['autoload-dev']?.['psr-4']];
+            return maps.some(Boolean) ? JSON.stringify(maps) : undefined;
+        },
+    },
+};
+
+/** What such a file says; undefined when it is gone, cannot be read or says nothing. */
+function moduleMapOf(file: string): string | undefined {
+    try { return MODULE_MAPS[path.basename(file)].read(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
-/**
- * The key for a name that was looked up to resolve a file's references, whether it was found or not:
- * a symbol's name as findNodesBySymbolName takes it (`helper`, `Client`, `Client.run`), or `.run`
- * for a member that the type itself does not define, so that any base may.
- */
-const seenKey = (name: string) => `seen/${name.toLowerCase()}`;
 /** The keys under which files may have looked for a symbol. */
 function seenKeysOf(qname: string): string[] {
     const path = qname.slice(qname.indexOf('#') + 1), dot = path.lastIndexOf('.');
@@ -251,6 +258,9 @@ function seenKeysOf(qname: string): string[] {
 
 /** Resolved by the parser (TypeScript) or by imports alone (Python): a new symbol of the same name elsewhere is not a candidate. */
 const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e));
+
+/** The decorators that make a Python method run when the attribute is read or written. */
+const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
 
 /** A reference to a package, not to a symbol of that name: `package:log`, `crate:Serialize`. */
 const PACKAGE_REFERENCE = /^(?:package|pypi|crate|header):/;
@@ -861,27 +871,27 @@ export class UpdatePipeline {
     }
 
     /**
-     * The go.mod files of a batch (canonical path) whose module differs from what the index knew.
-     * It decides which imports are files of the project; adding a requirement does not.
+     * The files of a batch that map imports to files (MODULE_MAPS, by canonical path) and say
+     * something else than the index knew. Another requirement in a go.mod is no such change.
      */
-    private changedGoModules(events: FileChangeEvent[], rebuilding: boolean): Map<string, string | undefined> {
+    private changedModuleMaps(events: FileChangeEvent[], rebuilding: boolean): Map<string, string | undefined> {
         const changed = new Map<string, string | undefined>();
         const stored = this.db.prepare('SELECT value FROM index_metadata WHERE key = ?');
         for (const { file_path } of events) {
-            if (path.basename(file_path) !== 'go.mod') continue;
-            const key = toCanonical(file_path), now = goModuleOf(file_path);
-            const before = rebuilding ? undefined : (stored.get(`gomod:${key}`) as { value: string } | undefined)?.value;
+            if (!Object.prototype.hasOwnProperty.call(MODULE_MAPS, path.basename(file_path))) continue;
+            const key = toCanonical(file_path), now = moduleMapOf(file_path);
+            const before = rebuilding ? undefined : (stored.get(`modmap:${key}`) as { value: string } | undefined)?.value;
             if (now !== before) changed.set(key, now);
         }
         return changed;
     }
 
-    /** The indexed Go files in the folder of one of these go.mod files, at any depth. */
-    private goFilesUnder(goMods: Iterable<string>): Array<{ file_path: string; commit: string }> {
-        const below = this.db.prepare("SELECT file_path, last_updated_commit AS \"commit\" FROM nodes WHERE symbol_type = 'file' AND language = 'go' AND substr(qualified_name, 1, ?) = ?");
-        return [...goMods].flatMap(goMod => {
-            const folder = goMod.slice(0, goMod.lastIndexOf('/') + 1);
-            return below.all(folder.length, folder) as Array<{ file_path: string; commit: string }>;
+    /** The indexed files that one of these maps is for: those of its language in its folder, at any depth. */
+    private filesUnderMaps(maps: Iterable<string>): Array<{ file_path: string; commit: string }> {
+        const below = this.db.prepare("SELECT file_path, last_updated_commit AS \"commit\" FROM nodes WHERE symbol_type = 'file' AND language = ? AND substr(qualified_name, 1, ?) = ?");
+        return [...maps].flatMap(map => {
+            const folder = map.slice(0, map.lastIndexOf('/') + 1);
+            return below.all(MODULE_MAPS[path.posix.basename(map)].language, folder.length, folder) as Array<{ file_path: string; commit: string }>;
         });
     }
 
@@ -1128,9 +1138,9 @@ export class UpdatePipeline {
         // A full replacement has every file in the batch already.
         // A tsconfig whose module resolution settings changed: the files under it resolve their imports again.
         const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event), replaceAll);
-        const goModules = this.changedGoModules(results.map(r => r.event), replaceAll);
+        const moduleMaps = this.changedModuleMaps(results.map(r => r.event), replaceAll);
         const fingerprints = new Map<string, string | null>();
-        if (!replaceAll) results.push(...await this.reparseDependents(results, version, [...filesAffectedByConfigs(this.db, configChanges), ...this.goFilesUnder(goModules.keys())], fingerprints));
+        if (!replaceAll) results.push(...await this.reparseDependents(results, version, [...filesAffectedByConfigs(this.db, configChanges), ...this.filesUnderMaps(moduleMaps.keys())], fingerprints));
         // Deleted files forget theirs; a full index records every script file's, so the first edit later can tell a comment from code.
         for (const r of results) {
             if (r.status !== 'success' || !TS_EXTENSIONS.some(e => r.event.file_path.endsWith(e))) continue;
@@ -1208,9 +1218,9 @@ export class UpdatePipeline {
             this.rekeyLegacyAnnotations(symbolCache.keys(), replaceAll);
             if (replaceAll) this.db.prepare("INSERT OR REPLACE INTO index_metadata (key, value) VALUES ('heading_slug_rule', 'unicode')").run();
             recordConfigChanges(this.db, configChanges);
-            for (const [goMod, module] of goModules) {
-                if (module === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(`gomod:${goMod}`);
-                else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(`gomod:${goMod}`, module);
+            for (const [file, map] of moduleMaps) {
+                if (map === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(`modmap:${file}`);
+                else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(`modmap:${file}`, map);
             }
             this.recordCodeFingerprints(fingerprints);
             this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
@@ -1234,6 +1244,8 @@ export class UpdatePipeline {
                 this.dropFromExports(file);
             }
             this.storedImportsCache = new Map();
+            let propertyNames: Set<string> | undefined;
+            const properties = () => propertyNames ??= new Set((this.db.prepare("SELECT symbol_name AS name, modifiers FROM nodes WHERE language = 'python' AND (modifiers LIKE '%property%' OR modifiers LIKE '%.setter%' OR modifiers LIKE '%.getter%' OR modifiers LIKE '%.deleter%')").all() as { name: string }[]).map(r => lastName(r.name)));
             for (const res of results) {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
@@ -1245,10 +1257,22 @@ export class UpdatePipeline {
                     for (const { type } of Object.values(res.delta.moduleVars ?? {})) if (type) unresolved.add(lastName(type));
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     this.seenNames = resolvesByImports(res.event.file_path) ? undefined : new Set();
-                    for (const edge of res.delta.edges) {
+                    for (const raw of res.delta.edges) {
+                        let edge = raw;
+                        // `me.label` is a call when `label` is a property; most attributes are not, and need no lookup.
+                        if (edge.only_property && !properties().has(lastName(edge.to_qname))) {
+                            if (!edge.local_receiver) unresolved.add(valueKey(lastName(edge.to_qname)));
+                            continue;
+                        }
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
 
+                        if (toId !== undefined && edge.edge_type === 'dynamic_calls' && PYTHON_FILE.test(res.event.file_path)) {
+                            const isProperty = this.nodeRepo.getNodeById(toId)?.modifiers?.some(m => PYTHON_PROPERTY.test(m)) ?? false;
+                            if (isProperty) edge = { ...edge, edge_type: 'calls', dynamic: false };
+                            // Not a property: `client.run.x`, `client.run == y` hand over nothing.
+                            else if (edge.only_property) { unresolved.add(valueKey(lastName(edge.to_qname))); continue; }
+                        }
                         if (fromId !== undefined && toId !== undefined) {
                             this.edgeRepo.createEdge({ ...edge, from_id: fromId, to_id: toId });
                             // A-4: the edge's endpoints may live in files outside
@@ -1324,7 +1348,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'gomod:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();

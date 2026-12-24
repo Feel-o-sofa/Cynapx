@@ -11,6 +11,7 @@ import * as path from 'path';
 import { calculateChecksum } from '../utils/checksum';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
+import { fileStamp } from '../utils/file-stamp';
 import { isConstructorName } from '../utils/symbol-names';
 import { MetricsCalculator } from './metrics-calculator';
 import { includePathText, resolveQuotedInclude } from './languages/c-include';
@@ -804,7 +805,7 @@ export class TreeSitterParser implements CodeParser {
     }
 
     /** Parsed headers, by path, for the field types of classes declared in them. */
-    private static headerTrees = new Map<string, { mtimeMs: number; root: Parser.SyntaxNode }>();
+    private static headerTrees = new Map<string, { stamp: string | undefined; root: Parser.SyntaxNode }>();
 
     /**
      * The definitions of class `name` in the headers a C/C++ file includes
@@ -837,13 +838,13 @@ export class TreeSitterParser implements CodeParser {
 
     private parseHeader(file: string, provider: LanguageProvider): Parser.SyntaxNode | undefined {
         try {
-            const mtimeMs = fs.statSync(file).mtimeMs;
+            const stamp = fileStamp(file);
             const cached = TreeSitterParser.headerTrees.get(file);
-            if (cached && cached.mtimeMs === mtimeMs) return cached.root;
+            if (cached && stamp !== undefined && cached.stamp === stamp) return cached.root;
             const source = fs.readFileSync(file, 'utf8');
             const root = this.parser.parse(provider.preprocessSource ? provider.preprocessSource(source) : source).rootNode;
             if (TreeSitterParser.headerTrees.size >= 256) TreeSitterParser.headerTrees.delete(TreeSitterParser.headerTrees.keys().next().value!);
-            TreeSitterParser.headerTrees.set(file, { mtimeMs, root });
+            TreeSitterParser.headerTrees.set(file, { stamp, root });
             return root;
         } catch {
             return undefined;
@@ -1309,6 +1310,7 @@ export class TreeSitterParser implements CodeParser {
         };
         /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
         const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
+        const matchedValues = new Set(matches.flatMap(m => m.captures.filter(c => c.name === 'ref.name').map(c => c.node.id)));
         /** Bare names used as values that the file does not define. */
         const bareValues: RawCodeEdge[] = [];
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
@@ -1385,7 +1387,13 @@ export class TreeSitterParser implements CodeParser {
                     if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
                     // A function used as a value, not called.
-                    const handedOver = prefix === 'ref';
+                    const onlyProperty = prefix === 'attr';
+                    const handedOver = prefix === 'ref' || onlyProperty;
+                    if (onlyProperty) {
+                        // The callee of a call, and what `ref` has already.
+                        const parent = node.parent?.parent;
+                        if ((parent?.type === 'call' && parent.childForFieldName('function')?.id === node.parent!.id) || matchedValues.has(node.id)) continue;
+                    }
                     if (handedOver && (node.parent?.type === 'argument_list' && node.parent.parent?.type === 'class_definition' || SELF_RECEIVERS.has(callee.name))) continue;
                     // `super().m()`: the call to `super` itself is not a call to anything indexed.
                     if (provider.languageName === 'python' && callee.qualifier === undefined && callee.name === 'super') continue;
@@ -1506,6 +1514,7 @@ export class TreeSitterParser implements CodeParser {
                         dynamic: handedOver || localTarget === undefined,
                         call_site_line: node.startPosition.row + 1,
                         ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {}),
+                        ...(onlyProperty ? { only_property: true } : {}),
                         ...(localReceiver && !localTarget ? { local_receiver: true } : {}),
                     });
                     if (handedOver && callee.qualifier === undefined && !localTarget) bareValues.push(edges[edges.length - 1]);

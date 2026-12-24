@@ -7,7 +7,7 @@ import * as ts from 'typescript';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec, memberKey, valueKey } from './types';
+import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
@@ -51,10 +51,13 @@ function isInside(dir: string, file: string): boolean {
     return f === d || f.startsWith(`${d}/`);
 }
 
-/** Modification time and size of a file; undefined when it does not exist. */
+/** Modification time and size of a file, and for one written just now its content; undefined when it does not exist. */
 function diskStamp(fileName: string): string | undefined {
     const stat = fs.statSync(fileName, { throwIfNoEntry: false });
-    return stat?.isFile() ? `${stat.mtimeMs}:${stat.size}` : undefined;
+    if (!stat?.isFile()) return undefined;
+    // Written just now: two writes within one clock tick can leave the same time and size (see fileStamp).
+    const settled = Date.now() - stat.mtimeMs > 2000;
+    return `${stat.mtimeMs}:${stat.size}${settled ? '' : `:${calculateChecksum(fs.readFileSync(fileName, 'utf8'))}`}`;
 }
 
 /**
@@ -622,6 +625,7 @@ export class TypeScriptParser implements CodeParser {
                     );
                     if (heritageClause && heritageClause.types.length > 0 && !ts.isConstructorDeclaration(node)) {
                         const methodName = ts.isComputedPropertyName(node.name) ? node.name.getText() : node.name.text;
+                        awaitedNames.add(memberKey(methodName.toLowerCase()));
                         const parentType = this.typeChecker?.getTypeAtLocation(heritageClause.types[0]);
                         const parentPropSymbol = parentType?.getProperty(methodName);
                         if (parentPropSymbol) {
@@ -651,7 +655,9 @@ export class TypeScriptParser implements CodeParser {
                         for (const clause of node.heritageClauses) {
                             const edgeType = clause.token === ts.SyntaxKind.ExtendsKeyword ? 'inherits' : 'implements';
                             for (const typeNode of clause.types) {
-                                const typeSymbol = this.typeChecker?.getSymbolAtLocation(typeNode.expression);
+                                // `import { Base } from './base'`: the class, not the name in this file.
+                                const written = this.typeChecker?.getSymbolAtLocation(typeNode.expression);
+                                const typeSymbol = written && this.resolveAlias(written);
                                 if (typeSymbol) {
                                     edges.push({
                                         from_qname: qname,
@@ -1317,8 +1323,12 @@ export class TypeScriptParser implements CodeParser {
         let symbol: ts.Symbol | undefined;
         const noteMember = (name: string, owner: ts.Node) => {
             const known = symbol?.declarations?.some(d => d.parent && (ts.isClassLike(d.parent) || ts.isInterfaceDeclaration(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent)) && !this.isLibraryFile(d.getSourceFile()));
-            if (known || (!symbol && this.isOfProjectType(owner))) awaited.add(memberKey(name.toLowerCase()));
-            if (!symbol && !known) awaited.add(name.toLowerCase());
+            const types = known || !symbol ? this.projectTypesOf(owner) : [];
+            if (!known && types.length === 0) return;
+            awaited.add(memberKey(name.toLowerCase()));
+            if (!symbol) awaited.add(name.toLowerCase());
+            // What the type inherits decides too.
+            for (const type of types) awaited.add(seenKey(type));
         };
         if (ts.isPropertyAccessExpression(node)) {
             symbol = checker.getSymbolAtLocation(node);
@@ -1359,12 +1369,14 @@ export class TypeScriptParser implements CodeParser {
         }
     }
 
-    /** Whether a value is of a class or interface that a file of the project declares. */
-    private isOfProjectType(value: ts.Node): boolean {
-        const type = this.typeChecker!.getNonNullableType(this.typeChecker!.getTypeAtLocation(value));
-        return (type.isUnionOrIntersection() ? type.types : [type]).some(t =>
-            ((t.symbol?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)) !== 0
-            && t.symbol.declarations?.some(d => !this.isLibraryFile(d.getSourceFile())) === true);
+    /** The names of the classes and interfaces of the project that a value is of. */
+    private projectTypesOf(value: ts.Node): string[] {
+        const checker = this.typeChecker!;
+        const type = checker.getApparentType(checker.getNonNullableType(checker.getTypeAtLocation(value)));
+        return (type.isUnionOrIntersection() ? type.types : [type])
+            .filter(t => ((t.symbol?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)) !== 0
+                && t.symbol.declarations?.some(d => !this.isLibraryFile(d.getSourceFile())) === true)
+            .map(t => t.symbol.getName());
     }
 
     /**

@@ -6,9 +6,10 @@
 import Parser from 'tree-sitter';
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileStamp } from '../../utils/file-stamp';
 
-/** composer.json's PSR-4 prefixes with their directories, by composer.json path and modification time. */
-const composerCache = new Map<string, { mtimeMs: number; dir: string; prefixes: Array<[string, string[]]> }>();
+/** composer.json's PSR-4 prefixes with their directories, by composer.json path and stamp. */
+const composerCache = new Map<string, { stamp: string | undefined; dir: string; prefixes: Array<[string, string[]]> }>();
 
 /** The PSR-4 map of the nearest composer.json above a file, longest prefix first. */
 function psr4Map(absFilePath: string): { dir: string; prefixes: Array<[string, string[]]> } | undefined {
@@ -16,9 +17,9 @@ function psr4Map(absFilePath: string): { dir: string; prefixes: Array<[string, s
     for (let i = 0; i < 8; i++) {
         const file = path.join(dir, 'composer.json');
         try {
-            const mtimeMs = fs.statSync(file).mtimeMs;
+            const stamp = fileStamp(file);
             const cached = composerCache.get(file);
-            if (cached && cached.mtimeMs === mtimeMs) return cached;
+            if (cached && stamp !== undefined && cached.stamp === stamp) return cached;
             const json = JSON.parse(fs.readFileSync(file, 'utf8'));
             const prefixes: Array<[string, string[]]> = [];
             for (const section of [json.autoload, json['autoload-dev']]) {
@@ -27,7 +28,7 @@ function psr4Map(absFilePath: string): { dir: string; prefixes: Array<[string, s
                 }
             }
             prefixes.sort((a, b) => b[0].length - a[0].length);
-            const entry = { mtimeMs, dir, prefixes };
+            const entry = { stamp, dir, prefixes };
             composerCache.set(file, entry);
             return entry;
         } catch (err) {

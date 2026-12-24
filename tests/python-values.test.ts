@@ -32,6 +32,8 @@ async function index(files: Record<string, string>) {
     return {
         values: (db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t FROM edges e JOIN nodes f ON f.id = e.from_id
             JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'dynamic_calls' ORDER BY e.id`).all() as { f: string; t: string }[]).map(r => `${short(r.f)} -> ${short(r.t)}`),
+        calls: (db.prepare(`SELECT f.qualified_name AS f, t.qualified_name AS t, e.call_site_line AS l FROM edges e JOIN nodes f ON f.id = e.from_id
+            JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = 'calls' ORDER BY e.id`).all() as { f: string; t: string; l: number }[]).map(r => `${short(r.f)} -> ${short(r.t)} @${r.l}`),
         fanIn: (name: string) => nodes.getNodeByQualifiedName(`${toCanonical(dir)}/${name}`)!.fan_in,
         callers: async (name: string) => JSON.parse((await getCallersHandler.execute({ qualified_name: `${toCanonical(dir)}/${name}` },
             { getContext: () => ({ graphEngine: new GraphEngine(nodes, edges) }) } as any)).content[0].text),
@@ -94,5 +96,43 @@ class Box(Client):
         use(self.size, self.width)
 ` });
         expect(g.values).toEqual([]);
+    });
+
+    it('a name that is a builtin here is not a function of an imported file, but an imported one is', async () => {
+        const g = await index({ 'util.py': 'def max(): pass\ndef low(): pass\nclass Client: pass\n', 'app.py': 'from util import Client\nsorted(xs, key=max)\n' });
+        expect(g.values).toEqual([]);
+        const star = await index({ 'app.py': 'from util import *\nsorted(xs, key=low)\n' });
+        expect(star.values).toEqual(['app.py -> util.py#low']);
+    });
+});
+
+describe('Python properties', () => {
+    it('are called by whoever reads or writes them, as a value or not', async () => {
+        const g = await index({ 'util.py': `from functools import cached_property
+class Identity:
+    name = "x"
+    @property
+    def label(self): return self.name
+    @label.setter
+    def label(self, v): pass
+    @cached_property
+    def big(self): return 1
+    def run(self): pass
+`, 'app.py': `from util import Identity
+def show(me: Identity, other):
+    print(me.label, me.name, me.run)
+    text = f"{me.label}"
+    if me.big == 1: pass
+    me.label = "y"
+    me.label.upper()
+    me.run.x
+    other.label
+    me.run()
+` });
+        const calls = g.calls.filter(c => c.startsWith('show'));
+        expect(calls.filter(c => c.includes('.label')).map(c => c.split('@')[1]).sort()).toEqual(['3', '4', '6', '7']);
+        expect(calls.filter(c => c.includes('.big'))).toEqual(['show -> util.py#identity.big @5']);
+        expect(calls.filter(c => c.includes('.run'))).toEqual(['show -> util.py#identity.run @10']);
+        expect(g.values).toEqual(['show -> util.py#identity.run']);
     });
 });

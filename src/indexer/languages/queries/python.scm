@@ -39,3 +39,5 @@
 (typed_default_parameter value: (attribute attribute: (identifier) @ref.name) @ref.expr)
 (lambda body: (identifier) @ref.name @ref.expr)
 (lambda body: (attribute attribute: (identifier) @ref.name) @ref.expr)
+; Any other attribute: a call only if it is a property.
+(attribute attribute: (identifier) @attr.name @attr.expr)

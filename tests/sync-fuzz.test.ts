@@ -172,7 +172,7 @@ const others: Record<string, Project> = {
         'm.py': ['def helper():\n    return 1\n', 'class helper:\n    pass\n', 'helper = 1\n', 'from n import helper\n', 'def other():\n    return 1\n\nclass M:\n    def __init__(self):\n        other()\n    def run(self):\n        return 1\n'],
         'n.py': ['def helper():\n    return 2\n', 'class M:\n    @property\n    def run(self):\n        return 2\n', 'class M:\n    run = 1\n', 'from m import M\n\nsvc = M()\n'],
         'app1.py': ['from m import helper\n\ndef go():\n    use(helper)\n    return {"h": helper}\n', 'import m\n\ndef go(helper):\n    use(m.helper, helper)\n', 'from m import M\n\nclass App(M):\n    def go(self):\n        use(cb=self.run)\n        return M()\n'],
-        'app2.py': ['from n import helper\n\ndef go(cb=helper):\n    return cb\n', 'from n import M\n\nclass App(M):\n    def go(self):\n        return [self.run, self.go]\n', 'from n import svc\n\ndef go():\n    use(svc.run)\n'],
+        'app2.py': ['from n import helper\n\ndef go(cb=helper):\n    return cb\n', 'from n import M\n\nclass App(M):\n    def go(self):\n        return [self.run, self.go]\n', 'from n import svc\n\ndef go():\n    use(svc.run)\n', 'from n import M\n\ndef go(m: M):\n    m.run = 1\n    return m.run.x\n'],
     }),
     'typescript members': variants({
         'box.ts': ['size = 1;', 'get size() { return helper(); }', 'get size() { return 1; }\n  set size(n) { helper(); }', 'size() { return 1; }', 'constructor(public size = helper()) {}', '']
@@ -216,6 +216,14 @@ const others: Record<string, Project> = {
         'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { $c = new Client(); return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { return Client::make()->run(); } }\n', '<?php\nnamespace Q;\nuse function P\\help;\nfunction go() { return help(); }\n'],
         'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n', '<?php\nnamespace Q;\nfunction help() { return 3; }\n'],
         'src/Use.php': ['<?php\nnamespace P;\nclass UseIt extends Client { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nfunction go2() { return help(); }\n'],
+    }),
+    phpnames: variants({
+        'composer.json': ['{ "autoload": { "psr-4": { "P\\\\": "src/" } } }\n', '{ "autoload": { "psr-4": { "P\\\\": "src/" } } }\n', '{ "autoload": { "psr-4": { "Other\\\\": "src/" } } }\n'],
+        'src/Base.php': ['<?php\nnamespace P;\nclass Base { public function run() { return 1; } }\n', '<?php\nnamespace P;\nclass Base { }\n'],
+        'src/Sub/Base.php': ['<?php\nnamespace P\\Sub;\nclass Base { public function run() { return 2; } }\n'],
+        'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n'],
+        'src/Client.php': ['<?php\nnamespace P;\nclass Client extends \\P\\Base { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nclass Client extends Sub\\Base { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nclass Client extends \\Vendor\\Base { function go() { return $this->run(); } }\n'],
+        'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Base;\nclass App extends Base { function go() { return $this->run(); } }\n'],
     }),
     rust: variants({
         'src/main.rs': ['mod util;\nmod base;\nuse util::Client;\nfn go(c: Client) -> i32 { c.run() }\n', 'mod util;\nmod base;\nfn go() -> i32 { util::help() }\n', 'mod util;\nmod base;\nuse crate::util::make;\nfn go() -> i32 { make().run() }\n', 'mod base;\nuse base::help;\nfn go() -> i32 { help() }\n'],

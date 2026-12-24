@@ -122,6 +122,25 @@ describe('dispatch-aware callers and impact', () => {
         }
     });
 
+    it('typescript: a base class and an interface imported from other files count, under another name and through a barrel', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-dispatch-'));
+        try {
+            const files: Record<string, string> = {
+                'base.ts': 'export class Base { run() {} }\nexport interface Repo { save(): void }\nexport default class Deep { dig() {} }\n',
+                'index.ts': "export { Repo } from './base';\n",
+                'box.ts': "import Deep, { Base as B } from './base';\nimport { Repo } from './index';\nexport class Box extends B implements Repo { save() {} run() {} }\nexport class Pit extends Deep { dig() {} }\n",
+                'use.ts': "import { Repo, Base } from './base';\nexport function keep(r: Repo) { r.save(); }\nexport function start(b: Base) { b.run(); }\n",
+            };
+            for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+            const ix = await index(dir);
+            expect(ix.engine.overriddenMethods(ix.node('box.ts#pit.dig')).map(m => ix.rel(m.qualified_name))).toEqual(['base.ts#deep.dig']);
+            expect(await ix.callersOf('box.ts#box.save')).toContainEqual({ qname: 'use.ts#keep', via: 'base.ts#repo.save' });
+            expect(await ix.callersOf('box.ts#box.run')).toContainEqual({ qname: 'use.ts#start', via: 'base.ts#base.run' });
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('typescript: a constructor is called via its class, and never through a subclass', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-dispatch-'));
         try {

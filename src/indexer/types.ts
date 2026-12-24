@@ -34,6 +34,8 @@ export interface RawCodeEdge {
     /** The call creates an object (`new Client()`): the target is a class, written as its name is in the source.
      * A list names the packages whose classes the file sees without a qualifier (Java). */
     constructs?: true | string[];
+    /** An attribute that is read or written where only a Python property is a call. */
+    only_property?: boolean;
     /** The call is on a local variable of unknown type (Python): its name must not be taken for a module or a module variable. */
     local_receiver?: boolean;
     /** The call may go through a Python module variable: of these files for `v.run()`; empty for `m.v.run()`, where `m` names the file. */
@@ -140,3 +142,9 @@ export interface LanguageProvider {
     createdType?: (expression: Parser.SyntaxNode, written: Parser.SyntaxNode | undefined, absFilePath: string) => string | { type: string; packages: string[] } | undefined;
     visibilityOf?: (defNode: Parser.SyntaxNode, name: string, modifiers: readonly string[]) => Visibility | undefined;
 }
+/**
+ * The key for a name that was looked up to resolve a file's references, whether it was found or not:
+ * a symbol's name as findNodesBySymbolName takes it (`helper`, `Client`, `Client.run`), or `.run`
+ * for a member that the type itself does not define, so that any base may.
+ */
+export const seenKey = (name: string): string => `seen/${name.toLowerCase()}`;

@@ -6,6 +6,7 @@
 import * as ts from 'typescript';
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileStamp } from '../utils/file-stamp';
 
 /** The module resolution a file's tsconfig.json or jsconfig.json asks for. */
 export interface ResolutionConfig {
@@ -43,12 +44,9 @@ const parseHost: ts.ParseConfigFileHost = {
 
 const slash = (p: string) => p.replace(/\\/g, '/');
 
-/** Modification time and size, like the parser's own check of a script: a rewrite within one clock tick still shows. */
+/** The stamps of a config and the files it extends: a rewrite within one clock tick still shows. */
 function stampOf(files: string[]): string {
-    return files.map(f => {
-        const stat = fs.statSync(f, { throwIfNoEntry: false });
-        return stat ? `${stat.mtimeMs}/${stat.size}` : 'missing';
-    }).join(':');
+    return files.map(f => fileStamp(f) ?? 'missing').join(':');
 }
 
 /** A path as compared with others: where the file system ignores case, so does the comparison. */

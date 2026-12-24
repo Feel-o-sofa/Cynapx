@@ -107,6 +107,24 @@ describe('go.mod decides which imports are files of the project', () => {
     });
 });
 
+describe('a file written twice within one tick of the clock', () => {
+    it('is read again, though its modification time is the same', async () => {
+        const mod = (name: string) => `module example.com/${name}\n`;
+        const files = { 'util/a.go': 'package util\n\nfunc Format() int { return 1 }\n', 'main.go': 'package main\n\nimport "example.com/app/util"\n\nfunc Go() int { return util.Format() }\n' };
+        const tick = new Date(), at = () => fs.utimesSync(path.join(root, 'go.mod'), tick, tick);
+        await put({ 'go.mod': mod('app'), ...files });
+        const step = async (name: string) => {
+            fs.writeFileSync(path.join(root, 'go.mod'), mod(name));
+            at();
+            await pipeline.processBatch([{ event: 'MODIFY', file_path: path.join(root, 'go.mod'), commit: 'c' }], ++version);
+            return edges('depends_on');
+        };
+        expect(await step('oth')).toEqual([]);
+        expect(await step('app')).toEqual(['main.go -> util/a.go']);
+        expect(await step('oth')).toEqual([]);
+    });
+});
+
 describe('a package is not the symbol that has its name', () => {
     it('gives package.json, Go, Rust and Python imports no edge to a function, class or config key', async () => {
         await put({

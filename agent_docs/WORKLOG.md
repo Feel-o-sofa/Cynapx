@@ -29,6 +29,21 @@ has one edge to its own constructor, told by the kind of its syntax node: stored
 `Local.local()` is a method (the gold set found that). The new gold edges were read off the fixtures' source by hand.
 Left: C++ `Client c(1);`, `Client{1}` and constructors defined out of line; Go and Rust struct literals; Java `Client::new`.
 
+**Functions used as values, Python properties (phase 66).**
+
+- `dynamic_calls` was in the schema, the triggers and the queries, and nothing wrote it. Now it means: the function is a value
+  here (an argument, an element, a default, what is assigned or returned), and whoever gets it may run it. `fan_in` counts
+  `calls` only, on purpose. Target: functions and methods, never classes.
+- Python goes through the same resolution as calls (`ref.expr` captures), and a bare name must be the file's own or imported
+  by name (`key=max`). Any other attribute (`attr.expr`) is looked up only when some property has its name.
+- Checked against a list made with Python's `ast` in four projects: 214 of 216 places found, the other two were loop
+  variables; 36 of 36 sampled edges were right.
+- **Members**: a file waits for each member it uses of a project class (`member/size`), and for the types it uses it on
+  (`seen/box`); `tsmem:<file>` keeps a hash of each member's declaration. Two kinds in `sync-fuzz.test.ts` cover this
+  (`python values`, `typescript members`). They also showed that `extends` of an imported class had no edge.
+- Left: callbacks in Go, Rust, Java, Kotlin, C#; Python methods on a value whose type is not written (loop variables,
+  values of a dict).
+
 ---
 
 ## 2026-12-24 — declared architecture rules (phase 63)

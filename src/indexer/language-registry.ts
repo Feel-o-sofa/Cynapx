@@ -8,6 +8,7 @@ import { LanguageDescriptor, LANGUAGE_DESCRIPTORS, createLanguageProvider } from
 import * as path from 'path';
 import * as fs from 'fs';
 import { Logger } from '../utils/logger';
+import { fileStamp } from '../utils/file-stamp';
 
 
 const log = new Logger('LanguageRegistry');
@@ -16,18 +17,18 @@ const log = new Logger('LanguageRegistry');
  * access specifiers, `virtual`, scope resolution, C++ standard headers.
  */
 const CPP_HEADER_MARKERS = /^\s*(?:class|namespace)\s+\w+[^;(]*\{|^\s*namespace\s*\{|\btemplate\s*<|^\s*(?:public|private|protected)\s*:|\bvirtual\s|\w::\w|#\s*include\s*<(?:iostream|string|string_view|vector|memory|map|unordered_map|set|unordered_set|algorithm|functional|utility|optional|variant|array|cstdint|cstdio|cstdlib|cstring)>/m;
-const cppHeaderCache = new Map<string, { mtimeMs: number; cpp: boolean }>();
+const cppHeaderCache = new Map<string, { stamp: string | undefined; cpp: boolean }>();
 
 /** True when a `.h` file is written in C++. An unreadable file is taken as C. */
 export function isCppHeader(filePath: string): boolean {
     try {
-        const stat = fs.statSync(filePath);
+        const stamp = fileStamp(filePath);
         const cached = cppHeaderCache.get(filePath);
-        if (cached && cached.mtimeMs === stat.mtimeMs) return cached.cpp;
+        if (cached && stamp !== undefined && cached.stamp === stamp) return cached.cpp;
         const fd = fs.openSync(filePath, 'r');
         let text: string;
         try {
-            const buffer = Buffer.alloc(Math.min(stat.size, 64 * 1024));
+            const buffer = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 64 * 1024));
             fs.readSync(fd, buffer, 0, buffer.length, 0);
             text = buffer.toString('utf8');
         } finally {
@@ -36,7 +37,7 @@ export function isCppHeader(filePath: string): boolean {
         // `::` inside comments and strings is not evidence; strip both first.
         const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"/g, '');
         const cpp = CPP_HEADER_MARKERS.test(code) || /#\s*include\s*<(?:iostream|string|vector|memory|map)>/.test(text);
-        cppHeaderCache.set(filePath, { mtimeMs: stat.mtimeMs, cpp });
+        cppHeaderCache.set(filePath, { stamp, cpp });
         return cpp;
     } catch {
         return false;
