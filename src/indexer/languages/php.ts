@@ -7,7 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
-import { resolvePhpImport } from './php-import';
+import { resolvePhpImport, resolvePhpClassFile } from './php-import';
 import { toCanonical } from '../../utils/paths';
 
 /** True if the enclosing class looks like a PHPUnit test class (`FooTest` / extends TestCase). */
@@ -76,9 +76,26 @@ export const phpDescriptor: LanguageDescriptor = {
             return;
         }
         if (captureName?.startsWith('relation')) {
+            let target = node.text;
+            if (node.type === 'qualified_name') {
+                if (!absFilePath) return;
+                const raw = node.text;
+                let fqn: string;
+                if (raw.startsWith('\\')) {
+                    fqn = raw.slice(1);
+                } else {
+                    const ns = node.tree.rootNode.descendantsOfType('namespace_definition')[0]
+                        ?.childForFieldName('name')?.text;
+                    fqn = ns ? `${ns}\\${raw}` : raw;
+                }
+                const file = resolvePhpClassFile(fqn, absFilePath);
+                if (!file) return; // vendor or unknown class: emit no relation so resolveBase cannot match a same-named local class
+                const shortName = fqn.split('\\').pop()!;
+                target = toCanonical(`${file}#${shortName}`);
+            }
             edges.push({
                 from_qname: fromQName,
-                to_qname: node.text,
+                to_qname: target,
                 edge_type: captureName.endsWith('inherits') ? 'inherits' : 'implements',
                 dynamic: false
             });
