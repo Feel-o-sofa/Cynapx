@@ -128,6 +128,38 @@ class Main extends Client {
         ]);
     });
 
+    it('of a library is no call of the project class with that name', async () => {
+        const index = await callsIn({
+            'src/main/java/app/ArrayList.java': 'package app; public class ArrayList { static class Part {} }\n',
+            'src/main/java/app/Thread.java': 'package app; class Thread {}\n',
+            'src/main/java/app/util/Date.java': 'package app.util; public class Date {}\n',
+            'src/main/java/other/Use.java': `package other; import java.util.Date; import java.util.*;
+class Use {
+  Object a() { return new java.util.ArrayList<String>(); }
+  Object b() { return new Date(); }
+  Object c() { return new Thread(); }
+  Object d() { return new ArrayList(); }
+}\n`,
+            'App/StringBuilder.cs': 'namespace App { public class StringBuilder { } }\n',
+            'Other/Use.cs': 'namespace Other { class UseCs { object Run() { return new System.Text.StringBuilder(); } object Ours() { return new App.StringBuilder(); } } }\n',
+            'php/composer.json': '{"autoload":{"psr-4":{"App\\\\":"src/"}}}',
+            'php/src/Console/Client.php': '<?php\nnamespace App\\Console;\nclass Client {}\n',
+            'php/src/Run.php': '<?php\nnamespace App;\nuse Vendor\\Console\\Client;\nuse App\\Console\\Client as Ours;\nfunction theirs() { return new Client; }\nfunction ours() { return new Ours; }\n',
+        });
+        expect(index.calls()).toEqual(['ours -> client', 'usecs.ours -> stringbuilder']);
+    });
+
+    it('Java: finds a class by its import, a wildcard, its full name, and the package of a test', async () => {
+        const index = await callsIn({
+            'core/src/main/java/app/Svc.java': 'package app; public class Svc { public static class Part {} }\n',
+            'web/src/main/java/web/Use.java': `package web; import app.Svc;
+class Use { Object a() { return new Svc(); } Object b() { return new Svc.Part(); } Object c() { return new app.Svc(); } }\n`,
+            'web/src/main/java/web/Wild.java': 'package web; import app.*;\nclass Wild { Object a() { return new Svc(); } }\n',
+            'core/src/test/java/app/SvcTest.java': 'package app; class SvcTest { Object a() { return new Svc(); } }\n',
+        });
+        expect(index.calls()).toEqual(['svctest.a -> svc', 'use.a -> svc', 'use.b -> svc.part', 'use.c -> svc', 'wild.a -> svc']);
+    });
+
     it('C++', async () => {
         const index = await callsIn({ 'a.cpp': 'void low() {}\nclass Client {\npublic:\n  Client() { low(); }\n};\nClient* make() { return new Client(); }\n' });
         expect(index.calls()).toEqual(['client -> client.client', 'client.client -> low', 'make -> client']);

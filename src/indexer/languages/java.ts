@@ -46,6 +46,18 @@ export const javaDescriptor: LanguageDescriptor = {
     ],
     defaultSymbolType: 'function',
     implicitMemberCalls: true,
+    createdType(expression, written) {
+        const name = written?.text.replace(/<.*$/s, '').replace(/\s+/g, '');
+        if (!name) return undefined;
+        const imports = expression.tree.rootNode.namedChildren.filter(n => n.type === 'import_declaration' && !n.children.some(c => c.type === 'static'))
+            .map(n => ({ path: n.namedChildren.find(c => c.type !== 'asterisk')?.text ?? '', all: n.namedChildren.some(c => c.type === 'asterisk') }));
+        // `import java.util.Date`: `new Date()` is that one, whatever class of the project has the name.
+        const head = name.split('.')[0];
+        const imported = imports.find(i => !i.all && i.path.endsWith(`.${head}`));
+        if (imported) return imported.path + name.slice(head.length);
+        const own = expression.tree.rootNode.namedChildren.find(n => n.type === 'package_declaration')?.namedChildren.find(n => /identifier$/.test(n.type))?.text;
+        return { type: name, packages: [...(own ? [own] : []), ...imports.filter(i => i.all).map(i => i.path)] };
+    },
     decisionPoints: ['if_statement', 'for_statement', 'enhanced_for_statement', 'while_statement', 'do_statement', 'switch_label', 'catch_clause', 'ternary_expression', 'binary_expression'],
     resolveImport(node, fromQName, edges, captureName, absFilePath) {
         const text = node.text;

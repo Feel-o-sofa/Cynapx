@@ -31,8 +31,9 @@ export interface RawCodeEdge {
      * instead: Kotlin `configure()` and `Client()`, a C++ free function.
      */
     free_fallback?: string;
-    /** The call creates an object (`new Client()`): the target is a class, written as its name is in the source. */
-    constructs?: boolean;
+    /** The call creates an object (`new Client()`): the target is a class, written as its name is in the source.
+     * A list names the packages whose classes the file sees without a qualifier (Java). */
+    constructs?: true | string[];
     /** The call is on a local variable of unknown type (Python): its name must not be taken for a module or a module variable. */
     local_receiver?: boolean;
     /** The call may go through a Python module variable: of these files for `v.run()`; empty for `m.v.run()`, where `m` names the file. */
@@ -128,6 +129,6 @@ export interface LanguageProvider {
     receiverName?: (defNode: Parser.SyntaxNode) => string | undefined;
     implicitMemberCalls?: boolean;
     /** The type a `new` expression creates, when it is not simply the one written; undefined when that is not known. */
-    createdType?: (expression: Parser.SyntaxNode, written: Parser.SyntaxNode | undefined, absFilePath: string) => string | undefined;
+    createdType?: (expression: Parser.SyntaxNode, written: Parser.SyntaxNode | undefined, absFilePath: string) => string | { type: string; packages: string[] } | undefined;
     visibilityOf?: (defNode: Parser.SyntaxNode, name: string, modifiers: readonly string[]) => Visibility | undefined;
 }

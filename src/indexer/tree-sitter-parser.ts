@@ -1345,13 +1345,14 @@ export class TreeSitterParser implements CodeParser {
                     const written = match.captures.find(c => c.name === 'new.name')?.node;
                     const owner = callerNode ? ownerOf(callerNode) : undefined;
                     const isBase = !written && /^(?:super|:\s*base)\b/.test(node.text);
-                    let type = isBase ? undefined : provider.createdType ? provider.createdType(node, written, normalizedFilePath) : written?.text;
+                    const created = isBase ? undefined : provider.createdType ? provider.createdType(node, written, normalizedFilePath) : written?.text;
+                    let type = typeof created === 'object' ? created.type : created;
                     // PHP `new self()`, `new static()`, `new parent()`.
                     const relative = provider.languageName === 'php' ? type?.toLowerCase() : undefined;
                     if (relative === 'self' || relative === 'static') type = owner?.name;
                     else if (isBase || relative === 'parent') type = owner?.node && baseTypeNames(owner.node)[0];
                     if (!type || hasErrorAncestor(node) && fromQName === canonicalFilePath) continue;
-                    edges.push({ from_qname: fromQName, to_qname: type, edge_type: 'calls', dynamic: false, call_site_line: node.startPosition.row + 1, constructs: true });
+                    edges.push({ from_qname: fromQName, to_qname: type, edge_type: 'calls', dynamic: false, call_site_line: node.startPosition.row + 1, constructs: typeof created === 'object' ? created.packages : true });
                 } else if (cName.endsWith('.expr')) {
                     // Call expression
                     const prefix = cName.split('.')[0];

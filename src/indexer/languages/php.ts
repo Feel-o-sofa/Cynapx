@@ -7,7 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
-import { resolvePhpImport, resolvePhpClassFile } from './php-import';
+import { hasPhpClassMap, resolvePhpImport, resolvePhpClassFile, usedPhpClass } from './php-import';
 import { toCanonical } from '../../utils/paths';
 
 /** True if the enclosing class looks like a PHPUnit test class (`FooTest` / extends TestCase). */
@@ -43,8 +43,7 @@ function collectPhpAsserts(method: Parser.SyntaxNode): string[] {
 }
 
 /** The class a qualified name (`\App\Client`, `Sub\Client`) stands for, through composer's PSR-4 map. */
-function phpQualifiedClass(node: Parser.SyntaxNode, absFilePath: string): string | undefined {
-    const raw = node.text;
+function phpQualifiedClass(node: Parser.SyntaxNode, absFilePath: string, raw = node.text): string | undefined {
     let fqn = raw.slice(1);
     if (!raw.startsWith('\\')) {
         const ns = node.tree.rootNode.descendantsOfType('namespace_definition')[0]?.childForFieldName('name')?.text;
@@ -104,7 +103,12 @@ export const phpDescriptor: LanguageDescriptor = {
         }
     },
     createdType(_expression, written, absFilePath) {
-        return written?.type === 'qualified_name' ? phpQualifiedClass(written, absFilePath) : written?.text;
+        if (!written) return undefined;
+        const used = written.type === 'name' ? usedPhpClass(written.text, written.tree.rootNode) : undefined;
+        if (!used && written.type === 'name') return written.text;
+        const full = used ? `\\${used}` : written.text;
+        // Without a class map a namespace is matched with the folder; with one, what it does not find is not of the project.
+        return phpQualifiedClass(written, absFilePath, full) ?? (hasPhpClassMap(absFilePath) ? undefined : full.replace(/^\\/, ''));
     },
     extractTestSpecs(root, filePath, fileQname): TestSpec[] {
         const specs: TestSpec[] = [];
