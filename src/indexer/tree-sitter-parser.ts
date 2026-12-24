@@ -12,6 +12,7 @@ import { calculateChecksum } from '../utils/checksum';
 import { splitTopLevel, withoutNone } from './optional-type';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
+import { fileStamp } from '../utils/file-stamp';
 import { isConstructorName } from '../utils/symbol-names';
 import { MetricsCalculator } from './metrics-calculator';
 import { includePathText, resolveQuotedInclude } from './languages/c-include';
@@ -884,7 +885,7 @@ export class TreeSitterParser implements CodeParser {
     }
 
     /** Parsed headers, by path, for the field types of classes declared in them. */
-    private static headerTrees = new Map<string, { mtimeMs: number; root: Parser.SyntaxNode }>();
+    private static headerTrees = new Map<string, { stamp: string | undefined; root: Parser.SyntaxNode }>();
 
     /**
      * The definitions of class `name` in the headers a C/C++ file includes
@@ -917,13 +918,13 @@ export class TreeSitterParser implements CodeParser {
 
     private parseHeader(file: string, provider: LanguageProvider): Parser.SyntaxNode | undefined {
         try {
-            const mtimeMs = fs.statSync(file).mtimeMs;
+            const stamp = fileStamp(file);
             const cached = TreeSitterParser.headerTrees.get(file);
-            if (cached && cached.mtimeMs === mtimeMs) return cached.root;
+            if (cached && stamp !== undefined && cached.stamp === stamp) return cached.root;
             const source = fs.readFileSync(file, 'utf8');
             const root = this.parser.parse(provider.preprocessSource ? provider.preprocessSource(source) : source).rootNode;
             if (TreeSitterParser.headerTrees.size >= 256) TreeSitterParser.headerTrees.delete(TreeSitterParser.headerTrees.keys().next().value!);
-            TreeSitterParser.headerTrees.set(file, { mtimeMs, root });
+            TreeSitterParser.headerTrees.set(file, { stamp, root });
             return root;
         } catch {
             return undefined;
@@ -1421,6 +1422,9 @@ export class TreeSitterParser implements CodeParser {
         };
         /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
         const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
+        const matchedValues = new Set(matches.flatMap(m => m.captures.filter(c => c.name === 'ref.name').map(c => c.node.id)));
+        /** Bare names used as values that the file does not define. */
+        const bareValues: RawCodeEdge[] = [];
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
             .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
 
@@ -1494,6 +1498,15 @@ export class TreeSitterParser implements CodeParser {
                     // `: Builder<Builder> {` header read as a call with a lambda).
                     if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
+                    // A function used as a value, not called.
+                    const onlyProperty = prefix === 'attr';
+                    const handedOver = prefix === 'ref' || onlyProperty;
+                    if (onlyProperty) {
+                        // The callee of a call, and what `ref` has already.
+                        const parent = node.parent?.parent;
+                        if ((parent?.type === 'call' && parent.childForFieldName('function')?.id === node.parent!.id) || matchedValues.has(node.id)) continue;
+                    }
+                    if (handedOver && (node.parent?.type === 'argument_list' && node.parent.parent?.type === 'class_definition' || SELF_RECEIVERS.has(callee.name))) continue;
                     // `super().m()`: the call to `super` itself is not a call to anything indexed.
                     if (provider.languageName === 'python' && callee.qualifier === undefined && callee.name === 'super') continue;
                     // C/C++ `INIT(x)`, `REQUIRE_OPEN(db)`: a macro, which is not
@@ -1511,6 +1524,8 @@ export class TreeSitterParser implements CodeParser {
                             // it holds; a nested def has its own node and was found above.
                             // A function of the file that a parameter or local of the caller hides is not what is called.
                             if (provider.languageName === 'python') {
+                                // `lambda f: f()`, `[run for run in xs]`
+                                if (boundByExpression(node, callee.name)) continue;
                                 const ownDef = localTarget !== undefined && (localTarget.startsWith(`${fromQName}.`) || (callerNode !== null && ownDefsOf(callerNode).has(callee.name)));
                                 if (callerNode && boundNamesOf(callerNode).has(callee.name) && !ownDef) continue;
                                 // A closure sees the parameters and locals of the functions around it.
@@ -1610,12 +1625,14 @@ export class TreeSitterParser implements CodeParser {
                     edges.push({
                         from_qname: fromQName,
                         to_qname: localTarget ?? toQName,
-                        edge_type: 'calls',
-                        dynamic: localTarget === undefined,
+                        edge_type: handedOver ? 'dynamic_calls' : 'calls',
+                        dynamic: handedOver || localTarget === undefined,
                         call_site_line: node.startPosition.row + 1,
                         ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {}),
+                        ...(onlyProperty ? { only_property: true } : {}),
                         ...(localReceiver && !localTarget ? { local_receiver: true } : {}),
                     });
+                    if (handedOver && callee.qualifier === undefined && !localTarget) bareValues.push(edges[edges.length - 1]);
                     if (provider.languageName === 'python' && asWritten && !localTarget && !localReceiver && /^\.*\w+(?:\.\w+)*$/.test(asWritten)) {
                         const head = asWritten.split('.')[0];
                         if (aliased || !localScope(node, callerNode, head)) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
@@ -1632,6 +1649,14 @@ export class TreeSitterParser implements CodeParser {
                     }
                 }
             }
+        }
+
+        // A bare name used as a value is a function of another file only when it is imported from there:
+        // `key=max` is the builtin, though an imported file has a `max`.
+        const importedNames = new Set(edges.flatMap(e => e.edge_type === 'depends_on' ? e.imported_names ?? [] : []));
+        if (bareValues.length > 0 && !importedNames.has('*')) {
+            const foreign = new Set(bareValues.filter(e => !importedNames.has(e.to_qname)));
+            if (foreign.size > 0) edges.splice(0, edges.length, ...edges.filter(e => !foreign.has(e)));
         }
 
         // Where the name comes from is known once every import has been read.

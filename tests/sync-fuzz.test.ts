@@ -171,6 +171,20 @@ const python: Project = {
 const variants = (texts: Record<string, string[]>): Project => ({ names: Object.keys(texts), text: (name, r) => r.pick(texts[name]) });
 
 const others: Record<string, Project> = {
+    // Functions used as values, properties and constructors (dynamic_calls, constructs).
+    'python values': variants({
+        'm.py': ['def helper():\n    return 1\n', 'class helper:\n    pass\n', 'helper = 1\n', 'from n import helper\n', 'def other():\n    return 1\n\nclass M:\n    def __init__(self):\n        other()\n    def run(self):\n        return 1\n'],
+        'n.py': ['def helper():\n    return 2\n', 'class M:\n    @property\n    def run(self):\n        return 2\n', 'class M:\n    run = 1\n', 'from m import M\n\nsvc = M()\n'],
+        'app1.py': ['from m import helper\n\ndef go():\n    use(helper)\n    return {"h": helper}\n', 'import m\n\ndef go(helper):\n    use(m.helper, helper)\n', 'from m import M\n\nclass App(M):\n    def go(self):\n        use(cb=self.run)\n        return M()\n'],
+        'app2.py': ['from n import helper\n\ndef go(cb=helper):\n    return cb\n', 'from n import M\n\nclass App(M):\n    def go(self):\n        return [self.run, self.go]\n', 'from n import svc\n\ndef go():\n    use(svc.run)\n', 'from n import M\n\ndef go(m: M):\n    m.run = 1\n    return m.run.x\n'],
+    }),
+    'typescript members': variants({
+        'box.ts': ['size = 1;', 'get size() { return helper(); }', 'get size() { return 1; }\n  set size(n) { helper(); }', 'size() { return 1; }', 'constructor(public size = helper()) {}', '']
+            .flatMap(member => ['', ' extends Base'].map(ext => `import { Base, helper } from './base';\nexport { helper };\nexport class Box${ext} {\n  ${member}\n  run() {}\n}\n`)),
+        'base.ts': ['export class Base { get size() { return 2; } run() {} }\nexport function helper() { return 1; }\n', 'export class Base { size = 2; }\nexport const helper = () => 1;\n', 'export class Base { constructor() { helper(); } }\nexport class helper {}\n', 'export class Base {}\nexport const helper = 1;\n'],
+        'u1.ts': ["import { Box } from './box';\nexport function go(b: Box) { b.size = b.size; use(b.run); }\n", "import { Box, helper } from './box';\nexport const go = () => { new Box(); return { helper }; };\n", "import * as b from './box';\nexport function go({ size }: b.Box) { use(b.helper, size); }\n"],
+        'u2.ts': ["import { Box } from './box';\nexport class Kid extends Box { constructor() { super(); use(this.run); } }\n", "import { Box } from './box';\nexport class Kid extends Box { get size() { return super.size; } }\n", "import { Base } from './base';\nexport function go(b: Base) { return b.size; }\n"],
+    }),
     go: variants({
         'go.mod': ['module example.com/app\n'],
         'util/a.go': ['package util\n\ntype Client struct{}\n\nfunc (c *Client) Run() int { return 1 }\n', 'package util\n\ntype Client struct{ Base }\n', 'package util\n\nfunc Format() int { return 1 }\n'],

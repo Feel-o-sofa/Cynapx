@@ -13,7 +13,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
@@ -249,12 +249,6 @@ function moduleMapOf(file: string): string | undefined {
     try { return MODULE_MAPS[path.basename(file)].read(fs.readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
-/**
- * The key for a name that was looked up to resolve a file's references, whether it was found or not:
- * a symbol's name as findNodesBySymbolName takes it (`helper`, `Client`, `Client.run`), or `.run`
- * for a member that the type itself does not define, so that any base may.
- */
-const seenKey = (name: string) => `seen/${name.toLowerCase()}`;
 /** The keys under which files may have looked for a symbol. */
 function seenKeysOf(qname: string): string[] {
     const path = qname.slice(qname.indexOf('#') + 1), dot = path.lastIndexOf('.');
@@ -263,6 +257,9 @@ function seenKeysOf(qname: string): string[] {
 
 /** Resolved by the parser (TypeScript) or by imports alone (Python): a new symbol of the same name elsewhere is not a candidate. */
 const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e));
+
+/** The decorators that make a Python method run when the attribute is read or written. */
+const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
 
 /** A reference to a package, not to a symbol of that name: `package:log`, `crate:Serialize`. */
 const PACKAGE_REFERENCE = /^(?:package|pypi|crate|header):/;
@@ -319,7 +316,7 @@ function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | 
         return undefined; // a file
     } else {
         const qualifier = /^(.+)\.[^.]+$/s.exec(target)?.[1];
-        if (edge.edge_type === 'calls' && !edge.constructs && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
+        if ((edge.edge_type === 'calls' || edge.edge_type === 'dynamic_calls') && !edge.constructs && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
             if (/[()\[\]]/.test(qualifier) || /^(self|this)\./.test(qualifier)) return undefined;
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
             // A lowercase qualifier is a module when the file imports one of
@@ -713,7 +710,14 @@ export class UpdatePipeline {
             for (const n of nodes) {
                 if (n.symbol_type === 'file' || storedKeys.has(symbolKey(n))) continue;
                 appeared.add(lastName(n.qualified_name));
+                appeared.add(valueKey(lastName(n.qualified_name)));
                 move(n);
+            }
+            // `box.size` can lead to another class of a hierarchy, or nowhere, or to a value of another type.
+            const hadMembers = TS_EXTENSIONS.some(e => res.event.file_path.endsWith(e)) ? this.storedFact<Record<string, string>>(`tsmem:${toCanonical(res.event.file_path)}`) : undefined;
+            if (hadMembers) {
+                const members = new Map(Object.entries(hadMembers)), hasMembers = new Map(Object.entries(res.event.event === 'DELETE' ? {} : res.delta.members ?? {}));
+                for (const key of new Set([...members.keys(), ...hasMembers.keys()])) if (members.get(key) !== hasMembers.get(key)) appeared.add(memberKey(key.slice(key.indexOf('.') + 1)));
             }
             // Under a new spelling, an import of the old one may no longer find
             // the file (it does not where case counts), so all of it changed.
@@ -898,7 +902,7 @@ export class UpdatePipeline {
         for (const name of names) {
             const rows = waiting.all(name, capped ? MAX_WAITING_FILES + 1 : -1) as { file_path: string }[];
             if (capped && rows.length > MAX_WAITING_FILES) {
-                log.warn(`More than ${MAX_WAITING_FILES} files refer to the name "${name.replace(/^seen\//, '')}"; not resolving them again. Run check_consistency with repair and force to do so.`);
+                log.warn(`More than ${MAX_WAITING_FILES} files refer to the name "${name.replace(/^(?:seen|value|member)\//, '')}"; not resolving them again. Run check_consistency with repair and force to do so.`);
                 continue;
             }
             for (const row of rows) files.add(row.file_path);
@@ -946,7 +950,7 @@ export class UpdatePipeline {
 
     /**
      * What other files need of a file's imports, kept in index_metadata:
-     * `tsexp:<file>` what a script exports (DeltaGraph.exports), `pyimp:<file>` the names it takes from each package `__init__.py`, and
+     * `tsexp:<file>` what a script exports (DeltaGraph.exports), `tsmem:<file>` the members of its classes, `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
      * files that exist), and `pyvars:<file>` its module variables (DeltaGraph.moduleVars). Rewritten with the file, dropped with it.
      */
@@ -956,7 +960,10 @@ export class UpdatePipeline {
             if (value === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
             else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
         };
-        if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) put(`tsexp:${file}`, delta?.exports?.length ? delta.exports : undefined);
+        if (TS_EXTENSIONS.some(e => filePath.endsWith(e))) {
+            put(`tsexp:${file}`, delta?.exports?.length ? delta.exports : undefined);
+            put(`tsmem:${file}`, delta && (delta.members ?? {}));
+        }
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
         put(`pyvars:${file}`, delta?.moduleVars);
@@ -1236,6 +1243,8 @@ export class UpdatePipeline {
                 this.dropFromExports(file);
             }
             this.storedImportsCache = new Map();
+            let propertyNames: Set<string> | undefined;
+            const properties = () => propertyNames ??= new Set((this.db.prepare("SELECT symbol_name AS name, modifiers FROM nodes WHERE language = 'python' AND (modifiers LIKE '%property%' OR modifiers LIKE '%.setter%' OR modifiers LIKE '%.getter%' OR modifiers LIKE '%.deleter%')").all() as { name: string }[]).map(r => lastName(r.name)));
             for (const res of results) {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
@@ -1247,10 +1256,22 @@ export class UpdatePipeline {
                     for (const { type } of Object.values(res.delta.moduleVars ?? {})) if (type) unresolved.add(lastName(type));
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     this.seenNames = resolvesByImports(res.event.file_path) ? undefined : new Set();
-                    for (const edge of res.delta.edges) {
+                    for (const raw of res.delta.edges) {
+                        let edge = raw;
+                        // `me.label` is a call when `label` is a property; most attributes are not, and need no lookup.
+                        if (edge.only_property && !properties().has(lastName(edge.to_qname))) {
+                            if (!edge.local_receiver) unresolved.add(valueKey(lastName(edge.to_qname)));
+                            continue;
+                        }
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
 
+                        if (toId !== undefined && edge.edge_type === 'dynamic_calls' && PYTHON_FILE.test(res.event.file_path)) {
+                            const isProperty = this.nodeRepo.getNodeById(toId)?.modifiers?.some(m => PYTHON_PROPERTY.test(m)) ?? false;
+                            if (isProperty) edge = { ...edge, edge_type: 'calls', dynamic: false };
+                            // Not a property: `client.run.x`, `client.run == y` hand over nothing.
+                            else if (edge.only_property) { unresolved.add(valueKey(lastName(edge.to_qname))); continue; }
+                        }
                         if (fromId !== undefined && toId !== undefined) {
                             this.edgeRepo.createEdge({ ...edge, from_id: fromId, to_id: toId });
                             // A-4: the edge's endpoints may live in files outside
@@ -1260,7 +1281,8 @@ export class UpdatePipeline {
                             changedNodeIds.add(toId);
                         } else if (toId === undefined) {
                             const name = awaitedName(edge, imports);
-                            if (name) unresolved.add(name);
+                            // Any variable handed over is such a name: apart, so they do not crowd out the calls that wait for it.
+                            if (name) unresolved.add(edge.edge_type === 'dynamic_calls' ? valueKey(name) : name);
                         }
                     }
                     for (const name of this.seenNames ?? []) unresolved.add(seenKey(name));
@@ -1325,7 +1347,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'modmap:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1563,6 +1585,13 @@ export class UpdatePipeline {
     }
 
     private resolveNodeId(edge: any, side: 'from' | 'to', internalMap: Map<string, number>, imports: ReadonlySet<string> = new Set()): number | undefined {
+        if (side === 'to' && edge.edge_type === 'dynamic_calls') {
+            // A function handed over. A class, or a name of another project, is something else.
+            if (edge.local_receiver) return undefined;
+            const id = this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var, true);
+            const type = id === undefined ? undefined : this.nodeRepo.getNodeById(id)?.symbol_type;
+            return type === 'function' || type === 'method' ? id : undefined;
+        }
         if (side === 'to' && edge.edge_type === 'calls') {
             if (edge.local_receiver) return undefined;
             if (edge.constructs) return this.resolveCreated(edge.from_qname, edge.to_qname, imports, edge.constructs)?.id;
@@ -1727,7 +1756,7 @@ export class UpdatePipeline {
      *   (Go `util.Format`, Rust `util::log`). A variable of unknown type
      *   (`c.configure`) or an expression qualifier is left unresolved.
      */
-    private resolveCallTarget(fromQName: string, target: string, internalMap: Map<string, number>, imports: ReadonlySet<string>, variableIn?: string[]): number | undefined {
+    private resolveCallTarget(fromQName: string, target: string, internalMap: Map<string, number>, imports: ReadonlySet<string>, variableIn?: string[], ownProject = false): number | undefined {
         const lookup = (qname: string): number | undefined => {
             const canonical = toCanonical(qname);
             return internalMap.get(canonical) ?? this.nodeRepo.getNodeByQualifiedName(canonical)?.id;
@@ -1796,7 +1825,7 @@ export class UpdatePipeline {
         if (candidates.length > 0) return pickInScope(candidates, callerFile, imports)?.id;
 
         // Boundaryless Edge Discovery (Task 31)
-        return this.crossProjectResolver?.resolve(target, toCanonical(target));
+        return ownProject ? undefined : this.crossProjectResolver?.resolve(target, toCanonical(target));
     }
 
     /**

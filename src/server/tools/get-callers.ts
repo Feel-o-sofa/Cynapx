@@ -29,13 +29,14 @@ export const getCallersHandler: ToolHandler = {
         const node = ctx.graphEngine.getNodeByQualifiedName(args.qualified_name);
         if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         // M-3: use JOIN query to avoid N+1 getNodeById calls
-        const callers: { qname: string | null; line: number | null; via?: string }[] = ctx.graphEngine.getIncomingEdgesWithCallerNames(node.id!)
-            .map(r => ({ qname: r.qualified_name, line: r.call_site_line }));
+        const asValue = (r: { edge_type: string }) => r.edge_type === 'dynamic_calls' ? { as_value: true } : {};
+        const callers: { qname: string | null; line: number | null; via?: string; as_value?: boolean }[] = ctx.graphEngine.getIncomingEdgesWithCallerNames(node.id!)
+            .map(r => ({ qname: r.qualified_name, line: r.call_site_line, ...asValue(r) }));
         // A call through an interface or base type targets the method it
         // declares; it may run this one. Those callers are listed with `via`.
         for (const parent of ctx.graphEngine.overriddenMethods(node)) {
             for (const r of ctx.graphEngine.getIncomingEdgesWithCallerNames(parent.id!)) {
-                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: parent.qualified_name });
+                callers.push({ qname: r.qualified_name, line: r.call_site_line, ...asValue(r), via: parent.qualified_name });
             }
         }
         // `new Foo()` names the class, which runs its constructor: those are the
@@ -45,7 +46,7 @@ export const getCallersHandler: ToolHandler = {
         if ((isConstructorName(member) || namedAfterClass) && callers.some(c => c.qname === ownerName)) {
             const owner = ctx.graphEngine.getNodeByQualifiedName(ownerName);
             for (const r of owner?.symbol_type === 'class' ? ctx.graphEngine.getIncomingEdgesWithCallerNames(owner.id!) : []) {
-                callers.push({ qname: r.qualified_name, line: r.call_site_line, via: ownerName });
+                callers.push({ qname: r.qualified_name, line: r.call_site_line, ...asValue(r), via: ownerName });
             }
         }
         // Stable call-site order so truncation is deterministic.

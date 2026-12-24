@@ -218,11 +218,11 @@ export class GraphEngine {
         return this._edgeRepo.getIncomingEdges(nodeId, edgeType);
     }
 
-    public getIncomingEdgesWithCallerNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
+    public getIncomingEdgesWithCallerNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null; edge_type: string }[] {
         return this._edgeRepo.getIncomingEdgesWithCallerNames(nodeId);
     }
 
-    public getOutgoingEdgesWithCalleeNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
+    public getOutgoingEdgesWithCalleeNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null; edge_type: string }[] {
         return this._edgeRepo.getOutgoingEdgesWithCalleeNames(nodeId);
     }
 
