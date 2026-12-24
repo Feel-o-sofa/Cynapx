@@ -77,6 +77,17 @@ function isStaticSelfReceiver(nameNode: Parser.SyntaxNode | undefined): boolean 
     return receiver?.type === 'relative_scope' && receiver.text === 'static';
 }
 
+/** Strips trailing generic type arguments (e.g. C# `Find<User>`, C++ `make<int>`, Rust `helper::<i32>`). */
+function stripTrailingTypeArgs(text: string): string {
+    if (!text.endsWith('>')) return text;
+    let depth = 0;
+    for (let i = text.length - 1; i >= 0; i--) {
+        if (text[i] === '>') depth++;
+        else if (text[i] === '<' && --depth === 0) return text.slice(0, i).replace(/::$/, '');
+    }
+    return text;
+}
+
 /**
  * Splits a captured callee into its qualifier and name. Go and Rust capture the
  * whole callee (`util.Format`, `util::log`); other languages capture only the
@@ -84,15 +95,16 @@ function isStaticSelfReceiver(nameNode: Parser.SyntaxNode | undefined): boolean 
  * member expression. Kotlin captures the receiver itself, which is left bare.
  */
 export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefined): { qualifier?: string; name: string } {
-    const qualified = /^(.+)(?:\.|::|->)((?:(?!->)[^.:])+)$/s.exec(text);
+    const clean = stripTrailingTypeArgs(text);
+    const qualified = /^(.+)(?:\.|::|->)((?:(?!->)[^.:])+)$/s.exec(clean);
     if (qualified) return { qualifier: qualified[1], name: qualified[2] };
     if (nameNode && isReceiverQualifiedCall(nameNode)) {
         const receiver = memberContainer(nameNode)!.namedChildren[0];
         if (receiver && receiver.id !== nameNode.id && receiver.endIndex <= nameNode.startIndex) {
-            return { qualifier: receiver.text, name: text };
+            return { qualifier: receiver.text, name: clean };
         }
     }
-    return { name: text };
+    return { name: clean };
 }
 
 /**

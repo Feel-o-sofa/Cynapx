@@ -55,12 +55,13 @@ function usedClasses(declaration: Parser.SyntaxNode): string[] {
 }
 
 /** The file PSR-4 maps a class to, when it exists. */
-function classFile(className: string, absFilePath: string): string | undefined {
+export function resolvePhpClassFile(className: string, absFilePath: string): string | undefined {
     const map = psr4Map(absFilePath);
     if (!map) return undefined;
+    const fqn = className.replace(/^\\/, '');
     for (const [prefix, dirs] of map.prefixes) {
-        if (!className.startsWith(prefix)) continue;
-        const relative = `${className.slice(prefix.length).replace(/\\/g, '/')}.php`;
+        if (!fqn.startsWith(prefix)) continue;
+        const relative = `${fqn.slice(prefix.length).replace(/\\/g, '/')}.php`;
         for (const d of dirs) {
             const file = path.resolve(map.dir, d, relative);
             if (fs.existsSync(file)) return file;
@@ -98,7 +99,7 @@ function includedPath(expr: Parser.SyntaxNode, absFilePath: string): string | un
 /** The project files an `use` declaration or a `require`/`include` expression names, when they can be told. */
 export function resolvePhpImport(node: Parser.SyntaxNode, absFilePath: string): string[] {
     if (node.type === 'namespace_use_declaration') {
-        return usedClasses(node).map(c => classFile(c, absFilePath)).filter((f): f is string => !!f);
+        return usedClasses(node).map(c => resolvePhpClassFile(c, absFilePath)).filter((f): f is string => !!f);
     }
     const target = node.namedChildren[0] && includedPath(node.namedChildren[0], absFilePath);
     // `require 'x.php'` is looked up in PHP's include path, which is not known here.

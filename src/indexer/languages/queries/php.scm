@@ -6,9 +6,9 @@
 (method_declaration name: (name) @method.name) @method.def
 (function_definition name: (name) @function.name) @function.def
 
-(base_clause (name) @relation.inherits)
-(class_interface_clause (name) @relation.implements)
-(use_declaration (name) @relation.inherits)
+(base_clause [(name) (qualified_name)] @relation.inherits)
+(class_interface_clause [(name) (qualified_name)] @relation.implements)
+(use_declaration [(name) (qualified_name)] @relation.inherits)
 (namespace_use_declaration) @import.use
 [(require_expression) (require_once_expression) (include_expression) (include_once_expression)] @import.include
 

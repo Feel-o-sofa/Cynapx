@@ -30,7 +30,7 @@
 (class_specifier name: (type_identifier) @class.name body: (_)) @class.def
 (struct_specifier name: (type_identifier) @class.name body: (_)) @class.def
 
-(base_class_clause [(type_identifier) (qualified_identifier)] @relation.inherits)
+(base_class_clause [(type_identifier) (qualified_identifier) (template_type)] @relation.inherits)
 
 (namespace_definition name: (_) @module.name) @module.def
 (call_expression function: (_) @call.name) @call.expr
