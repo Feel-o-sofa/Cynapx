@@ -13,7 +13,7 @@ import { NodeRepository } from '../db/node-repository';
 import { EdgeRepository, IncomingFileEdge } from '../db/edge-repository';
 import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
-import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ModuleVar, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
+import { FileChangeEvent, CodeParser, DeltaGraph, ChangeType, ImportedName, ModuleVar, RawCodeEdge, TestSpec, memberKey, seenKey, valueKey } from './types';
 import { WorkerPool } from './worker-pool';
 import { calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
@@ -260,6 +260,9 @@ const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSI
 
 /** The decorators that make a Python method run when the attribute is read or written. */
 const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
+
+/** Kotlin packages that no project declares. */
+const LIBRARY_PACKAGE = /^(?:kotlinx?|javax?|androidx?)(?:\.|$)/;
 
 /** A reference to a package, not to a symbol of that name: `package:log`, `crate:Serialize`. */
 const PACKAGE_REFERENCE = /^(?:package|pypi|crate|header):/;
@@ -1595,6 +1598,11 @@ export class UpdatePipeline {
         if (side === 'to' && edge.edge_type === 'calls') {
             if (edge.local_receiver) return undefined;
             if (edge.constructs) return this.resolveCreated(edge.from_qname, edge.to_qname, imports, edge.constructs)?.id;
+            if (edge.imported_from) {
+                // A member of the caller's own type comes first, then what the import names, and nothing else.
+                return (edge.free_fallback ? this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports) : undefined)
+                    ?? this.resolveImportedName(edge.from_qname, edge.imported_from);
+            }
             return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var)
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
@@ -1888,11 +1896,32 @@ export class UpdatePipeline {
      * other types are never candidates.
      */
     private resolveFreeCall(fromQName: string, name: string, imports: ReadonlySet<string>): number | undefined {
-        const callerFile = toCanonical(fromQName.split('#')[0]);
-        const topLevel = this.symbolsNamed(name)
+        return pickInScope(this.topLevelNamed(name), toCanonical(fromQName.split('#')[0]), imports)?.id;
+    }
+
+    private topLevelNamed(name: string): CodeNode[] {
+        return this.symbolsNamed(name)
             .filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(name)) && spelledLike(n, name)
                 && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
-        return pickInScope(topLevel, callerFile, imports)?.id;
+    }
+
+    /**
+     * What an import names together with its package: the symbol in the folder of that package. A root that
+     * the folders leave out (Kotlin) or composer.json maps (PHP) is allowed for by comparing from the end.
+     * Failing that, the only one outside the caller's folder: that folder is the caller's package, not the imported one.
+     */
+    private resolveImportedName(fromQName: string, imported: ImportedName): number | undefined {
+        const dirOf = (file: string) => path.posix.dirname(toCanonical(file));
+        const candidates = this.topLevelNamed(imported.name);
+        const segments = imported.package.map(s => s.toLowerCase());
+        for (let from = 0; from < segments.length; from++) {
+            const folder = `/${segments.slice(from).join('/')}`;
+            const there = candidates.filter(n => dirOf(n.file_path).endsWith(folder));
+            if (there.length > 0) return there.length === 1 ? there[0].id : undefined;
+        }
+        const own = dirOf(fromQName.split('#')[0]);
+        const elsewhere = candidates.filter(n => dirOf(n.file_path) !== own);
+        return elsewhere.length === 1 && !LIBRARY_PACKAGE.test(imported.package.join('.')) ? elsewhere[0].id : undefined;
     }
 
     /**

@@ -138,3 +138,49 @@ describe('a package is not the symbol that has its name', () => {
         expect(edges('depends_on')).toEqual([]);
     });
 });
+
+describe('a function imported by name is the one of that package', () => {
+    const kt = (pkg: string, body: string) => `package ${pkg}\n${body}\n`;
+
+    it('Kotlin: not one of the caller\'s own folder, with and without an alias', async () => {
+        await put({
+            'p/Help.kt': kt('p', 'fun help() {}\nclass Tool'), 'q/Help.kt': kt('q', 'fun help() {}\nclass Tool'),
+            'q/A.kt': kt('q', 'import p.help\nfun a() { help() }'), 'q/B.kt': kt('q', 'fun b() { help() }'),
+            'q/C.kt': kt('q', 'import p.help as h\nfun c() { h() }\nfun d() { help() }'), 'q/D.kt': kt('q', 'import p.Tool as T\nfun e() { T() }'),
+            'q/E.kt': kt('q', 'import p.help\nclass E { fun help() {}\nfun go() { help() } }\nclass F { fun go() { help() } }'),
+        });
+        expect(edges('calls')).toEqual([
+            'q/a.kt#a -> p/help.kt#help', 'q/b.kt#b -> q/help.kt#help', 'q/c.kt#c -> p/help.kt#help', 'q/c.kt#d -> q/help.kt#help',
+            'q/d.kt#e -> p/help.kt#tool', 'q/e.kt#e.go -> q/e.kt#e.help', 'q/e.kt#f.go -> p/help.kt#help',
+        ]);
+    });
+
+    it('Kotlin: the folder that matches most of the package, and none for a library or when two match alike', async () => {
+        await put({
+            'a/util/U.kt': kt('org.x.a.util', 'fun help() {}\nfun max() {}'), 'b/util/U.kt': kt('org.x.b.util', 'fun help() {}'),
+            'q/A.kt': kt('q', 'import org.x.b.util.help\nfun a() { help() }'), 'q/B.kt': kt('q', 'import lib.util.help\nfun b() { help() }'),
+            'q/C.kt': kt('q', 'import kotlin.math.max\nfun c() { max() }'),
+        });
+        expect(edges('calls')).toEqual(['q/a.kt#a -> b/util/u.kt#help']);
+    });
+
+    it('PHP: `use function`, in a group and with an alias', async () => {
+        const php = (ns: string, body: string) => `<?php\nnamespace ${ns};\n${body}\n`;
+        await put({
+            'src/help.php': php('P', 'function help() {}\nfunction other() {}'), 'app/help.php': php('Q', 'function help() {}\nfunction other() {}'),
+            'app/a.php': php('Q', 'use function P\\help;\nfunction a() { Help(); }'), 'app/b.php': php('Q', 'use function P\\{help as h, other};\nfunction b() { h(); other(); }'),
+            'app/c.php': php('Q', 'use P\\{function other, Cls};\nfunction c() { other(); help(); }'),
+        });
+        expect(edges('calls')).toEqual([
+            'app/a.php#a -> src/help.php#help', 'app/b.php#b -> src/help.php#help', 'app/b.php#b -> src/help.php#other',
+            'app/c.php#c -> app/help.php#help', 'app/c.php#c -> src/help.php#other',
+        ]);
+    });
+
+    it('waits for the function when it is not there yet', async () => {
+        await put({ 'q/Help.kt': kt('q', 'fun help() {}'), 'q/A.kt': kt('q', 'import p.help as h\nfun a() { h() }') });
+        expect(edges('calls')).toEqual([]);
+        await put({ 'p/Help.kt': kt('p', 'fun help() {}') });
+        expect(edges('calls')).toEqual(['q/a.kt#a -> p/help.kt#help']);
+    });
+});

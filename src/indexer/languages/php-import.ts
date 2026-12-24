@@ -7,6 +7,7 @@ import Parser from 'tree-sitter';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileStamp } from '../../utils/file-stamp';
+import { ImportedName } from '../types';
 
 /** composer.json's PSR-4 prefixes with their directories, by composer.json path and stamp. */
 const composerCache = new Map<string, { stamp: string | undefined; dir: string; prefixes: Array<[string, string[]]> }>();
@@ -51,6 +52,23 @@ function usedClasses(declaration: Parser.SyntaxNode): string[] {
         if (declaration.children.some(c => c.type === 'function' || c.type === 'const')) continue;
         const name = clause.namedChildren.find(c => c.type === 'qualified_name' || c.type === 'name')?.text;
         if (name) names.push((prefix ? `${prefix}\\${name}` : name).replace(/^\\/, ''));
+    }
+    return names;
+}
+
+/** What `use function P\help`, `use function P\{a, b as c}` and `use P\{function d}` import, by the lowercase name it is called by. */
+export function usedPhpFunctions(root: Parser.SyntaxNode): Map<string, ImportedName> {
+    const names = new Map<string, ImportedName>();
+    const isFunction = (n: Parser.SyntaxNode) => n.children.some(c => c.type === 'function');
+    for (const declaration of root.descendantsOfType('namespace_use_declaration')) {
+        const prefix = declaration.namedChildren.find(c => c.type === 'namespace_name')?.text;
+        for (const clause of declaration.descendantsOfType('namespace_use_clause')) {
+            if (!isFunction(declaration) && !isFunction(clause)) continue;
+            const written = clause.namedChildren.find(c => c.type === 'qualified_name' || c.type === 'name')?.text;
+            const path = (prefix ? `${prefix}\\${written}` : written ?? '').split('\\').filter(Boolean);
+            const name = path.pop();
+            if (name) names.set((clause.childForFieldName('alias')?.text ?? name).toLowerCase(), { name, package: path });
+        }
     }
     return names;
 }

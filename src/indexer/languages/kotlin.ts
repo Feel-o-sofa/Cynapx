@@ -5,7 +5,7 @@
  */
 import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
-import { TestSpec } from '../types';
+import { ImportedName, TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
 import { resolveJvmImport } from './jvm-import';
 import { toCanonical } from '../../utils/paths';
@@ -78,6 +78,18 @@ export const kotlinDescriptor: LanguageDescriptor = {
     ],
     defaultSymbolType: 'function',
     implicitMemberCalls: true,
+    importedNames(root) {
+        const names = new Map<string, ImportedName>();
+        for (const header of root.descendantsOfType('import_header')) {
+            const path = header.namedChildren.find(c => c.type === 'identifier')?.text.replace(/[\s`]/g, '').split('.') ?? [];
+            const name = path.pop();
+            // `p.*` names nothing, and `p.Colors.red` a member of an object.
+            if (!name || path.length === 0 || /^[A-Z]/.test(path[path.length - 1]) || header.namedChildren.some(c => c.type === 'wildcard_import')) continue;
+            const alias = header.namedChildren.find(c => c.type === 'import_alias')?.namedChildren[0]?.text;
+            names.set(alias ?? name, { name, package: path });
+        }
+        return names;
+    },
     preprocessSource: joinConstructorLine,
     decisionPoints: ['if_expression', 'for_statement', 'while_statement', 'catch_block'],
     normalizeDocstring(raw: string): string {

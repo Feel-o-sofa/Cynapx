@@ -85,6 +85,8 @@ export interface LanguageDescriptor {
      * languages where it always names a free function (Python, Rust, Go, JS).
      */
     implicitMemberCalls?: boolean;
+    /** See LanguageProvider.importedNames. */
+    importedNames?: LanguageProvider['importedNames'];
     /** See LanguageProvider.createdType. */
     createdType?: LanguageProvider['createdType'];
     /**
@@ -165,6 +167,10 @@ export function createLanguageProvider(descriptor: LanguageDescriptor): Language
 
     if (descriptor.createdType) {
         provider.createdType = descriptor.createdType;
+    }
+
+    if (descriptor.importedNames) {
+        provider.importedNames = descriptor.importedNames;
     }
 
     if (descriptor.implicitMemberCalls) {

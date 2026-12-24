@@ -4,7 +4,7 @@
  * See LICENSE in the project root for license information.
  */
 import Parser from 'tree-sitter';
-import { CodeParser, DeltaGraph, RawCodeEdge, LanguageProvider, ModuleVar, TestSpec } from './types';
+import { CodeParser, DeltaGraph, ImportedName, RawCodeEdge, LanguageProvider, ModuleVar, TestSpec } from './types';
 import { CodeNode, SymbolType, Visibility } from '../types';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1461,6 +1461,8 @@ export class TreeSitterParser implements CodeParser {
             edges.push({ from_qname: from, to_qname: to, edge_type: 'calls', dynamic: false, call_site_line: def.node.startPosition.row + 1 });
         }
 
+        const importedByName = provider.importedNames?.(tree.rootNode);
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -1537,6 +1539,7 @@ export class TreeSitterParser implements CodeParser {
                     let toQName = targetName;
                     let freeFallback: string | undefined;
                     let localReceiver = false, aliased = false, asWritten: string | undefined;
+                    let importedFrom: ImportedName | undefined;
                     if (callee.qualifier === undefined) {
                         if (!isReceiverQualifiedCall(targetNode)) {
                             localTarget = sameSpelling(resolveLocal(callee.name.toLowerCase(), fromQName), callee.name);
@@ -1558,6 +1561,7 @@ export class TreeSitterParser implements CodeParser {
                             }
                             // Java `shared()` in a subclass: an inherited member.
                             const owner = callerNode ? ownerOf(callerNode) : undefined;
+                            if (!localTarget) importedFrom = importedByName?.get(provider.languageName === 'php' ? callee.name.toLowerCase() : callee.name);
                             if (!localTarget && provider.implicitMemberCalls && owner?.name) {
                                 toQName = `${owner.name}.${callee.name}`;
                                 freeFallback = callee.name;
@@ -1649,6 +1653,7 @@ export class TreeSitterParser implements CodeParser {
                         dynamic: handedOver || localTarget === undefined,
                         call_site_line: node.startPosition.row + 1,
                         ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {}),
+                        ...(importedFrom ? { imported_from: importedFrom } : {}),
                         ...(onlyProperty ? { only_property: true } : {}),
                         ...(localReceiver && !localTarget ? { local_receiver: true } : {}),
                     });

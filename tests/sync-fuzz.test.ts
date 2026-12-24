@@ -203,7 +203,7 @@ const others: Record<string, Project> = {
     kotlin: variants({
         'p/Base.kt': ['package p\nopen class Base { fun run(): Int = 1 }\n', 'package p\nopen class Base\n', 'package p\ninterface Base { fun run(): Int }\nfun help(): Int = 1\n'],
         'p/Client.kt': ['package p\nclass Client : Base()\n', 'package p\nclass Client { fun run(): Int = 2 }\nfun make(): Client = Client()\n', 'package p\nfun help(): Int = 2\n'],
-        'q/App.kt': ['package q\nimport p.Client\nfun go(c: Client): Int = c.run()\n', 'package q\nimport p.make\nfun go(): Int = make().run()\n', 'package q\nimport p.help\nfun go(): Int = help()\n', 'package q\nimport p.*\nfun go(): Int { val c = Client(); return c.run() }\n'],
+        'q/App.kt': ['package q\nimport p.Client\nfun go(c: Client): Int = c.run()\n', 'package q\nimport p.make\nfun go(): Int = make().run()\n', 'package q\nimport p.help\nfun go(): Int = help()\n', 'package q\nimport p.help as h\nfun go(): Int = h()\n', 'package q\nimport p.*\nfun go(): Int { val c = Client(); return c.run() }\n'],
         'q/Base.kt': ['package q\nopen class Base { fun run(): Int = 3 }\n', 'package q\nfun help(): Int = 3\n'],
         'p/Use.kt': ['package p\nclass Use : Base() { fun go(): Int = run() }\n', 'package p\nclass Use(val c: Client) { fun go(): Int = c.run() }\n', 'package p\nfun use(): Int = help()\n'],
     }),
@@ -217,7 +217,7 @@ const others: Record<string, Project> = {
     php: variants({
         'src/Base.php': ['<?php\nnamespace P;\nclass Base { public function run() { return 1; } }\n', '<?php\nnamespace P;\nclass Base { }\n', '<?php\nnamespace P;\ntrait Base { public function run() { return 1; } }\n'],
         'src/Client.php': ['<?php\nnamespace P;\nclass Client extends Base { }\n', '<?php\nnamespace P;\nclass Client { public function run() { return 2; } public static function make(): Client { return new Client(); } }\n', '<?php\nnamespace P;\nclass Client { use Base; }\nfunction help() { return 1; }\n'],
-        'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { $c = new Client(); return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { return Client::make()->run(); } }\n', '<?php\nnamespace Q;\nuse function P\\help;\nfunction go() { return help(); }\n'],
+        'app/App.php': ['<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go(Client $c) { return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { $c = new Client(); return $c->run(); } }\n', '<?php\nnamespace Q;\nuse P\\Client;\nclass App { function go() { return Client::make()->run(); } }\n', '<?php\nnamespace Q;\nuse function P\\help;\nfunction go() { return help(); }\n', '<?php\nnamespace Q;\nuse function P\\help as h;\nfunction go() { return h(); }\n'],
         'app/Base.php': ['<?php\nnamespace Q;\nclass Base { public function run() { return 3; } }\n', '<?php\nnamespace Q;\nfunction help() { return 3; }\n'],
         'src/Use.php': ['<?php\nnamespace P;\nclass UseIt extends Client { function go() { return $this->run(); } }\n', '<?php\nnamespace P;\nfunction go2() { return help(); }\n'],
     }),

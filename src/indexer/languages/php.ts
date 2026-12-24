@@ -7,7 +7,7 @@ import Parser from 'tree-sitter';
 import { LanguageDescriptor } from './descriptor';
 import { TestSpec } from '../types';
 import { inferProdFilePath, truncate } from './test-spec-helpers';
-import { hasPhpClassMap, resolvePhpImport, resolvePhpClassFile, usedPhpClass } from './php-import';
+import { hasPhpClassMap, resolvePhpImport, resolvePhpClassFile, usedPhpClass, usedPhpFunctions } from './php-import';
 import { toCanonical } from '../../utils/paths';
 
 /** True if the enclosing class looks like a PHPUnit test class (`FooTest` / extends TestCase). */
@@ -65,6 +65,7 @@ export const phpDescriptor: LanguageDescriptor = {
         ['method', 'method']
     ],
     defaultSymbolType: 'function',
+    importedNames: usedPhpFunctions,
     decisionPoints: ['if_statement', 'for_statement', 'foreach_statement', 'while_statement', 'catch_clause'],
     normalizeDocstring(raw: string): string {
         // PHPDoc block (/** ... */), plain block, // or # line comments.
