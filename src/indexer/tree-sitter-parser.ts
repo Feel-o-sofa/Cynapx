@@ -787,6 +787,24 @@ function annotationType(text: string): string | undefined {
 }
 
 /**
+ * The classes that a function returns new objects of: `return LLMService()` in one branch, `return
+ * Embedded()` in another. Undefined when it says itself what it returns, or returns anything else but `None`.
+ */
+function createdByReturns(fn: Parser.SyntaxNode): string[] | undefined {
+    if (fn.childForFieldName('return_type') || fn.parent?.type === 'decorated_definition' || fn.children.some(c => c.type === 'async')) return undefined;
+    if (ownNodes(fn, ['yield']).length > 0) return undefined;
+    const types = new Set<string>();
+    for (const statement of ownNodes(fn, ['return_statement'])) {
+        const value = statement.namedChildren.find(c => c.type !== 'comment');
+        if (!value || value.type === 'none') continue;
+        const type = value.type === 'call' ? value.childForFieldName('function')?.text ?? '' : '';
+        if (!/^(?:[A-Za-z_]\w*\.)*_*[A-Z]\w*$/.test(type)) return undefined;
+        types.add(type);
+    }
+    return types.size > 0 ? [...types].sort() : undefined;
+}
+
+/**
  * Python module-level variables with a provable type. Every binding of the name
  * in the file (module level, a function that declares it `global`) must be `None`
  * or the same typed value: a constructor or function call (`svc = Service()`,
@@ -855,12 +873,16 @@ function pythonModuleVars(root: Parser.SyntaxNode): { vars: Record<string, Modul
             }
         }
     }
+    const functions = root.namedChildren.filter(n => n.type === 'function_definition');
     const result: Record<string, ModuleVar> = {};
     for (const [name, list] of bindings) {
         const typed = list.filter((b): b is ModuleVar => typeof b !== 'string');
         if (typed.length === 0 || list.includes('other') || list.includes('import')) continue;
         if (typed.some(t => t.call !== typed[0].call || t.type !== typed[0].type)) continue;
-        result[name] = typed[0];
+        const { call } = typed[0];
+        const makers = call && bindings.get(call)?.length === 1 ? functions.filter(f => f.childForFieldName('name')?.text === call) : [];
+        const returns = makers.length === 1 ? createdByReturns(makers[0]) : undefined;
+        result[name] = returns ? { ...typed[0], returns } : typed[0];
     }
     return { vars: result, bound: new Set([...bindings].filter(([, list]) => list.some(b => b !== 'import')).map(([name]) => name)) };
 }

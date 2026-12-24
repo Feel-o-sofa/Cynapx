@@ -178,6 +178,13 @@ const others: Record<string, Project> = {
         'app1.py': ['from m import helper\n\ndef go():\n    use(helper)\n    return {"h": helper}\n', 'import m\n\ndef go(helper):\n    use(m.helper, helper)\n', 'from m import M\n\nclass App(M):\n    def go(self):\n        use(cb=self.run)\n        return M()\n'],
         'app2.py': ['from n import helper\n\ndef go(cb=helper):\n    return cb\n', 'from n import M\n\nclass App(M):\n    def go(self):\n        return [self.run, self.go]\n', 'from n import svc\n\ndef go():\n    use(svc.run)\n', 'from n import M\n\ndef go(m: M):\n    m.run = 1\n    return m.run.x\n'],
     }),
+    'python factories': variants({
+        'svc.py': ['class A:\n    def run(self):\n        return 1\n\ndef make(x):\n    if x:\n        from other import B\n        return B()\n    return A()\n\nsvc = make(1)\n', 'from other import B\n\ndef make():\n    return B()\n\nsvc = make()\n', 'from other import B\n\nclass A(B):\n    pass\n\ndef make(x):\n    return A() if x else B()\n\nsvc = make(1)\n', 'from other import A, B\n\ndef make(x):\n    if x:\n        return A()\n    return B()\n\nsvc = make(1)\n'],
+        'other.py': ['class B:\n    def run(self):\n        return 2\n', 'from base import Base\n\nclass B(Base):\n    pass\n\nclass A:\n    def run(self):\n        return 3\n', 'class A:\n    pass\n'],
+        'base.py': ['class Base:\n    def run(self):\n        return 4\n', 'class Base:\n    pass\n'],
+        'use1.py': ['from svc import svc\n\ndef go():\n    return svc.run()\n', 'import svc\n\ndef go():\n    return svc.svc.run()\n', 'from pkg import svc\n\ndef go():\n    svc.run()\n    svc.stop()\n'],
+        'pkg/__init__.py': ['from svc import svc\n', 'svc = 1\n'],
+    }),
     'python mixins': variants({
         'mix.py': ['class Mix:\n    def go(self):\n        self.capture()\n        return self.show()\n', 'class Mix:\n    def go(self):\n        return self.capture()\n    def capture(self):\n        return 1\n', 'from core import Core\n\nclass Mix(Core):\n    def go(self):\n        return self.capture()\n', 'import tk\n\nclass Mix(tk.Frame):\n    def go(self):\n        return self.capture()\n', 'class Other:\n    pass\n'],
         'core.py': ['class Core:\n    def capture(self):\n        return 2\n', 'class Core:\n    def show(self):\n        return 2\n', 'from mix import Mix\n\nclass Core(Mix):\n    capture = 1\n', 'class Core:\n    pass\n'],

@@ -263,7 +263,17 @@ const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSI
 /** Library bases that call no method of a class by its name: exceptions, markers, plain data. */
 const NEUTRAL_BASE = /(?:^|[.\\:#])(?:object|ABC|Protocol|Generic|Enum|IntEnum|StrEnum|Flag|IntFlag|NamedTuple|TypedDict|BaseModel|Object|Serializable|Cloneable|Comparable|\w*(?:Error|Exception|Warning))(?:$|[<\[(])/;
 
-/** In index_metadata: the edges that linkSelfCalls made, `[from, to, line]` with qualified names, sorted. */
+const ofSeveralClasses = (variable: ModuleVar): boolean => (variable.returns?.length ?? 0) > 1;
+
+/** `svc.run()` through a module variable (RawCodeEdge.module_var) that found no target: caller, `svc`, `run`, line, module_var. */
+type VariableCall = [from: string, variable: string, member: string, line: number, sources: string[]];
+
+function variableCallOf(edge: RawCodeEdge): VariableCall | undefined {
+    const written = edge.edge_type === 'calls' && edge.module_var ? /^([\w.]+)\.(\w+)$/.exec(edge.to_qname) : null;
+    return written && edge.call_site_line !== undefined ? [toCanonical(edge.from_qname), written[1], written[2], edge.call_site_line, edge.module_var!] : undefined;
+}
+
+/** In index_metadata: the edges that linkOpenCalls made, `[from, to, line]` with qualified names, sorted. */
 const SELF_LINKS = 'selflinks';
 /** A `self.m()` whose class and bases have no `m`: caller, class, `m`, line. */
 type SelfCall = [from: string, owner: string, member: string, line: number];
@@ -995,24 +1005,33 @@ export class UpdatePipeline {
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
     }
 
-    private replaceSelfCalls(filePath: string, calls: SelfCall[]): void {
+    /** The calls of a file that linkOpenCalls looks up. */
+    private replaceOpenCalls(filePath: string, selfCalls: SelfCall[], variableCalls: VariableCall[]): void {
         if (!PYTHON_FILE.test(filePath)) return;
-        const key = `selfcalls:${toCanonical(filePath)}`;
-        if (calls.length === 0) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
-        else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(calls));
+        for (const [kind, calls] of [['selfcalls', selfCalls], ['varcalls', variableCalls]] as const) {
+            const key = `${kind}:${toCanonical(filePath)}`;
+            if (calls.length === 0) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
+            else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(calls));
+        }
     }
 
     /**
+     * Calls that can run more than one method, each of which is linked:
+     *
      * `self.capture()` in a mixin that has no `capture`: the class that inherits the mixin has it, itself or
-     * from another base. Each class that does is linked, since the call runs the method of each.
+     * from another base. `svc.run()`, where `svc = make()` and make returns one of several classes.
+     *
      * All such calls of the project are looked up after every batch, and only what differs from the
      * links of last time is written: a new subclass changes the answer for a file that nothing else wakes.
      * `written`: the files of this batch, whose own edges are new.
      */
-    private linkSelfCalls(written: ReadonlySet<string>, changedNodeIds: Set<number>): void {
+    private linkOpenCalls(written: ReadonlySet<string>, changedNodeIds: Set<number>): void {
         const rows = this.db.prepare("SELECT value FROM index_metadata WHERE key LIKE 'selfcalls:%'").all() as { value: string }[];
         const before = this.storedFact<[string, string, number][]>(SELF_LINKS) ?? [];
-        if (rows.length === 0 && before.length === 0) return;
+        // The variables with several classes are few; the calls through any variable or module are many.
+        const several = new Set((this.db.prepare("SELECT value FROM index_metadata WHERE key LIKE 'pyvars:%' AND instr(value, '\"returns\":[') > 0").all() as { value: string }[])
+            .flatMap(r => Object.entries(JSON.parse(r.value) as Record<string, ModuleVar>).filter(([, v]) => ofSeveralClasses(v)).map(([name]) => name)));
+        if (rows.length === 0 && before.length === 0 && several.size === 0) return;
         const targets = new Map<string, string[]>();
         const wanted = new Map<string, [string, string, number]>();
         for (const [from, owner, member, line] of rows.flatMap(r => JSON.parse(r.value) as SelfCall[])) {
@@ -1020,6 +1039,16 @@ export class UpdatePipeline {
             let found = targets.get(key);
             if (!found) targets.set(key, found = this.onSubclasses(owner, member));
             for (const to of found) wanted.set(JSON.stringify([from, to, line]), [from, to, line]);
+        }
+        const throughVariables = several.size === 0 ? [] : this.db.prepare("SELECT substr(key, 10) AS file, value FROM index_metadata WHERE key LIKE 'varcalls:%'").all() as { file: string; value: string }[];
+        for (const { file, value } of throughVariables) {
+            for (const [from, variable, member, line, sources] of JSON.parse(value) as VariableCall[]) {
+                if (!several.has(variable.slice(variable.lastIndexOf('.') + 1))) continue;
+                for (const id of this.membersOnModuleVar(file, variable, member, this.importsOf(file), sources)) {
+                    const to = this.nodeRepo.getNodeById(id)!.qualified_name;
+                    wanted.set(JSON.stringify([from, to, line]), [from, to, line]);
+                }
+            }
         }
         const idOf = (qname: string) => this.nodeRepo.getNodeByQualifiedName(qname)?.id;
         const existing = this.db.prepare("SELECT id FROM edges WHERE from_id = ? AND to_id = ? AND edge_type = 'calls' AND call_site_line = ? LIMIT 1");
@@ -1168,8 +1197,10 @@ export class UpdatePipeline {
             if (!PYTHON_FILE.test(file)) continue;
             const key = toCanonical(file);
             for (const [name, variable] of Object.entries(this.moduleVarsOf(key))) {
-                const type = this.typeOfModuleVar(key, variable);
-                if (type) types.set(`${key}\0${name}`, { file, bases: type.qualified_name });
+                const found = this.typesOfModuleVar(key, variable);
+                // Calls through a variable of several classes are resolved elsewhere (linkOpenCalls), so becoming one is a change too.
+                const several = ofSeveralClasses(variable);
+                if (several || found.length > 0) types.set(`${key}\0${name}`, { file, bases: `${several ? 'several\n' : ''}${found.map(t => t.qualified_name).join('\n')}` });
             }
         }
         return types;
@@ -1344,13 +1375,13 @@ export class UpdatePipeline {
             for (const res of results) {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
-                const selfCalls: SelfCall[] = [];
+                const selfCalls: SelfCall[] = [], variableCalls: VariableCall[] = [];
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
                     for (const key of res.delta.resolvedThrough ?? []) unresolved.add(throughKey(key));
                     for (const name of res.delta.awaitedNames ?? []) unresolved.add(name);
                     // `svc: Service`: no edge stands for the annotation, and the class may come later.
-                    for (const { type } of Object.values(res.delta.moduleVars ?? {})) if (type) unresolved.add(lastName(type));
+                    for (const { type, returns } of Object.values(res.delta.moduleVars ?? {})) for (const name of returns ?? (type ? [type] : [])) unresolved.add(lastName(name));
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
                     this.seenNames = resolvesByImports(res.event.file_path) ? undefined : new Set();
                     for (const raw of res.delta.edges) {
@@ -1379,6 +1410,8 @@ export class UpdatePipeline {
                         } else if (toId === undefined) {
                             const selfCall = PYTHON_FILE.test(res.event.file_path) ? selfCallOf(edge) : undefined;
                             if (selfCall) selfCalls.push(selfCall);
+                            const variableCall = variableCallOf(edge);
+                            if (variableCall) variableCalls.push(variableCall);
                             const name = awaitedName(edge, imports);
                             // Methods of a class with a base outside the project may be called by that base (see findDeadCodeCandidates).
                             if (INHERITANCE.has(edge.edge_type) && !NEUTRAL_BASE.test(edge.to_qname)) unresolved.add(externalBaseKey(toCanonical(edge.from_qname)));
@@ -1391,10 +1424,10 @@ export class UpdatePipeline {
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replaceImportFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
-                this.replaceSelfCalls(res.event.file_path, selfCalls);
+                this.replaceOpenCalls(res.event.file_path, selfCalls, variableCalls);
             }
             if (results.some(r => r.status === 'success' && PYTHON_FILE.test(r.event.file_path))) {
-                this.linkSelfCalls(new Set(results.flatMap(r => r.status === 'success' ? [toCanonical(r.event.file_path)] : [])), changedNodeIds);
+                this.linkOpenCalls(new Set(results.flatMap(r => r.status === 'success' ? [toCanonical(r.event.file_path)] : [])), changedNodeIds);
             }
 
             // Calls through a type lead to its bases. Which files that concerns is known only
@@ -1452,7 +1485,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%' OR key LIKE 'selfcalls:%' OR key = 'selflinks'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%' OR key LIKE 'selfcalls:%' OR key LIKE 'varcalls:%' OR key = 'selflinks'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1501,12 +1534,14 @@ export class UpdatePipeline {
             this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), this.existingReexports(delta)]] : []);
             this.storedImportsCache = new Map();
             const imports = this.withPackageExports(importedFiles(delta), namesFromPackages(delta));
-            const selfCalls: SelfCall[] = [];
+            const selfCalls: SelfCall[] = [], variableCalls: VariableCall[] = [];
             for (const edge of delta.edges) {
                 const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                 const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
                 const selfCall = toId === undefined && PYTHON_FILE.test(filePath) ? selfCallOf(edge) : undefined;
                 if (selfCall) selfCalls.push(selfCall);
+                const variableCall = toId === undefined ? variableCallOf(edge) : undefined;
+                if (variableCall) variableCalls.push(variableCall);
                 if (fromId !== undefined && toId !== undefined) {
                     this.edgeRepo.createEdge({ ...edge, from_id: fromId, to_id: toId });
                     changedNodeIds.add(fromId);
@@ -1514,8 +1549,8 @@ export class UpdatePipeline {
                 }
             }
 
-            this.replaceSelfCalls(filePath, selfCalls);
-            if (PYTHON_FILE.test(filePath)) this.linkSelfCalls(new Set([toCanonical(filePath)]), changedNodeIds);
+            this.replaceOpenCalls(filePath, selfCalls, variableCalls);
+            if (PYTHON_FILE.test(filePath)) this.linkOpenCalls(new Set([toCanonical(filePath)]), changedNodeIds);
 
             // A-4: reconcile fan_in / fan_out for the changed nodes only
             // (the triggers already maintained them incrementally).
@@ -2061,15 +2096,19 @@ export class UpdatePipeline {
         return this.batchModuleVars.get(file) ?? this.storedFact<Record<string, ModuleVar>>(`pyvars:${file}`) ?? {};
     }
 
-    /** The class of a Python module variable: constructed, declared, or what the called function is annotated to return. */
-    private typeOfModuleVar(file: string, variable: ModuleVar): CodeNode | undefined {
+    /** The class of a Python module variable: constructed, declared, or what the called function is annotated to return; the classes, when that function creates one of several. */
+    private typesOfModuleVar(file: string, variable: ModuleVar): CodeNode[] {
         const scope = this.importsOf(file);
-        if (variable.type) return this.resolveBase(`${file}#`, variable.type, scope);
+        if (variable.returns) {
+            const types = variable.returns.flatMap(name => this.resolveBase(`${file}#`, name, scope) ?? []);
+            return [...new Map(types.map(t => [t.id, t])).values()];
+        }
+        if (variable.type) return [this.resolveBase(`${file}#`, variable.type, scope) ?? []].flat();
         const result = this.callResult(file, `${variable.call}()`, new Map(), scope, 0);
-        if (!result) return undefined;
-        if ('type' in result) return result.type;
+        if (!result) return [];
+        if ('type' in result) return [result.type];
         const name = returnTypeName(result.declared), home = toCanonical(result.callee.file_path);
-        return name ? this.typeInScope(name, home, this.importsOf(home)) : undefined;
+        return name ? [this.typeInScope(name, home, this.importsOf(home)) ?? []].flat() : [];
     }
 
     /**
@@ -2077,18 +2116,25 @@ export class UpdatePipeline {
      * of the file it imports the name from (RawCodeEdge.module_var), or of module `m`: the member of the variable's type.
      */
     private resolveOnModuleVar(callerFile: string, qualifier: string, member: string, imports: ReadonlySet<string>, sources: string[]): number | undefined {
-        if (!PYTHON_FILE.test(callerFile)) return undefined;
+        return this.membersOnModuleVar(callerFile, qualifier, member, imports, sources, true)[0];
+    }
+
+    /** The same for a variable that can be of several classes: the member of each that has it. `ofOne`: nothing for such a variable. */
+    private membersOnModuleVar(callerFile: string, qualifier: string, member: string, imports: ReadonlySet<string>, sources: string[], ofOne = false): number[] {
+        if (!PYTHON_FILE.test(callerFile)) return [];
         const [, module, name] = /^(?:(.*[^.])\.|(?=\.*\w+$))?\.*(\w+)$/s.exec(qualifier) ?? [];
-        if (!name) return undefined;
+        if (!name) return [];
         const has = (file: string) => Object.prototype.hasOwnProperty.call(this.moduleVarsOf(file), name);
         // The file the name was imported from, or for a package what it passes on under that name.
         const files = module ? filesOfModule(module, callerFile, imports)
             : [...this.withPackageExports(new Set(sources), new Map(sources.map(f => [f, new Set([name])])))];
         const owners = files.filter(f => PYTHON_FILE.test(f) && has(f));
-        if (owners.length !== 1) return undefined;
-        const type = this.typeOfModuleVar(owners[0], this.moduleVarsOf(owners[0])[name]);
-        if (!type || type.id === undefined) return undefined;
-        return this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id ?? this.resolveInherited(type, member, new Set());
+        if (owners.length !== 1) return [];
+        const variable = this.moduleVarsOf(owners[0])[name];
+        if (ofOne && ofSeveralClasses(variable)) return []; // linkOpenCalls
+        const members = this.typesOfModuleVar(owners[0], variable).flatMap(type =>
+            this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id ?? this.resolveInherited(type, member, new Set()) ?? []);
+        return [...new Set(members)];
     }
 
     /** The class or interface named `name` that the caller sees (see pickInScope). */
@@ -2134,14 +2180,14 @@ export class UpdatePipeline {
         return this.storedImportsOf(file);
     }
 
-    /** The files a file imports according to the stored `depends_on` edges. */
+    /** The files a file imports according to the stored `depends_on` edges, also from within a function (as importedFiles has them). */
     private storedImportsOf(file: string): Set<string> {
         const cached = this.storedImportsCache.get(file);
         if (cached) return cached;
         const imports = new Set((this.db.prepare(`
             SELECT t.qualified_name AS q FROM edges e
             JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
-            WHERE f.qualified_name = ? AND e.edge_type = 'depends_on'`).all(file) as { q: string }[]).map(r => r.q));
+            WHERE f.file_path = ? AND e.edge_type = 'depends_on'`).all(this.nodeRepo.getNodeByQualifiedName(file)?.file_path ?? file) as { q: string }[]).map(r => r.q));
         this.storedImportsCache.set(file, imports);
         return imports;
     }

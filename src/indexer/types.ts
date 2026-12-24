@@ -110,6 +110,8 @@ export const memberKey = (name: string): string => `member/${name}`;
 export interface ModuleVar {
     call?: string;
     type?: string;
+    /** Where `call` is a function of the same file without a return annotation: the classes it creates in its `return`s, sorted. */
+    returns?: string[];
 }
 
 /**

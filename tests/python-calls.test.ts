@@ -341,6 +341,33 @@ describe('self.m() in a mixin, where the class that inherits it has m', () => {
     });
 });
 
+describe('a module variable made by a function of the same file without annotation', () => {
+    const service = (returns: string) => `from other import Embedded\n\nclass Service:\n    def run(self):\n        return 1\n\ndef make(x):\n${returns}\n\nsvc = make(1)\n`;
+    const others = {
+        'other.py': 'class Embedded:\n    def run(self):\n        return 2\n    def stop(self):\n        return 3\n',
+        'use.py': 'from svc import svc\n\ndef go():\n    svc.run()\n    svc.stop()\n',
+    };
+    const from = async (returns: string) => (await calls({ 'svc.py': service(returns), ...others })).filter(e => e.startsWith('use.py#go')).sort();
+
+    it('is of the class that the function creates, or of each of them', async () => {
+        expect(await from('    return Service()')).toEqual(['use.py#go -> svc.py#service.run']);
+        expect(await from('    if x:\n        return Embedded()\n    elif x is None:\n        return None\n    return Service()')).toEqual([
+            'use.py#go -> other.py#embedded.run', 'use.py#go -> other.py#embedded.stop', 'use.py#go -> svc.py#service.run',
+        ]);
+    });
+
+    it('is of no class when the function returns anything else, or yields', async () => {
+        for (const other of ['    if x:\n        return x\n    return Service()', '    yield 1\n    return Service()', '    return build()', '    def inner():\n        return Service()\n    return inner']) {
+            expect(await from(other), other).toEqual([]);
+        }
+    });
+
+    it('a class imported inside the function is found', async () => {
+        const out = await calls({ ...others, 'svc.py': 'def make():\n    from other import Embedded\n    return Embedded()\n\nsvc = make()\n' });
+        expect(out).toContain('use.py#go -> other.py#embedded.stop');
+    });
+});
+
 describe('review of phase 56: smaller things', () => {
     it('a binding in a nested def does not hide the alias from the outer function', async () => {
         const out = await calls({
