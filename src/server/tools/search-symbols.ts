@@ -12,6 +12,9 @@ export const SEMANTIC_FALLBACK_NOTICE =
     'Note: semantic search is unavailable (embeddings are disabled or the embedding provider failed); ' +
     'these are keyword-index results. Set CYNAPX_EMBED_PROVIDER, or run with CYNAPX_TOOL_PROFILE=full, to enable it.';
 
+/** The index cannot translate a Korean question, the agent that asked can. */
+const NO_CODE_NOTICE = 'Note: no code has these words. Names and comments in this project may be English: search again with English words.';
+
 export const searchSymbolsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
         // M-2 v22: validate schema-required arg `query` before it reaches
@@ -93,6 +96,10 @@ export const searchSymbolsHandler: ToolHandler = {
         const content: ToolResult['content'] = [{ type: "text", text: jsonLines(flat.map(r => toStructuredResult(r.node, { score: r.score }))) }];
         if (semanticUnavailable) {
             content.push({ type: "text", text: SEMANTIC_FALLBACK_NOTICE });
+        }
+        const askedForDocuments = args.symbol_type === 'section' || args.symbol_type === 'file';
+        if (/[가-힣]/.test(args.query) && !askedForDocuments && flat.every(r => r.node.symbol_type === 'section' || r.node.symbol_type === 'file')) {
+            content.push({ type: "text", text: NO_CODE_NOTICE });
         }
         return { content };
     }

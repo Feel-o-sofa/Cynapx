@@ -548,6 +548,7 @@ export class UpdatePipeline {
                 }
             });
             txn();
+            this.graphEngine?.invalidateCache();
         } finally {
             resolveLock!();
         }
@@ -587,6 +588,7 @@ export class UpdatePipeline {
                     }
                 }
             })();
+            this.graphEngine?.invalidateCache();
         } finally {
             resolveLock!();
         }
