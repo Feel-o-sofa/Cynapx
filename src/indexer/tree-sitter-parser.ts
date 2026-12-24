@@ -1511,9 +1511,6 @@ export class TreeSitterParser implements CodeParser {
                         // `mod x { … }` in Rust carries its whole body: only its name counts.
                         const text = (node.type === 'mod_item' ? node.childForFieldName('name') ?? node : node).text;
                         for (const word of text.toLowerCase().match(/[\p{L}\p{N}_$-]+/gu) ?? []) { if (!IMPORT_KEYWORDS.has(word)) importWords.add(word); }
-                    } else if (node.type === 'qualified_name' && provider.languageName === 'php') {
-                        // `extends \App\Base` names a file, which may be created later.
-                        importWords.add(node.text.split('\\').pop()!.toLowerCase());
                     }
                     if (provider.resolveImport) {
                         provider.resolveImport(node, fromQName, edges, cName, normalizedFilePath, version);
