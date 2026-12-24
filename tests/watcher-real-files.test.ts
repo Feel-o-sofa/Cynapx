@@ -37,6 +37,7 @@ function watch(dir: string, since?: number): void {
     watcher = new FileWatcher({ processBatch, syncWithGit: vi.fn(), findUnindexed: () => [] } as unknown as UpdatePipeline, dir);
     watcher.start(dir, since);
 }
+const later = () => new Promise(resolve => setTimeout(resolve, 100));
 const ready = () => new Promise<void>(resolve => (watcher as any).watcher.on('ready', () => resolve()));
 const sees = (file: string) => vi.waitFor(() => expect(seen).toContain(file), { timeout: 15_000, interval: 50 });
 
@@ -44,6 +45,7 @@ describe('FileWatcher on real folders', { timeout: 30_000 }, () => {
     it('watches a project that lies below a dotted folder, but no dotted folder of the project', async () => {
         const dir = project('.claude', 'worktrees', 'p');
         fs.mkdirSync(path.join(dir, '.hidden'));
+        await later(); // else old.py is as new as the watch
         watch(dir);
         await ready();
         fs.writeFileSync(path.join(dir, '.hidden', 'no.py'), 'x = 1\n');
@@ -63,9 +65,9 @@ describe('FileWatcher on real folders', { timeout: 30_000 }, () => {
 
     it('takes a file written while indexing ran as changed, and an older one not', async () => {
         const dir = project('p');
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await later();
         const since = Date.now();
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await later();
         fs.writeFileSync(path.join(dir, 'during.py'), 'x = 1\n');
         watch(dir, since);
         await sees('during.py');

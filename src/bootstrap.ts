@@ -161,6 +161,7 @@ async function bootstrap() {
         if (index) {
             const head = await gitService.getCurrentHead();
             const last = ctx.metadataRepo!.getLastIndexedCommit();
+            const lastRun = Date.parse(ctx.metadataRepo!.getIndexedAt() ?? '') || undefined;
             const full = force || ctx.reindexTriggeredByVersion === true;
             if (withoutGit || head !== last || full) {
                 console.error(withoutGit ? `[*] ${ctx.projectPath} is not in a git repository: indexing the files on disk...` : `[*] Synchronizing index...`);
@@ -192,6 +193,7 @@ async function bootstrap() {
                     throw err;
                 }
             }
+            if (!withoutGit) await updatePipeline.syncWorkingTree(ctx.projectPath, lastRun);
         }
 
         if (watchFiles) {

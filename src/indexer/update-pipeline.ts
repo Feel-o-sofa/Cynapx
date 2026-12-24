@@ -15,7 +15,7 @@ import { MetadataRepository } from '../db/metadata-repository';
 import { GitService, FileCommit, DiffFailedError, ListFilesFailedError } from './git-service';
 import { ChangeType, CodeParser, DeltaGraph, FileChangeEvent, ImportedName, ModuleVar, RawCodeEdge, TestSpec, externalBaseKey, memberKey, seenKey, valueKey } from './types';
 import { WorkerPool } from './worker-pool';
-import { calculateFileChecksum } from '../utils/checksum';
+import { calculateChecksum, calculateFileChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
 import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
@@ -1731,6 +1731,53 @@ export class UpdatePipeline {
         if (!result) { this.refreshEmbeddingsInBackground(); return COMPLETE; }
 
         return this.processBatch(result.events, Date.now(), result.head);
+    }
+
+    /**
+     * Takes in what was edited, added or deleted without a commit while no server
+     * watched the project. A git sync sees commits only. A file git does not track
+     * is new to the index only if it was written after `since`, the last indexing:
+     * older ones were left out then, and the watcher would not have added them either.
+     */
+    public async syncWorkingTree(projectPath: string, since?: number): Promise<SyncOutcome> {
+        if (!this.gitService) return COMPLETE;
+        let tracked: string[], untracked: string[];
+        try {
+            tracked = await this.gitService.getAllTrackedFiles();
+            untracked = since === undefined ? [] : await this.gitService.getUntrackedFiles();
+        } catch (err) {
+            if (!(err instanceof ListFilesFailedError)) throw err;
+            return COMPLETE; // git cannot read the project: the index is served as it is
+        }
+        const commit = 'watcher-change';
+        const events: FileChangeEvent[] = [];
+        const indexed = new Set<string>();
+        for (const { file_path, checksum } of this.nodeRepo.getFileChecksums()) {
+            indexed.add(toCanonical(file_path));
+            try {
+                if (calculateChecksum(fs.readFileSync(file_path, 'utf8')) !== checksum) events.push({ event: 'MODIFY', file_path, commit });
+            } catch (err) {
+                // Only a file that is gone leaves the index, not one that is locked now.
+                if ((err as NodeJS.ErrnoException).code === 'ENOENT') events.push({ event: 'DELETE', file_path, commit });
+            }
+        }
+        const statOf = (file: string) => { try { return fs.statSync(file); } catch { return undefined; } };
+        const isNew = (file: string) => !indexed.has(toCanonical(file)) && this.parser.supports(file);
+        for (const name of tracked) {
+            const file_path = path.resolve(projectPath, name);
+            if (isNew(file_path) && statOf(file_path)?.isFile()) events.push({ event: 'ADD', file_path, commit });
+        }
+        const profile = loadProfile(projectPath);
+        const filter = new FileFilter(projectPath, { excludePatterns: profile.excludePatterns, maxFileSize: profile.maxFileSize });
+        for (const name of untracked) {
+            const file_path = path.resolve(projectPath, name);
+            if (/(^|\/)\./.test(name) || !isNew(file_path) || filter.shouldIgnoreFile(file_path)) continue;
+            const stat = statOf(file_path);
+            if (stat?.isFile() && Math.max(stat.mtimeMs, stat.ctimeMs) >= since!) events.push({ event: 'ADD', file_path, commit });
+        }
+        if (events.length === 0) return COMPLETE;
+        log.info(`${events.length} file(s) changed without a commit since the last run.`);
+        return this.processBatch(events, Date.now());
     }
 
     /** Replaces the index with a scan of every file, or refuses and leaves it alone. */

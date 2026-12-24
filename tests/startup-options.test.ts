@@ -196,6 +196,25 @@ describe('an index built by another version', () => {
     });
 });
 
+it('takes in what changed without a commit while no server ran', async () => {
+    const dir = gitProject('a');
+    const write = (file: string, name: string) => fs.writeFileSync(path.join(dir, file), `def ${name}():\n    return 1\n`);
+    write('old_draft.py', 'old_draft');
+    const names = () => withDb(dir, db => (db.prepare("SELECT symbol_name AS s FROM nodes WHERE symbol_type = 'function' ORDER BY s").all() as { s: string }[]).map(r => r.s));
+    await run(['--path', dir, '--no-watch']);
+    expect(names()).toEqual(['helper', 'run']);
+
+    write('util.py', 'edited');
+    fs.rmSync(path.join(dir, 'main.py'));
+    write('draft.py', 'draft');
+    write('ignored.py', 'ignored');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.py\n');
+    await run(['--path', dir, '--no-index', '--no-watch']);
+    expect(names()).toEqual(['helper', 'run']);
+    await run(['--path', dir, '--no-watch']);
+    expect(names()).toEqual(['draft', 'edited']);
+});
+
 describe('projects without commits', () => {
     it('starts in a new empty repository', async () => {
         const dir = folder('a');
