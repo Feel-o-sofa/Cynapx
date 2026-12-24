@@ -8,6 +8,27 @@ import * as path from 'path';
 
 const PACKAGE = /^\s*package\s+([\w.]+)/m;
 
+/** The names in a folder, read again when its modification time differs. */
+const listings = new Map<string, { mtimeMs: number; names: Set<string> }>();
+
+/**
+ * The names in a folder; none when there is no such folder. Most imports name a library, and
+ * trying to open a file that is not there, for each root and extension, took half of the
+ * parse time of a Java project.
+ */
+function namesIn(dir: string): ReadonlySet<string> {
+    let mtimeMs: number | undefined;
+    try { mtimeMs = fs.statSync(dir, { throwIfNoEntry: false })?.mtimeMs; } catch { /* unreadable */ }
+    if (mtimeMs === undefined) { listings.delete(dir); return new Set(); }
+    let entry = listings.get(dir);
+    if (entry?.mtimeMs !== mtimeMs) {
+        let names: string[] = [];
+        try { names = fs.readdirSync(dir); } catch { /* not a folder, or unreadable */ }
+        listings.set(dir, entry = { mtimeMs, names: new Set(names) });
+    }
+    return entry!.names;
+}
+
 /** The package a Java or Kotlin source declares. */
 function packageOf(source: string): string | undefined {
     return PACKAGE.exec(source)?.[1];
@@ -46,8 +67,10 @@ export function resolveJvmImport(importName: string, importerSource: string, abs
         const pkg = segments.slice(0, n - 1);
         const found = new Set<string>();
         for (const root of roots) {
+            const dir = path.join(root, ...pkg), names = namesIn(dir);
             for (const ext of ['java', 'kt']) {
-                const file = path.join(root, ...pkg, `${type}.${ext}`);
+                if (!names.has(`${type}.${ext}`)) continue;
+                const file = path.join(dir, `${type}.${ext}`);
                 let source: string;
                 try { source = fs.readFileSync(file, 'utf8'); } catch { continue; }
                 if (packageOf(source) !== pkg.join('.')) continue;

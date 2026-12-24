@@ -232,6 +232,29 @@ function codeFingerprint(file: string): string | undefined {
 /** The key for a file a resolution of another file went through (DeltaGraph.resolvedThrough). */
 const throughKey = (key: string) => `through/${key}`;
 
+/** The module a go.mod names; undefined when it is gone or names none. */
+function goModuleOf(goMod: string): string | undefined {
+    try { return /^\s*module\s+(\S+)/m.exec(fs.readFileSync(goMod, 'utf8'))?.[1]; } catch { return undefined; }
+}
+
+/**
+ * The key for a name that was looked up to resolve a file's references, whether it was found or not:
+ * a symbol's name as findNodesBySymbolName takes it (`helper`, `Client`, `Client.run`), or `.run`
+ * for a member that the type itself does not define, so that any base may.
+ */
+const seenKey = (name: string) => `seen/${name.toLowerCase()}`;
+/** The keys under which files may have looked for a symbol. */
+function seenKeysOf(qname: string): string[] {
+    const path = qname.slice(qname.indexOf('#') + 1), dot = path.lastIndexOf('.');
+    return dot < 0 ? [seenKey(path)] : [seenKey(path), seenKey(path.slice(dot))];
+}
+
+/** Resolved by the parser (TypeScript) or by imports alone (Python): a new symbol of the same name elsewhere is not a candidate. */
+const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSIONS.some(e => file.endsWith(e));
+
+/** A reference to a package, not to a symbol of that name: `package:log`, `crate:Serialize`. */
+const PACKAGE_REFERENCE = /^(?:package|pypi|crate|header):/;
+
 type BatchResult =
     | { event: FileChangeEvent; delta: DeltaGraph; status: 'success' }
     | { event: FileChangeEvent; status: 'skipped' }
@@ -276,7 +299,7 @@ const MAX_WAITING_FILES = 200;
  */
 function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | undefined {
     const target = edge.free_fallback ?? edge.to_qname;
-    if (/^(?:package|pypi|crate|header):/.test(target)) return undefined;
+    if (PACKAGE_REFERENCE.test(target)) return undefined;
     const hash = target.lastIndexOf('#');
     if (hash >= 0) {
         if (/\.d\.[cm]?ts$|[\\/]node_modules[\\/]/.test(target.slice(0, hash))) return undefined;
@@ -330,6 +353,8 @@ export class UpdatePipeline {
     private batchPackageNames = new Map<string, Map<string, Set<string>>>();
     private batchReexports = new Map<string, Record<string, string[]>>();
     private storedImportsCache = new Map<string, Set<string>>();
+    /** The names looked up for the file being resolved (seenKey); undefined where they are not kept. */
+    private seenNames: Set<string> | undefined;
     /** Version of the latest batch (see nextVersion). */
     private lastVersion = 0;
 
@@ -647,13 +672,17 @@ export class UpdatePipeline {
         const inBatch = new Set(results.map(r => toCanonical(r.event.file_path)));
         const dependents = new Map<string, FileChangeEvent>();
         const appeared = new Set<string>();
+        // Names whose candidates are others now: a call may lead to a nearer one, or have become (un)ambiguous.
+        const moved = new Set<string>();
+        const move = (n: CodeNode) => { if (isCallable(n) || n.symbol_type === 'interface') for (const key of seenKeysOf(n.qualified_name)) moved.add(key); };
         for (const { file_path, commit } of configFiles) {
             if (!inBatch.has(toCanonical(file_path))) dependents.set(toCanonical(file_path), { event: 'MODIFY', file_path, commit });
         }
         const through = new Set<string>();
         for (const res of results) {
             if (res.status !== 'success') continue;
-            const nodes = res.event.event === 'DELETE' ? [] : res.delta.nodes;
+            // Overloads share a name, of which the last is stored: the others are not new each time.
+            const nodes = res.event.event === 'DELETE' ? [] : [...new Map(res.delta.nodes.map(n => [toCanonical(n.qualified_name), n])).values()];
             const paths = this.pathsOf(res.event.file_path);
             const stored = paths.flatMap(f => this.nodeRepo.getNodesByFilePath(f));
             // A file that was there and changed may hold another value now than the
@@ -670,12 +699,16 @@ export class UpdatePipeline {
                 for (const name of importNames(res.event.file_path)) appeared.add(importKey(name));
             }
             for (const n of nodes) {
-                if (n.symbol_type !== 'file' && !storedKeys.has(symbolKey(n))) appeared.add(lastName(n.qualified_name));
+                if (n.symbol_type === 'file' || storedKeys.has(symbolKey(n))) continue;
+                appeared.add(lastName(n.qualified_name));
+                move(n);
             }
             // Under a new spelling, an import of the old one may no longer find
             // the file (it does not where case counts), so all of it changed.
             const kept = new Set(paths.length > 1 ? [] : nodes.map(symbolKey));
-            const changed = new Set(stored.filter(n => !kept.has(symbolKey(n))).map(n => toCanonical(n.qualified_name)));
+            const gone = stored.filter(n => !kept.has(symbolKey(n)));
+            gone.forEach(move);
+            const changed = new Set(gone.map(n => toCanonical(n.qualified_name)));
             if (changed.size === 0) continue;
             for (const edge of paths.flatMap(f => this.edgeRepo.getEdgesIntoFile(f))) {
                 const key = toCanonical(edge.from_file);
@@ -693,6 +726,7 @@ export class UpdatePipeline {
             }
         };
         wake(this.filesWaitingFor(appeared));
+        wake(this.filesWaitingFor(moved));
         wake(this.exportUsers(results));
         // What an unchanged file resolves to can move with these too, and a value followed through it.
         for (const key of dependents.keys()) through.add(throughKey(importPathKey(key)));
@@ -819,6 +853,31 @@ export class UpdatePipeline {
         return storedTarget !== undefined && storedTarget !== target(filePath) ? [filePath] : [filePath, stored];
     }
 
+    /**
+     * The go.mod files of a batch (canonical path) whose module differs from what the index knew.
+     * It decides which imports are files of the project; adding a requirement does not.
+     */
+    private changedGoModules(events: FileChangeEvent[], rebuilding: boolean): Map<string, string | undefined> {
+        const changed = new Map<string, string | undefined>();
+        const stored = this.db.prepare('SELECT value FROM index_metadata WHERE key = ?');
+        for (const { file_path } of events) {
+            if (path.basename(file_path) !== 'go.mod') continue;
+            const key = toCanonical(file_path), now = goModuleOf(file_path);
+            const before = rebuilding ? undefined : (stored.get(`gomod:${key}`) as { value: string } | undefined)?.value;
+            if (now !== before) changed.set(key, now);
+        }
+        return changed;
+    }
+
+    /** The indexed Go files in the folder of one of these go.mod files, at any depth. */
+    private goFilesUnder(goMods: Iterable<string>): Array<{ file_path: string; commit: string }> {
+        const below = this.db.prepare("SELECT file_path, last_updated_commit AS \"commit\" FROM nodes WHERE symbol_type = 'file' AND language = 'go' AND substr(qualified_name, 1, ?) = ?");
+        return [...goMods].flatMap(goMod => {
+            const folder = goMod.slice(0, goMod.lastIndexOf('/') + 1);
+            return below.all(folder.length, folder) as Array<{ file_path: string; commit: string }>;
+        });
+    }
+
     /** Files with an unresolved reference to one of these names, or an import (importKey) of a file named so. */
     private filesWaitingFor(names: ReadonlySet<string>, capped = true): Set<string> {
         const files = new Set<string>();
@@ -827,7 +886,7 @@ export class UpdatePipeline {
         for (const name of names) {
             const rows = waiting.all(name, capped ? MAX_WAITING_FILES + 1 : -1) as { file_path: string }[];
             if (capped && rows.length > MAX_WAITING_FILES) {
-                log.warn(`More than ${MAX_WAITING_FILES} files refer to the new name "${name}"; not resolving them again. Run check_consistency with repair and force to do so.`);
+                log.warn(`More than ${MAX_WAITING_FILES} files refer to the name "${name.replace(/^seen\//, '')}"; not resolving them again. Run check_consistency with repair and force to do so.`);
                 continue;
             }
             for (const row of rows) files.add(row.file_path);
@@ -1011,12 +1070,15 @@ export class UpdatePipeline {
      * packages; where a folder is a scope (Java, Go, ...), its files too.
      */
     private noteTypeUsers(before: Map<string, { file: string; bases: string }>, after: Map<string, { file: string; bases: string }>, stored: ReadonlySet<string>): void {
-        const changed = new Set<string>();
+        const changed = new Set<string>(), types = new Set<string>();
         for (const [one, other] of [[before, after], [after, before]]) {
-            for (const [type, { file, bases }] of one) if (other.get(type)?.bases !== bases) changed.add(file);
+            for (const [type, { file, bases }] of one) if (other.get(type)?.bases !== bases) { changed.add(file); types.add(type); }
         }
         if (changed.size === 0) return;
         const users = new Set(changed);
+        // `import p.*` and `using P` name no file: these are found by the name of the type, or of a subtype.
+        for (const type of types) for (const sub of this.subtypesOf(type)) types.add(sub);
+        for (const file of this.filesWaitingFor(new Set([...types].flatMap(seenKeysOf)), false)) users.add(file);
         for (const file of users) for (const sub of this.subclassFiles(file)) users.add(sub);
         const queue = [...users], walked = new Set(queue);
         for (const file of queue) {
@@ -1056,8 +1118,9 @@ export class UpdatePipeline {
         // A full replacement has every file in the batch already.
         // A tsconfig whose module resolution settings changed: the files under it resolve their imports again.
         const configChanges = readConfigChanges(this.db, results.filter(r => r.status === 'success').map(r => r.event), replaceAll);
+        const goModules = this.changedGoModules(results.map(r => r.event), replaceAll);
         const fingerprints = new Map<string, string | null>();
-        if (!replaceAll) results.push(...await this.reparseDependents(results, version, filesAffectedByConfigs(this.db, configChanges), fingerprints));
+        if (!replaceAll) results.push(...await this.reparseDependents(results, version, [...filesAffectedByConfigs(this.db, configChanges), ...this.goFilesUnder(goModules.keys())], fingerprints));
         // Deleted files forget theirs; a full index records every script file's, so the first edit later can tell a comment from code.
         for (const r of results) {
             if (r.status !== 'success' || !TS_EXTENSIONS.some(e => r.event.file_path.endsWith(e))) continue;
@@ -1135,6 +1198,10 @@ export class UpdatePipeline {
             this.rekeyLegacyAnnotations(symbolCache.keys(), replaceAll);
             if (replaceAll) this.db.prepare("INSERT OR REPLACE INTO index_metadata (key, value) VALUES ('heading_slug_rule', 'unicode')").run();
             recordConfigChanges(this.db, configChanges);
+            for (const [goMod, module] of goModules) {
+                if (module === undefined) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(`gomod:${goMod}`);
+                else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(`gomod:${goMod}`, module);
+            }
             this.recordCodeFingerprints(fingerprints);
             this.restoreIncomingEdges(incoming, symbolCache, changedNodeIds);
 
@@ -1167,6 +1234,7 @@ export class UpdatePipeline {
                     // `svc: Service`: no edge stands for the annotation, and the class may come later.
                     for (const { type } of Object.values(res.delta.moduleVars ?? {})) if (type) unresolved.add(lastName(type));
                     const imports = this.withPackageExports(importedFiles(res.delta), namesFromPackages(res.delta));
+                    this.seenNames = resolvesByImports(res.event.file_path) ? undefined : new Set();
                     for (const edge of res.delta.edges) {
                         const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                         const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
@@ -1183,6 +1251,8 @@ export class UpdatePipeline {
                             if (name) unresolved.add(name);
                         }
                     }
+                    for (const name of this.seenNames ?? []) unresolved.add(seenKey(name));
+                    this.seenNames = undefined;
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replaceImportFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
@@ -1223,6 +1293,7 @@ export class UpdatePipeline {
             this.batchModuleVars = new Map();
             this.batchPackageNames = new Map();
             this.batchReexports = new Map();
+            this.seenNames = undefined;
             this.storedImportsCache = new Map();
             this.crossProjectResolver?.endBatch();
             resolveLock!();
@@ -1242,7 +1313,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'gomod:%'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1489,6 +1560,8 @@ export class UpdatePipeline {
         if (side === 'to' && INHERITANCE.has(edge.edge_type) && !ABSOLUTE_PATH.test(qname)) {
             return this.resolveBase(edge.from_qname, qname, imports)?.id ?? this.crossProjectResolver?.resolve(qname, toCanonical(qname));
         }
+        // No symbol of the project, or of another one, is a package because it has the name of one.
+        if (PACKAGE_REFERENCE.test(qname)) return undefined;
         let typeHint: string | undefined;
         // `class:Base`, `package:react`. The colon of an absolute path is not a
         // hint: cutting `c:` off made toCanonical() put the drive of
@@ -1657,7 +1730,7 @@ export class UpdatePipeline {
         } else if (!qualified) {
             // Names match without case, and `env()` is not a call to `class Env`:
             // only a capitalized call constructs a type.
-            candidates = this.nodeRepo.findNodesBySymbolName(target).filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(target)) && spelledLike(n, target));
+            candidates = this.symbolsNamed(target).filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(target)) && spelledLike(n, target));
         } else {
             const [, qualifier, name] = qualified;
             // `make().configure()`: the member of what the inner call returns.
@@ -1676,7 +1749,7 @@ export class UpdatePipeline {
                 // Python `concurrent.futures.Future`: the class of that module, or one that a package of that name passes on.
                 const files = filesOfModule(written[1], callerFile, imports);
                 const scope = this.withPackageExports(new Set(files), new Map(files.map(f => [f, new Set([written[2].split('.')[0]])])));
-                const type = this.nodeRepo.findNodesBySymbolName(written[2]).find(n => n.symbol_type === 'class' && scope.has(toCanonical(n.file_path)));
+                const type = this.symbolsNamed(written[2]).find(n => n.symbol_type === 'class' && scope.has(toCanonical(n.file_path)));
                 if (type) return lookup(`${type.qualified_name}.${name}`) ?? this.resolveInherited(type, name, new Set());
                 candidates = [];
             } else if (/^[A-Z]/.test(last)) {
@@ -1685,14 +1758,15 @@ export class UpdatePipeline {
                 // different type that happens to share the type's name.
                 // `SkipList.Iterator`, `Outer.Inner`: the nested type by its path first.
                 const nested = /^[A-Z]\w*(?:\.[A-Z]\w*)+$/.test(qualifier)
-                    ? pickInScope(this.nodeRepo.findNodesBySymbolName(qualifier).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface'), callerFile, imports)
+                    ? pickInScope(this.symbolsNamed(qualifier).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface'), callerFile, imports)
                     : undefined;
                 const type = nested ?? this.typeInScope(last, callerFile, imports);
                 if (type) {
-                    return lookup(`${type.qualified_name}.${name}`) ?? this.outOfLineMember(type, name) ?? this.resolveInherited(type, name, new Set());
+                    return lookup(`${type.qualified_name}.${name}`) ?? this.memberElsewhere(type, name);
                 }
-                candidates = this.nodeRepo.findNodesBySymbolName(`${last}.${name}`).filter(isCallable);
+                candidates = this.symbolsNamed(`${last}.${name}`).filter(isCallable);
             } else {
+                this.seenNames?.add(name);
                 for (const file of filesOfModule(qualifier, callerFile, imports)) {
                     const id = lookup(`${file}#${name}`);
                     if (id !== undefined) return id;
@@ -1736,8 +1810,7 @@ export class UpdatePipeline {
         }
         if (!type || type.id === undefined) return undefined;
         return this.nodeRepo.getNodeByQualifiedName(toCanonical(`${type.qualified_name}.${member}`))?.id
-            ?? this.outOfLineMember(type, member)
-            ?? this.resolveInherited(type, member, new Set());
+            ?? this.memberElsewhere(type, member);
     }
 
     /**
@@ -1771,7 +1844,7 @@ export class UpdatePipeline {
      */
     private resolveFreeCall(fromQName: string, name: string, imports: ReadonlySet<string>): number | undefined {
         const callerFile = toCanonical(fromQName.split('#')[0]);
-        const topLevel = this.nodeRepo.findNodesBySymbolName(name)
+        const topLevel = this.symbolsNamed(name)
             .filter(n => isCallable(n) && (n.symbol_type !== 'class' || mayConstruct(name)) && spelledLike(n, name)
                 && !n.qualified_name.slice(n.qualified_name.indexOf('#') + 1).includes('.'));
         return pickInScope(topLevel, callerFile, imports)?.id;
@@ -1787,8 +1860,28 @@ export class UpdatePipeline {
         const typeFile = toCanonical(type.file_path);
         if (!HEADER_FILE.test(typeFile)) return undefined;
         const memberPath = `${type.qualified_name.slice(type.qualified_name.indexOf('#') + 1)}.${member}`;
-        return this.nodeRepo.findNodesBySymbolName(memberPath)
+        return this.symbolsNamed(memberPath)
             .find(n => isCallable(n) && toCanonical(n.file_path) !== typeFile && this.importsOf(toCanonical(n.file_path)).has(typeFile))?.id;
+    }
+
+    /** Every symbol of a name (`run`, `Client.run`). Notes the name: another symbol of it can change what the file resolves to. */
+    private symbolsNamed(name: string): CodeNode[] {
+        this.seenNames?.add(name);
+        return this.nodeRepo.findNodesBySymbolName(name);
+    }
+
+    /**
+     * A member that the type's own file does not define. Only the member's name is noted: which
+     * names the bases are looked up by depends on whether they are stored already, and a change
+     * of theirs is noticed by noteTypeUsers.
+     */
+    private memberElsewhere(type: CodeNode, member: string): number | undefined {
+        this.seenNames?.add(`.${member}`);
+        const seen = this.seenNames;
+        this.seenNames = undefined;
+        try {
+            return this.outOfLineMember(type, member) ?? this.resolveInherited(type, member, new Set());
+        } finally { this.seenNames = seen; }
     }
 
     private moduleVarsOf(file: string): Record<string, ModuleVar> {
@@ -1827,7 +1920,7 @@ export class UpdatePipeline {
 
     /** The class or interface named `name` that the caller sees (see pickInScope). */
     private typeInScope(name: string, scopeFile: string, imports: ReadonlySet<string>): CodeNode | undefined {
-        const types = this.nodeRepo.findNodesBySymbolName(name).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface');
+        const types = this.symbolsNamed(name).filter(n => n.symbol_type === 'class' || n.symbol_type === 'interface');
         return pickInScope(types, scopeFile, imports);
     }
 
@@ -1885,6 +1978,13 @@ export class UpdatePipeline {
         return (this.db.prepare(`
             SELECT DISTINCT f.file_path AS file_path FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
             WHERE e.edge_type = 'depends_on' AND t.file_path = ? AND f.file_path != ?`).all(file, file) as { file_path: string }[]).map(r => r.file_path);
+    }
+
+    /** The types that name `type` as a base. */
+    private subtypesOf(type: string): string[] {
+        return (this.db.prepare(`
+            SELECT f.qualified_name AS q FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id
+            WHERE e.edge_type IN ('inherits', 'implements') AND t.qualified_name = ?`).all(type) as { q: string }[]).map(r => r.q);
     }
 
     /** Files with a class that inherits from a class defined in `file`. */
@@ -1971,7 +2071,7 @@ export class UpdatePipeline {
         const parts = text.replace(/^\w+:(?!:)/, '').replace(/[<\[(].*$/s, '').trim().split(/::|\.|\\/).filter(Boolean);
         const name = parts.pop();
         if (!name) return undefined;
-        const types = (named: string) => this.nodeRepo.findNodesBySymbolName(named)
+        const types = (named: string) => this.symbolsNamed(named)
             .filter(n => (n.symbol_type === 'class' || n.symbol_type === 'interface') && toCanonical(n.qualified_name) !== toCanonical(typeQName));
         if (parts.length === 0) return pickInScope(types(name), file, imports);
         const nested = pickInScope(types([...parts, name].join('.')), file, imports);

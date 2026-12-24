@@ -1,0 +1,122 @@
+/**
+ * Copyright (c) 2026 Cynapx Contributors
+ * Licensed under the MIT License (MIT).
+ *
+ * What an edit makes the index look at again, and what a package reference may
+ * lead to. That the result equals a fresh index is the subject of sync-fuzz.
+ */
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { DatabaseManager } from '../src/db/database';
+import { NodeRepository } from '../src/db/node-repository';
+import { EdgeRepository } from '../src/db/edge-repository';
+import { createDefaultParser } from '../src/indexer/default-parser';
+import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { toCanonical } from '../src/utils/paths';
+
+const parser = createDefaultParser();
+let root: string, manager: DatabaseManager, pipeline: UpdatePipeline, parsed: string[], version: number;
+
+beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-refs-')));
+    manager = new DatabaseManager(':memory:');
+    const db = manager.getDb();
+    parsed = [];
+    version = 0;
+    pipeline = new UpdatePipeline(db, new NodeRepository(db), new EdgeRepository(db), {
+        supports: file => parser.supports(file),
+        parse: (file, commit, v) => { parsed.push(path.basename(file)); return parser.parse(file, commit, v); },
+    });
+    (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+});
+afterEach(() => { manager.dispose(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+
+/** Writes files (null deletes one), indexes them as one batch and gives the names of the files parsed for it. */
+async function put(files: Record<string, string | null>): Promise<string[]> {
+    parsed = [];
+    const events = Object.entries(files).map(([name, text]) => {
+        const file_path = path.join(root, name), existed = fs.existsSync(file_path);
+        fs.mkdirSync(path.dirname(file_path), { recursive: true });
+        if (text === null) fs.rmSync(file_path); else fs.writeFileSync(file_path, text);
+        return { event: text === null ? 'DELETE' as const : existed ? 'MODIFY' as const : 'ADD' as const, file_path, commit: 'c' };
+    });
+    await pipeline.processBatch(events, ++version);
+    return [...parsed].sort();
+}
+function edges(type: string): string[] {
+    const short = (q: string) => q.replace(`${toCanonical(root)}/`, '');
+    return (manager.getDb().prepare('SELECT f.qualified_name f, t.qualified_name t FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.edge_type = ?').all(type) as { f: string; t: string }[])
+        .map(e => `${short(e.f)} -> ${short(e.t)}`).sort();
+}
+
+describe('a resolved call follows a better, a lost and an ambiguous candidate', () => {
+    const base = 'package p;\npublic class Base { public int run() { return 1; } }\n';
+    const use = 'package p;\nclass Use { int go(Client c) { return c.run(); } }\n';
+
+    it('moves from the inherited method to the override added later, and back', async () => {
+        await put({ 'p/Base.java': base, 'p/Client.java': 'package p;\npublic class Client extends Base { }\n', 'p/Use.java': use });
+        expect(edges('calls')).toEqual(['p/use.java#use.go -> p/base.java#base.run']);
+        await put({ 'p/Client.java': 'package p;\npublic class Client extends Base { public int run() { return 2; } }\n' });
+        expect(edges('calls')).toEqual(['p/use.java#use.go -> p/client.java#client.run']);
+        await put({ 'p/Client.java': 'package p;\npublic class Client extends Base { }\n' });
+        expect(edges('calls')).toEqual(['p/use.java#use.go -> p/base.java#base.run']);
+    });
+
+    it('drops the edge when a second candidate makes the name ambiguous, and restores it when that one goes', async () => {
+        await put({ 'a/one.go': 'package a\n\nfunc Help() int { return 1 }\n', 'c/use.go': 'package c\n\nfunc Use() int { return Help() }\n' });
+        expect(edges('calls')).toEqual(['c/use.go#use -> a/one.go#help']);
+        await put({ 'b/two.go': 'package b\n\nfunc Help() int { return 2 }\n' });
+        expect(edges('calls')).toEqual([]);
+        await put({ 'b/two.go': null });
+        expect(edges('calls')).toEqual(['c/use.go#use -> a/one.go#help']);
+    });
+});
+
+describe('an edit parses no more files than it concerns', () => {
+    const list = (extra = '') => `package p;\npublic class Bag { void add(int a) { } void add(String s) { } void add(Object o, int n) { } ${extra}}\n`;
+    const others = {
+        'p/Uses.java': 'package p;\nclass Uses { void go(Bag b) { b.add(1); } }\n',
+        'p/Lib.java': 'package p;\nclass Lib { Object go(java.util.List<String> xs) { return xs.get(0); } }\n',
+    };
+
+    it('takes the overloads of an unchanged class for what they are, not for new symbols', async () => {
+        await put({ 'p/Bag.java': list(), ...others });
+        expect(await put({ 'p/Bag.java': `${list()}// a comment\n` })).toEqual(['Bag.java']);
+    });
+
+    it('leaves a call on a library type alone when a class gets a method of that name', async () => {
+        await put({ 'p/Bag.java': list(), ...others });
+        expect(await put({ 'p/Bag.java': list('Object get(int i) { return null; } ') })).not.toContain('Lib.java');
+    });
+});
+
+describe('go.mod decides which imports are files of the project', () => {
+    const files = { 'util/a.go': 'package util\n\nfunc Format() int { return 1 }\n', 'main.go': 'package main\n\nimport "example.com/app/util"\n\nfunc Go() int { return util.Format() }\n' };
+    it('links and unlinks the imports of unchanged files, but not for a new requirement', async () => {
+        await put({ 'go.mod': 'module example.com/app\n', ...files });
+        expect(edges('depends_on')).toEqual(['main.go -> util/a.go']);
+        expect(await put({ 'go.mod': 'module example.com/app\n\nrequire example.com/x v1.0.0\n' })).toEqual([]);
+        await put({ 'go.mod': 'module example.com/other\n' });
+        expect(edges('depends_on')).toEqual([]);
+        await put({ 'go.mod': 'module example.com/app\n' });
+        expect(edges('depends_on')).toEqual(['main.go -> util/a.go']);
+        await put({ 'go.mod': null });
+        expect(edges('depends_on')).toEqual([]);
+    });
+});
+
+describe('a package is not the symbol that has its name', () => {
+    it('gives package.json, Go, Rust and Python imports no edge to a function, class or config key', async () => {
+        await put({
+            'package.json': '{ "name": "x", "dependencies": { "typescript": "^5.0.0" } }\n',
+            'data.json': '{ "typescript": { "precision": 1 } }\n',
+            'log.go': 'package main\n\nimport "log"\n\nfunc Go() { log.Println("x") }\n',
+            'src/lib.rs': 'use serde::Serialize;\nfn go() {}\n',
+            'app.py': 'import requests\n\ndef go():\n    return requests.get("x")\n',
+            'names.go': 'package names\n\nfunc log() {}\nfunc requests() {}\ntype Serialize struct{}\n',
+        });
+        expect(edges('depends_on')).toEqual([]);
+    });
+});

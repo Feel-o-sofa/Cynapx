@@ -781,6 +781,7 @@ const IMPORT_KEYWORDS = new Set(['import', 'from', 'as', 'pub', 'crate', 'self',
  * Optimized Generic TreeSitterParser that delegates language-specific logic to LanguageProviders.
  */
 export class TreeSitterParser implements CodeParser {
+    private readonly queries = new Map<LanguageProvider, Parser.Query>();
     private parser: Parser;
     private registry: LanguageRegistry;
 
@@ -900,9 +901,10 @@ export class TreeSitterParser implements CodeParser {
         const sourceCode = fs.readFileSync(normalizedFilePath, 'utf8');
         const tree = this.parser.parse(provider.preprocessSource ? provider.preprocessSource(sourceCode) : sourceCode);
         
-        let query: Parser.Query;
+        let query = this.queries.get(provider);
         try {
-            query = new Parser.Query(provider.getLanguage(), provider.getQuery());
+            // Compiling takes far longer than parsing a small file (C++: 100 ms).
+            if (!query) this.queries.set(provider, query = new Parser.Query(provider.getLanguage(), provider.getQuery()));
         } catch (err: any) {
             throw new Error(`TreeSitterQueryError in ${normalizedFilePath} (${provider.languageName}): ${err.message}`);
         }
