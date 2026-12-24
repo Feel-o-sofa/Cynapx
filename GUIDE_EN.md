@@ -90,23 +90,27 @@ Every function, method, class, field, interface, and module is a node. Each node
 | Edge Type | Meaning |
 |-----------|---------|
 | `calls` | Direct invocation |
+| `dynamic_calls` | Dynamic / indirect invocation |
 | `contains` | Structural containment (class → method) |
+| `defines` | File-level symbol definition |
 | `inherits` | Class inheritance |
-| `implements` | Interface implementation |
+| `implements` | Interface / trait implementation |
 | `overrides` | Method override |
-| `imports` | Module-level import |
+| `depends_on` | Module / file import or dependency |
+| `reads` / `writes` | Field or state access |
+| `tests` | Test-to-production symbol link |
 
 **Structural Tags**
 
-Each node is labeled during the 5-pass tagging phase with tags like `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal`. These tags power `check_architecture_violations` and `discover_latent_policies`.
+Each node is labeled during the 5-pass tagging phase with tags like `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal`. These tags power heuristic `check_architecture_violations` and `discover_latent_policies`.
 
 **Confidence Tiers**
 
-Dead code analysis and impact results use a tiered confidence model:
+Dead code analysis (`find_dead_code`) stratifies functions and methods with `fan_in = 0` and no textual references into three tiers:
 
-- **HIGH** — private symbols with `fan_in = 0`. Very reliable; act immediately.
-- **MEDIUM** — public symbols with `trait:internal` tag + `fan_in = 0`. ~30% false positive.
-- **LOW** — public symbols with `fan_in = 0` and no `trait:internal`. Likely external API surface; count only.
+- **HIGH** — `private` symbols (declared private, Rust without `pub`, Go unexported). Very reliable; act immediately.
+- **MEDIUM** — internal by convention (`_name`, `protected`). Review in context before deleting.
+- **LOW** — public symbols (first 30 entries shown). Likely external API or callback; confirm before deleting.
 
 **Zero-Pollution**
 
@@ -339,7 +343,7 @@ The **file watcher** runs continuously after `initialize_project`. It monitors t
 
 ## 4. MCP Tool Reference
 
-> **Session startup:** always call `get_setup_context` first to confirm the project is indexed. If `status` is `"NOT_INITIALIZED"`, run `initialize_project` before any other tool.
+> **Session startup:** always call `get_setup_context` first to confirm the project is indexed. If `status` is `"INITIALIZATION_REQUIRED"`, run `initialize_project` before any other tool.
 
 ---
 
@@ -357,11 +361,12 @@ Check whether the current project is indexed and get a registry overview.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `status` | string | `"ALREADY_INITIALIZED"` or `"NOT_INITIALIZED"` |
+| `status` | string | `"ALREADY_INITIALIZED"` or `"INITIALIZATION_REQUIRED"` |
 | `current_path` | string | Absolute path Cynapx is pointed at |
 | `registered_projects` | array | All projects in the global registry |
+| `embeddings` | string | `"enabled"` or `"disabled"` |
 | `disk_usage_mb` | number | Total MB used by `~/.cynapx/` |
-| `disk_warning` | string | Present only when `disk_usage_mb > 1024` |
+| `disk_warning` | string | Present only when `disk_usage_mb >= 1024` |
 
 **Example call:**
 
@@ -559,8 +564,8 @@ Search the knowledge graph for symbols by name or description. Supports exact pr
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `query` | string | required | Search term — matched against qualified names and descriptions |
-| `symbol_type` | string | — | Filter by type: `class`, `method`, `function`, `field`, `interface`, `enum`, `module` |
-| `limit` | number | `10` | Maximum number of results to return |
+| `symbol_type` | string | — | Filter by type: `file`, `module`, `class`, `interface`, `method`, `function`, `field`, `test`, `package`, `config_key`, `section` |
+| `limit` | number | `10` | Maximum number of results to return (clamped to `1`–`200`) |
 | `semantic` | boolean | `false` | Enable vector similarity search (requires a configured embedding provider) |
 | `query_embedding` | number[] | — | Pre-computed query vector. When supplied, the server skips re-embedding and searches with this vector directly — enables semantic search even without `semantic: true`. See [2.6](#26-model-agnostic-embeddings) |
 
@@ -728,7 +733,7 @@ List all symbols directly called by a given symbol (one hop of outgoing `calls` 
 | `qualified_name` | string | required | The symbol whose callees you want |
 | `limit` | number | `100` | Maximum number of callees to return (at most `1000`); a note reports the total when more match |
 
-**Returns:** Array of `{ qname, file, line }`.
+**Returns:** JSON array of `{ qname, line }`.
 
 **Example call:**
 
@@ -804,7 +809,7 @@ List recent commits across the codebase and which symbols/files each one changed
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `limit` | number | `20` | Maximum number of commits to return |
+| `limit` | number | `20` | Maximum number of commits to return (at most `50`) |
 | `since_days` | number | — | Only include commits from the last N days |
 
 **Returns:** Recent commits, each with the symbols/files it touched, newest first.
@@ -899,9 +904,9 @@ Retrieve agent annotations for a symbol — or the most recent annotations acros
 |------|------|---------|-------------|
 | `qualified_name` | string | — | The symbol whose annotations you want. Omit to list recent annotations across the codebase |
 | `kind` | `"decision"` \| `"gotcha"` \| `"todo"` \| `"rationale"` | — | Optional filter by annotation category |
-| `limit` | number | `20` | Maximum number of annotations to return |
+| `limit` | number | `20` | Maximum number of annotations to return (at most `100`) |
 
-**Returns:** Array of `{ id, kind, body, author, created_at }`.
+**Returns:** Formatted Markdown text listing matching annotations (`kind`, `author`, date, `body`, and `node_qname` when no symbol is specified).
 
 **Example output:**
 
@@ -964,10 +969,12 @@ Without a declaration there is nothing to violate, so the tool says that first i
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `type` | string | `"layer_violation"`, `"circular_dependency"`, or `"domain_violation"` |
-| `source` | string | Qualified name of the violating symbol |
-| `target` | string | Qualified name of the violated symbol |
-| `message` | string | Human-readable description |
+| `policyId` | string | Policy or rule ID (e.g. `"custom:<rule>"`, `"layer-hierarchy"`, `"circular-dependency"`, `"domain-isolation"`) |
+| `source` | object | Compact node summary `{ qualified_name, symbol_type, file_path, start_line, tags, cyclomatic, loc }` |
+| `target` | object | Compact node summary of the target symbol |
+| `edge` | object | Dependency edge `{ from_id, to_id, edge_type, dynamic, call_site_line? }` |
+| `description` | string | Human-readable violation description |
+| `rationale` | string | Optional rationale from the matched declared rule |
 
 **Example call:**
 
@@ -1012,17 +1019,17 @@ Get a concrete refactoring plan to fix a specific architecture violation.
 |------|------|-------------|
 | `violation` | object | A violation object returned by `check_architecture_violations` |
 
-**Returns:** `{ strategy, steps[], effort, risk }`
+**Returns:** `{ strategy, rationale, steps[] }`
 
 **Example call:**
 
 ```
 Tool: get_remediation_strategy
 violation: {
-  "type": "layer_violation",
-  "source": "UserRepository.sendWelcomeEmail",
-  "target": "EmailService.send",
-  "message": "db layer symbol calls service layer symbol"
+  "policyId": "layer-hierarchy",
+  "source": { "qualified_name": "/repo/src/data/UserRepository.ts#UserRepository.sendWelcomeEmail", "tags": ["layer:data"] },
+  "target": { "qualified_name": "/repo/src/api/EmailService.ts#EmailService.send", "tags": ["layer:api"] },
+  "description": "Illegal relationship: layer:data -> layer:api"
 }
 ```
 
@@ -1056,7 +1063,7 @@ Analyze the graph to surface implicit architectural conventions — patterns tha
 | `threshold` | number | `0.9` | Minimum consistency ratio (0.0–1.0) for a pattern to be reported |
 | `min_count` | number | `5` | Minimum occurrences before treating a pattern as a policy |
 
-**Returns:** Array of `{ policy_id, description, confidence, examples[] }`.
+**Returns:** JSON array of `{ fromTag, toTag, occurrence, probability, description }`.
 
 **Example call:**
 
@@ -1195,7 +1202,7 @@ Calculate a composite risk score for a symbol, combining cyclomatic complexity, 
 |------|------|-------------|
 | `qualified_name` | string | Symbol to profile |
 
-**Returns:** `{ risk_score, complexity, churn, coupling, recommendations[] }`
+**Returns:** `{ symbol, score, level, factors[] }` where `level` is `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"` and each factor has `{ metric, value, impact }`.
 
 **Example call:**
 
@@ -1251,7 +1258,6 @@ max_depth: 3
 
 ```json
 [
-  { "node": "/repo/src/file-repo.ts#FileRepo.save", "distance": 0, "impact_path": "/repo/src/file-repo.ts#FileRepo.save" },
   { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
   { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
   { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
@@ -1600,7 +1606,7 @@ You've just joined a project or need to quickly understand an unfamiliar service
 Tool: get_setup_context
 ```
 
-If `status` is `NOT_INITIALIZED`, run `initialize_project` → `backfill_history` → `re_tag_project` first.
+If `status` is `INITIALIZATION_REQUIRED`, run `initialize_project` → `backfill_history` → `re_tag_project` first.
 
 **Step 2 — Search for the entry point or concept you care about**
 
@@ -1854,7 +1860,7 @@ rm -rf /path/to/Cynapx
 
 | Language | Extension(s) | Notes |
 |----------|-------------|-------|
-| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | Full type-aware edge extraction via TypeScript Compiler API. Most accurate call/inherits/implements edges. Constructors and accessors are symbols; reading or writing a property with a getter or setter is a call. |
 | JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | Same parser as TypeScript, with the types it can infer; some dynamic calls stay unresolved. |
 | Python | `.py` | Includes inheritance, import, and decorator edges. |
 | Go | `.go` | Struct methods, interfaces, goroutine calls. |

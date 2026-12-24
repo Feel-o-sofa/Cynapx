@@ -81,7 +81,7 @@ describe('Java and Kotlin anonymous classes', () => {
         const g = await parse('Anon.java', 'public class B {\n  void go() {}\n  public void run() {\n    Runnable r = new Runnable() { public void run() { go(); } };\n  }\n}\n');
         expect(symbols(g).sort()).toEqual(['b', 'b.go', 'b.run']);
         // The call inside the anonymous method belongs to the method that creates it.
-        expect(edges(g, 'calls')).toEqual(['b.run -> b.go']);
+        expect(edges(g, 'calls')).toEqual(['b.run -> Runnable', 'b.run -> b.go']);
     });
 
     it('keeps real nested and local classes', async () => {
@@ -729,5 +729,121 @@ describe('Markdown headings: annotations written under the old ASCII slug', () =
         const rows = (db.prepare('SELECT node_qname AS q FROM annotations').all() as { q: string }[]).map(r => r.q.slice(r.q.indexOf('#') + 1));
         manager.dispose();
         expect(rows).toEqual(['caf-menu']);
+    });
+});
+
+describe('C, C++, PHP, C# and Kotlin parser gaps', () => {
+    it('C: extracts pointer-returning functions and attributes calls inside them, without indexing prototypes', async () => {
+        const g = await parse('ptrs.c', [
+            'char *proto_only(const char *s);',
+            'void helper(void) {}',
+            'char *dup_str(const char *s) { helper(); return 0; }',
+            'int **get_matrix(void) { return 0; }',
+        ].join('\n'));
+        expect(symbols(g).sort()).toEqual(['dup_str', 'get_matrix', 'helper']);
+        expect(edges(g, 'calls')).toEqual(['dup_str -> helper']);
+    });
+
+    it('C++: captures template base classes without inventing inherits edges from template fields', async () => {
+        const g = await parse('tmpl.cpp', [
+            'template <typename T> class Base {};',
+            'template <typename T> class Box {};',
+            'class Derived : public Base<int> {',
+            '    Box<int> field;',
+            '    void run() {}',
+            '};',
+        ].join('\n'));
+        expect(edges(g, 'inherits')).toEqual(['derived -> Base<int>']);
+    });
+
+    it('PHP: resolves qualified extends/implements/trait use via PSR-4 and skips vendor classes of the same short name', async () => {
+        const root = fs.mkdtempSync(path.join(dir, 'php-qual-'));
+        fs.mkdirSync(path.join(root, 'app'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'composer.json'), JSON.stringify({ autoload: { 'psr-4': { 'App\\': 'app/' } } }));
+        const modelFile = path.join(root, 'app', 'Model.php');
+        const repoFile = path.join(root, 'app', 'Repo.php');
+        const traitFile = path.join(root, 'app', 'LogTrait.php');
+        const userFile = path.join(root, 'app', 'User.php');
+        const vendorChildFile = path.join(root, 'app', 'VendorChild.php');
+        fs.writeFileSync(modelFile, '<?php\nnamespace App;\nclass Model { public function save() {} }\n');
+        fs.writeFileSync(repoFile, '<?php\nnamespace App;\ninterface Repo {}\n');
+        fs.writeFileSync(traitFile, '<?php\nnamespace App;\ntrait LogTrait {}\n');
+        fs.writeFileSync(userFile, '<?php\nnamespace App;\nclass User extends \\App\\Model implements \\App\\Repo {\n    use \\App\\LogTrait;\n    public function go() { $this->save(); }\n}\n');
+        fs.writeFileSync(vendorChildFile, '<?php\nnamespace App;\nclass VendorChild extends \\Vendor\\Orm\\Model {\n    public function go() { $this->save(); }\n}\n');
+
+        const manager = new DatabaseManager(':memory:');
+        const db = manager.getDb();
+        const nodeRepo = new NodeRepository(db);
+        const edgeRepo = new EdgeRepository(db);
+        const pipeline = new UpdatePipeline(db, nodeRepo, edgeRepo, createDefaultParser());
+        (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
+        await pipeline.processBatch(
+            [modelFile, repoFile, traitFile, userFile, vendorChildFile].map(f => ({ event: 'ADD' as const, file_path: f, commit: 'c' })),
+            1, undefined, { replaceAll: true }
+        );
+
+        const rels = (file: string, sym: string, type: string) => {
+            const n = nodeRepo.getNodeByQualifiedName(`${toCanonical(file)}#${sym}`);
+            if (!n?.id) return [];
+            return edgeRepo.getOutgoingEdges(n.id, type as any).map(e => tail(nodeRepo.getNodeById(e.to_id)!.qualified_name)).sort();
+        };
+        expect(rels(userFile, 'user', 'inherits')).toEqual(['logtrait', 'model']);
+        expect(rels(userFile, 'user', 'implements')).toEqual(['repo']);
+        expect(rels(userFile, 'user.go', 'calls')).toEqual(['model.save']);
+        // Vendor base of the same short name must produce neither inherits nor a false call to App\Model#save.
+        expect(rels(vendorChildFile, 'vendorchild', 'inherits')).toEqual([]);
+        expect(rels(vendorChildFile, 'vendorchild.go', 'calls')).toEqual([]);
+        manager.dispose();
+    });
+
+    it('Rust & C++: strips generic/turbofish type arguments on calls', async () => {
+        const rs = await parse('turbo.rs', [
+            'fn helper<T>() {}',
+            'struct S;',
+            'impl S {',
+            '    fn get<T>(&self) {}',
+            '    fn run(&self) { helper::<i32>(); self.get::<i32>(); }',
+            '}',
+        ].join('\n'));
+        expect(edges(rs, 'calls').sort()).toEqual(['s.run -> helper', 's.run -> s.get']);
+
+        const cpp = await parse('tcall.cpp', [
+            'template <typename T> void make(T x) {}',
+            'struct Q { template <typename T> void get() {} };',
+            'void run(Q& q) { make<int>(3); q.get<int>(); }',
+        ].join('\n'));
+        expect(edges(cpp, 'calls').sort()).toEqual(['run -> Q.get', 'run -> make']);
+    });
+
+    it('C#: captures constructors and generic calls while keeping receiver qualification on generic member calls', async () => {
+        const g = await parse('Gen.cs', [
+            'class Repo { public void Find<T>() {} }',
+            'class Svc {',
+            '    private Repo repo;',
+            '    public Svc(Repo r) { this.repo = r; Init(); }',
+            '    void Init() {}',
+            '    void Find() {}',
+            '    void Create<T>() {}',
+            '    void Run() { repo.Find<string>(); Create<int>(); }',
+            '}',
+        ].join('\n'));
+        expect(symbols(g)).toContain('svc.svc');
+        const calls = edges(g, 'calls').sort();
+        expect(calls).toContain('svc.svc -> svc.init');
+        expect(calls).toContain('svc.run -> svc.create');
+        expect(calls).toContain('svc.run -> Repo.Find');
+        // Receiver-qualified `repo.Find<string>()` must NOT resolve to `svc.find`.
+        expect(calls).not.toContain('svc.run -> svc.find');
+    });
+
+    it('Kotlin: captures object_declaration inheritance without adding inherits for anonymous object expressions', async () => {
+        const g = await parse('obj.kt', [
+            'interface Repo<T>',
+            'object DefaultRepo : Repo<String>',
+            'class Holder {',
+            '    fun make() { val x = object : Repo<String> {} }',
+            '}',
+        ].join('\n'));
+        expect(edges(g, 'inherits')).toEqual(['defaultrepo -> class:Repo<String>']);
     });
 });

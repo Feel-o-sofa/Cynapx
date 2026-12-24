@@ -52,6 +52,18 @@
     [
       "src/Main.php:29 Main.viaField",
       "src/Repo.php:7 Repo.save"
+    ],
+    [
+      "src/Main.php:10 Main.__construct",
+      "src/Client.php:10 Client"
+    ],
+    [
+      "src/Main.php:23 Main.viaLocal",
+      "src/Client.php:10 Client"
+    ],
+    [
+      "src/Main.php:5 Main",
+      "src/Main.php:10 Main.__construct"
     ]
   ],
   "cases": {
@@ -62,6 +74,7 @@
     "external_collision": "shutdown() calls only external APIs (println, Console.WriteLine, error_log, std::cout, printf): no edge.",
     "member_and_static_calls": "$c->configure(), $this->configure(), Util::format(), self::factorial(), parent::setup().",
     "typed_properties": "private Repo $repo; private Client $client; used as $this->repo->save().",
-    "typed_local": "$other = new Client(); $other->run()."
+    "typed_local": "$other = new Client(); $other->run().",
+    "object_creation": "Creating an object calls the class; the class calls its constructor, which owns the calls in its body. A method that only shares the class's name in another case is no constructor."
   }
 }

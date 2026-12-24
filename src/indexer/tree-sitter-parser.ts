@@ -11,6 +11,7 @@ import * as path from 'path';
 import { calculateChecksum } from '../utils/checksum';
 import { LanguageRegistry } from './language-registry';
 import { toCanonical } from '../utils/paths';
+import { isConstructorName } from '../utils/symbol-names';
 import { MetricsCalculator } from './metrics-calculator';
 import { includePathText, resolveQuotedInclude } from './languages/c-include';
 
@@ -77,6 +78,17 @@ function isStaticSelfReceiver(nameNode: Parser.SyntaxNode | undefined): boolean 
     return receiver?.type === 'relative_scope' && receiver.text === 'static';
 }
 
+/** Strips trailing generic type arguments (e.g. C# `Find<User>`, C++ `make<int>`, Rust `helper::<i32>`). */
+function stripTrailingTypeArgs(text: string): string {
+    if (!text.endsWith('>')) return text;
+    let depth = 0;
+    for (let i = text.length - 1; i >= 0; i--) {
+        if (text[i] === '>') depth++;
+        else if (text[i] === '<' && --depth === 0) return text.slice(0, i).replace(/::$/, '');
+    }
+    return text;
+}
+
 /**
  * Splits a captured callee into its qualifier and name. Go and Rust capture the
  * whole callee (`util.Format`, `util::log`); other languages capture only the
@@ -84,15 +96,16 @@ function isStaticSelfReceiver(nameNode: Parser.SyntaxNode | undefined): boolean 
  * member expression. Kotlin captures the receiver itself, which is left bare.
  */
 export function splitCallee(text: string, nameNode: Parser.SyntaxNode | undefined): { qualifier?: string; name: string } {
-    const qualified = /^(.+)(?:\.|::|->)((?:(?!->)[^.:])+)$/s.exec(text);
+    const clean = stripTrailingTypeArgs(text);
+    const qualified = /^(.+)(?:\.|::|->)((?:(?!->)[^.:])+)$/s.exec(clean);
     if (qualified) return { qualifier: qualified[1], name: qualified[2] };
     if (nameNode && isReceiverQualifiedCall(nameNode)) {
         const receiver = memberContainer(nameNode)!.namedChildren[0];
         if (receiver && receiver.id !== nameNode.id && receiver.endIndex <= nameNode.startIndex) {
-            return { qualifier: receiver.text, name: text };
+            return { qualifier: receiver.text, name: clean };
         }
     }
-    return { name: text };
+    return { name: clean };
 }
 
 /**
@@ -1299,6 +1312,19 @@ export class TreeSitterParser implements CodeParser {
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
             .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
 
+        // `Client()` and `new Client()` name the class, which runs its constructor:
+        // who uses what the constructor calls is found through the class.
+        const constructors = new Set<string>();
+        const isConstructor = (def: Definition, owner: string) => def.node.type === 'constructor_declaration' || isConstructorName(def.name)
+            || (provider.languageName === 'cpp' && def.name === owner);
+        for (const def of definitions) {
+            const owner = isFunction(def.type) ? ownerOf(def.node) : undefined;
+            const from = owner?.node && nodeToSymbolMap.get(owner.node.id), to = nodeToSymbolMap.get(def.node.id);
+            if (!from || !to || constructors.has(to) || !isConstructor(def, owner!.name)) continue;
+            constructors.add(to);
+            edges.push({ from_qname: from, to_qname: to, edge_type: 'calls', dynamic: false, call_site_line: def.node.startPosition.row + 1 });
+        }
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -1317,7 +1343,19 @@ export class TreeSitterParser implements CodeParser {
                 }
                 const callerNode = current;
 
-                if (cName.endsWith('.expr')) {
+                if (cName === 'new.expr') {
+                    const written = match.captures.find(c => c.name === 'new.name')?.node;
+                    const owner = callerNode ? ownerOf(callerNode) : undefined;
+                    const isBase = !written && /^(?:super|:\s*base)\b/.test(node.text);
+                    const created = isBase ? undefined : provider.createdType ? provider.createdType(node, written, normalizedFilePath) : written?.text;
+                    let type = typeof created === 'object' ? created.type : created;
+                    // PHP `new self()`, `new static()`, `new parent()`.
+                    const relative = provider.languageName === 'php' ? type?.toLowerCase() : undefined;
+                    if (relative === 'self' || relative === 'static') type = owner?.name;
+                    else if (isBase || relative === 'parent') type = owner?.node && baseTypeNames(owner.node)[0];
+                    if (!type || hasErrorAncestor(node) && fromQName === canonicalFilePath) continue;
+                    edges.push({ from_qname: fromQName, to_qname: type, edge_type: 'calls', dynamic: false, call_site_line: node.startPosition.row + 1, constructs: typeof created === 'object' ? created.packages : true });
+                } else if (cName.endsWith('.expr')) {
                     // Call expression
                     const prefix = cName.split('.')[0];
                     const nameCapture = match.captures.find(c => c.name === `${prefix}.name`);

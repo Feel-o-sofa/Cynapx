@@ -90,23 +90,27 @@
 | 엣지 타입 | 의미 |
 |-----------|------|
 | `calls` | 직접 호출 |
+| `dynamic_calls` | 동적 / 간접 호출 |
 | `contains` | 구조적 포함 (클래스 → 메서드) |
+| `defines` | 파일 수준 심볼 정의 |
 | `inherits` | 클래스 상속 |
-| `implements` | 인터페이스 구현 |
+| `implements` | 인터페이스 / 트레이트 구현 |
 | `overrides` | 메서드 오버라이드 |
-| `imports` | 모듈 수준 임포트 |
+| `depends_on` | 모듈 / 파일 임포트 및 의존성 |
+| `reads` / `writes` | 필드·상태 읽기/쓰기 |
+| `tests` | 테스트-프로덕션 심볼 연결 |
 
 **구조적 태그**
 
-각 노드는 5-pass 태깅 단계에서 `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal` 같은 태그가 붙습니다. 이 태그가 `check_architecture_violations`와 `discover_latent_policies`의 기반이 됩니다.
+각 노드는 5-pass 태깅 단계에서 `layer:api`, `layer:db`, `role:repository`, `role:service`, `domain:auth`, `trait:internal` 같은 태그가 붙습니다. 이 태그가 휴리스틱 `check_architecture_violations`와 `discover_latent_policies`의 기반이 됩니다.
 
 **신뢰도 계층**
 
-Dead code 분석과 영향 결과는 계층화된 신뢰도 모델을 사용합니다:
+Dead code 분석(`find_dead_code`)은 `fan_in = 0`이고 텍스트 참조도 없는 함수·메서드를 세 계층으로 나눕니다:
 
-- **HIGH** — `fan_in = 0`인 private 심볼. 매우 신뢰할 수 있음. 즉시 조치.
-- **MEDIUM** — `trait:internal` 태그 + `fan_in = 0`인 public 심볼. 약 30% 오탐률.
-- **LOW** — `fan_in = 0`이고 `trait:internal`이 없는 public 심볼. 외부 API 표면일 가능성 높음. 수 확인만.
+- **HIGH** — `private` 심볼(명시적 private, `pub` 없는 Rust, 비공개 Go). 매우 신뢰할 수 있음. 즉시 조치.
+- **MEDIUM** — 관례상 내부 심볼(`_name`, `protected`). 맥락을 확인한 뒤 삭제 검토.
+- **LOW** — public 심볼(상위 30개 표시). 외부 API나 콜백일 수 있으므로 확인 후 삭제.
 
 **Zero-Pollution**
 
@@ -339,7 +343,7 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 
 ## 4. MCP 도구 레퍼런스
 
-> **세션 시작 시:** 항상 먼저 `get_setup_context`를 호출하여 프로젝트가 인덱싱되었는지 확인합니다. `status`가 `"NOT_INITIALIZED"`이면 다른 도구보다 먼저 `initialize_project`를 실행합니다.
+> **세션 시작 시:** 항상 먼저 `get_setup_context`를 호출하여 프로젝트가 인덱싱되었는지 확인합니다. `status`가 `"INITIALIZATION_REQUIRED"`이면 다른 도구보다 먼저 `initialize_project`를 실행합니다.
 
 ---
 
@@ -357,11 +361,12 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `status` | string | `"ALREADY_INITIALIZED"` 또는 `"NOT_INITIALIZED"` |
+| `status` | string | `"ALREADY_INITIALIZED"` 또는 `"INITIALIZATION_REQUIRED"` |
 | `current_path` | string | Cynapx가 가리키는 절대 경로 |
 | `registered_projects` | array | 전역 레지스트리의 모든 프로젝트 |
+| `embeddings` | string | `"enabled"` 또는 `"disabled"` |
 | `disk_usage_mb` | number | `~/.cynapx/`의 총 사용량(MB) |
-| `disk_warning` | string | `disk_usage_mb > 1024`일 때만 표시 |
+| `disk_warning` | string | `disk_usage_mb >= 1024`일 때만 표시 |
 
 **호출 예시:**
 
@@ -548,8 +553,8 @@ Duration: 14.7s
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `query` | string | 필수 | 검색어 — 완전한정명과 설명에 대해 매칭 |
-| `symbol_type` | string | — | 타입으로 필터: `class`, `method`, `function`, `field`, `interface`, `enum`, `module` |
-| `limit` | number | `10` | 최대 결과 수 |
+| `symbol_type` | string | — | 타입으로 필터: `file`, `module`, `class`, `interface`, `method`, `function`, `field`, `test`, `package`, `config_key`, `section` |
+| `limit` | number | `10` | 최대 결과 수 (`1`~`200`으로 제한) |
 | `semantic` | boolean | `false` | 벡터 유사도 검색 활성화 (임베딩 제공자 설정 필요) |
 | `query_embedding` | number[] | — | 사전 계산된 쿼리 벡터. 제공 시 서버는 재임베딩을 생략하고 이 벡터로 직접 검색 — `semantic: true` 없이도 시맨틱 검색 활성화. [2.6](#26-모델-비종속-임베딩) 참고 |
 
@@ -717,7 +722,7 @@ qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 | `qualified_name` | string | 필수 | 피호출자를 찾을 심볼 |
 | `limit` | number | `100` | 반환할 최대 피호출자 수 (최대 `1000`); 더 있으면 안내 블록으로 전체 개수를 알림 |
 
-**반환값:** `{ qname, file, line }` 배열.
+**반환값:** `{ qname, line }`의 JSON 배열.
 
 **호출 예시:**
 
@@ -793,7 +798,7 @@ Related tests for UserService.authenticate (3):
 
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `limit` | number | `20` | 반환할 최대 커밋 수 |
+| `limit` | number | `20` | 반환할 최대 커밋 수 (최대 `50`) |
 | `since_days` | number | — | 최근 N일 이내의 커밋만 포함 |
 
 **반환값:** 각 커밋과 해당 커밋이 건드린 심볼/파일, 최신순.
@@ -873,9 +878,9 @@ body: "토큰 TTL은 호출 시점에 env에서 읽으며 캐시되지 않음 �
 |------|------|--------|------|
 | `qualified_name` | string | — | 어노테이션을 조회할 심볼. 생략 시 코드베이스 전반의 최근 어노테이션 나열 |
 | `kind` | `"decision"` \| `"gotcha"` \| `"todo"` \| `"rationale"` | — | 어노테이션 범주로 선택적 필터 |
-| `limit` | number | `20` | 반환할 최대 어노테이션 수 |
+| `limit` | number | `20` | 반환할 최대 어노테이션 수 (최대 `100`) |
 
-**반환값:** `{ id, kind, body, author, created_at }` 배열.
+**반환값:** 일치하는 어노테이션(`kind`, `author`, 날짜, `body`, 심볼 미지정 시 `node_qname`)을 정리한 Markdown 텍스트.
 
 **출력 예시:**
 
@@ -931,10 +936,12 @@ Drift detected (1):
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `type` | string | `"layer_violation"`, `"circular_dependency"`, 또는 `"domain_violation"` |
-| `source` | string | 위반하는 심볼의 완전한정명 |
-| `target` | string | 위반 대상 심볼의 완전한정명 |
-| `message` | string | 사람이 읽을 수 있는 설명 |
+| `policyId` | string | 정책 또는 규칙 ID (예: `"custom:<규칙>"`, `"layer-hierarchy"`, `"circular-dependency"`, `"domain-isolation"`) |
+| `source` | object | 위반 심볼 요약 `{ qualified_name, symbol_type, file_path, start_line, tags, cyclomatic, loc }` |
+| `target` | object | 위반 대상 심볼 요약 |
+| `edge` | object | 의존성 엣지 `{ from_id, to_id, edge_type, dynamic, call_site_line? }` |
+| `description` | string | 사람이 읽을 수 있는 위반 설명 |
+| `rationale` | string | 일치한 선언 규칙의 근거(선언된 경우) |
 
 **호출 예시:**
 
@@ -978,17 +985,17 @@ Architecture violations found: 3
 |------|------|------|
 | `violation` | object | `check_architecture_violations`가 반환한 위반 객체 |
 
-**반환값:** `{ strategy, steps[], effort, risk }`
+**반환값:** `{ strategy, rationale, steps[] }`
 
 **호출 예시:**
 
 ```
 도구: get_remediation_strategy
 violation: {
-  "type": "layer_violation",
-  "source": "UserRepository.sendWelcomeEmail",
-  "target": "EmailService.send",
-  "message": "db layer symbol calls service layer symbol"
+  "policyId": "layer-hierarchy",
+  "source": { "qualified_name": "/repo/src/data/UserRepository.ts#UserRepository.sendWelcomeEmail", "tags": ["layer:data"] },
+  "target": { "qualified_name": "/repo/src/api/EmailService.ts#EmailService.send", "tags": ["layer:api"] },
+  "description": "Illegal relationship: layer:data -> layer:api"
 }
 ```
 
@@ -1022,7 +1029,7 @@ Risk:   Low — 공개 API 변경 없음; 이벤트 기반 분리는 되돌릴 �
 | `threshold` | number | `0.9` | 패턴을 보고하기 위한 최소 일관성 비율 (0.0~1.0) |
 | `min_count` | number | `5` | 정책으로 간주하기 위한 최소 발생 횟수 |
 
-**반환값:** `{ policy_id, description, confidence, examples[] }` 배열.
+**반환값:** `{ fromTag, toTag, occurrence, probability, description }`의 JSON 배열.
 
 **호출 예시:**
 
@@ -1159,7 +1166,7 @@ Rank  Symbol                              CC   LOC  Fan-in  File
 |------|------|------|
 | `qualified_name` | string | 프로파일링할 심볼 |
 
-**반환값:** `{ risk_score, complexity, churn, coupling, recommendations[] }`
+**반환값:** `{ symbol, score, level, factors[] }` (`level`은 `"LOW" | "MEDIUM" | "HIGH" | "CRITICAL"`, 각 factor는 `{ metric, value, impact }`).
 
 **호출 예시:**
 
@@ -1215,7 +1222,6 @@ max_depth: 3
 
 ```json
 [
-  { "node": "/repo/src/file-repo.ts#FileRepo.save", "distance": 0, "impact_path": "/repo/src/file-repo.ts#FileRepo.save" },
   { "node": "/repo/src/repo.ts#Repo.save", "distance": 0, "impact_path": "/repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true },
   { "node": "/repo/src/backup.ts#Backup.run", "distance": 1, "impact_path": "/repo/src/backup.ts#Backup.run -> /repo/src/file-repo.ts#FileRepo.save" },
   { "node": "/repo/src/store.ts#persist", "distance": 1, "impact_path": "/repo/src/store.ts#persist -> /repo/src/repo.ts#Repo.save -> /repo/src/file-repo.ts#FileRepo.save", "via_dispatch": true }
@@ -1554,7 +1560,7 @@ Restore complete. 백업 이후 변경된 파일과 동기화하려면 initializ
 도구: get_setup_context
 ```
 
-`status`가 `NOT_INITIALIZED`이면 `initialize_project` → `backfill_history` → `re_tag_project`를 먼저 실행합니다.
+`status`가 `INITIALIZATION_REQUIRED`이면 `initialize_project` → `backfill_history` → `re_tag_project`를 먼저 실행합니다.
 
 **2단계 — 관심 있는 진입점이나 개념 검색**
 
@@ -1808,7 +1814,7 @@ rm -rf /Cynapx/경로
 
 | 언어 | 확장자 | 비고 |
 |------|--------|------|
-| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. |
+| TypeScript | `.ts`, `.tsx`, `.mts`, `.cts` | TypeScript Compiler API를 통한 완전한 타입 인식 엣지 추출. 가장 정확한 calls/inherits/implements 엣지. 생성자와 접근자도 심볼이며, getter나 setter가 있는 속성을 읽거나 쓰면 호출로 기록됩니다. |
 | JavaScript | `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript와 같은 파서를 쓰며 추론 가능한 타입을 활용함; 일부 동적 호출은 해석 불가. |
 | Python | `.py` | 상속, 임포트, 데코레이터 엣지 포함. |
 | Go | `.go` | 구조체 메서드, 인터페이스, 고루틴 호출. |

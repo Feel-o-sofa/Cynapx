@@ -56,6 +56,18 @@
     [
       "src/Main.cs:34 Main.ViaList",
       "src/Client.cs:10 Client.Run"
+    ],
+    [
+      "src/Main.cs:22 Main.ViaLocal",
+      "src/Client.cs:3 Client"
+    ],
+    [
+      "src/Main.cs:6 Main",
+      "src/Client.cs:3 Client"
+    ],
+    [
+      "src/Main.cs:6 Main",
+      "src/Main.cs:11 Main.Main"
     ]
   ],
   "cases": {
@@ -67,6 +79,7 @@
     "base_call": "base.Setup() targets Base.Setup.",
     "fields": "client and repo are fields (one assigned in the constructor); repo.Save() targets the interface method.",
     "typed_local_and_list": "var other = new Client(); foreach (var c in cs) and cs[0] over List<Client>.",
-    "namespace": "Everything sits inside `namespace Gold { }`."
+    "namespace": "Everything sits inside `namespace Gold { }`.",
+    "object_creation": "Creating an object calls the class; the class calls its constructor, which owns the calls in its body. A method that only shares the class's name in another case is no constructor."
   }
 }

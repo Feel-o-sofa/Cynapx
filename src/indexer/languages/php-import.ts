@@ -54,13 +54,32 @@ function usedClasses(declaration: Parser.SyntaxNode): string[] {
     return names;
 }
 
+/** Whether composer.json tells where the classes of the project are. */
+export const hasPhpClassMap = (absFilePath: string): boolean => (psr4Map(absFilePath)?.prefixes.length ?? 0) > 0;
+
+/** The fully qualified class that a short name stands for by a `use` declaration of the file, alias included. */
+export function usedPhpClass(name: string, root: Parser.SyntaxNode): string | undefined {
+    for (const declaration of root.descendantsOfType('namespace_use_declaration')) {
+        const classes = usedClasses(declaration);
+        const clauses = declaration.descendantsOfType('namespace_use_clause');
+        // usedClasses() leaves out functions and constants; a declaration of classes has one per clause.
+        if (classes.length !== clauses.length) continue;
+        for (const [i, clause] of clauses.entries()) {
+            const alias = /\sas\s+(\w+)\s*$/i.exec(clause.text)?.[1] ?? classes[i].split('\\').pop()!;
+            if (alias.toLowerCase() === name.toLowerCase()) return classes[i];
+        }
+    }
+    return undefined;
+}
+
 /** The file PSR-4 maps a class to, when it exists. */
-function classFile(className: string, absFilePath: string): string | undefined {
+export function resolvePhpClassFile(className: string, absFilePath: string): string | undefined {
     const map = psr4Map(absFilePath);
     if (!map) return undefined;
+    const fqn = className.replace(/^\\/, '');
     for (const [prefix, dirs] of map.prefixes) {
-        if (!className.startsWith(prefix)) continue;
-        const relative = `${className.slice(prefix.length).replace(/\\/g, '/')}.php`;
+        if (!fqn.startsWith(prefix)) continue;
+        const relative = `${fqn.slice(prefix.length).replace(/\\/g, '/')}.php`;
         for (const d of dirs) {
             const file = path.resolve(map.dir, d, relative);
             if (fs.existsSync(file)) return file;
@@ -98,7 +117,7 @@ function includedPath(expr: Parser.SyntaxNode, absFilePath: string): string | un
 /** The project files an `use` declaration or a `require`/`include` expression names, when they can be told. */
 export function resolvePhpImport(node: Parser.SyntaxNode, absFilePath: string): string[] {
     if (node.type === 'namespace_use_declaration') {
-        return usedClasses(node).map(c => classFile(c, absFilePath)).filter((f): f is string => !!f);
+        return usedClasses(node).map(c => resolvePhpClassFile(c, absFilePath)).filter((f): f is string => !!f);
     }
     const target = node.namedChildren[0] && includedPath(node.namedChildren[0], absFilePath);
     // `require 'x.php'` is looked up in PHP's include path, which is not known here.

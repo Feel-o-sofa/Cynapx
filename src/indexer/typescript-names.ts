@@ -93,6 +93,12 @@ function segmentsOf(node: ts.Node): string[] {
     return [];
 }
 
+/** `this.run = ...` in JavaScript: a member of the class (see assignedMember), wherever it is assigned. */
+function assignsOwnMember(node: ts.Node): boolean {
+    return ts.isBinaryExpression(node) && ts.isPropertyAccessExpression(node.left)
+        && node.left.expression.kind === ts.SyntaxKind.ThisKeyword && assignedMember(node) !== undefined;
+}
+
 /** `Outer.inner`: a declaration's name within its file. */
 export function declarationName(declaration: ts.Node, symbolName: string): string {
     let own = segmentsOf(declaration);
@@ -102,10 +108,19 @@ export function declarationName(declaration: ts.Node, symbolName: string): strin
         node = node.parent;
         own = assignedMember(node) ?? [];
     }
+    if (ts.isConstructorDeclaration(node)) own = ['constructor'];
     if (own.length === 0) own = [symbolName === 'export=' || symbolName === '' ? 'default' : symbolName];
     const path = [...own];
+    // A function local to a constructor is not a member of the class; `this.run = ...` in it is.
+    let member = assignsOwnMember(node);
     for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
-        path.unshift(...segmentsOf(parent));
+        if (ts.isConstructorDeclaration(parent)) {
+            if (!member) path.unshift('constructor');
+            member = false;
+        } else {
+            path.unshift(...segmentsOf(parent));
+            member = member || assignsOwnMember(parent);
+        }
     }
     return path.join('.');
 }
@@ -219,6 +234,55 @@ export function typedObjectType(declaration: ts.VariableDeclaration): ts.TypeRef
     if (!type || !ts.isTypeReferenceNode(type)) return undefined;
     const name = type.typeName.getText();
     return name === 'const' || name === 'unknown' || name === 'any' || name === 'object' || name === 'Record' ? undefined : type;
+}
+
+/**
+ * The declaration that stands for a constructor or an accessor in the graph. A
+ * getter and its setter are one property under one name, so one symbol: the
+ * getter (the setter when there is no getter). Of a constructor's overloads it
+ * is the one with the body. Undefined for any other node, and for the
+ * constructor of a class expression.
+ */
+export function mainDeclaration(node: ts.Node): ts.ConstructorDeclaration | ts.AccessorDeclaration | undefined {
+    if (ts.isConstructorDeclaration(node)) {
+        // A class expression is no symbol: nothing would lead to its constructor.
+        if (!ts.isClassDeclaration(node.parent)) return undefined;
+        const all = node.parent.members.filter(ts.isConstructorDeclaration);
+        return all.find(c => c.body) ?? all[0];
+    }
+    return ts.isAccessor(node) && isMemberOfSymbol(node) ? accessorPair(node)[0] : undefined;
+}
+
+/** Whether an accessor belongs to something with a name: a class, an interface, or an object that others reach (see functionOwner). */
+function isMemberOfSymbol(node: ts.AccessorDeclaration): boolean {
+    const parent: ts.Node = node.parent;
+    if (ts.isClassDeclaration(parent) || ts.isInterfaceDeclaration(parent)) return true;
+    return ts.isObjectLiteralExpression(parent) && (isModuleObject(parent) || isReturnedObject(parent)) && !inAnonymousFunction(parent);
+}
+
+/** The members next to an accessor, itself included. */
+function membersAround(node: ts.AccessorDeclaration): readonly ts.Node[] {
+    const parent: ts.Node = node.parent;
+    if (ts.isObjectLiteralExpression(parent)) return parent.properties;
+    return ts.isClassLike(parent) || ts.isInterfaceDeclaration(parent) || ts.isTypeLiteralNode(parent) ? parent.members.filter(m => !ts.isSemicolonClassElement(m)) : [node];
+}
+
+/** The getter and the setter of the property an accessor belongs to, the getter first. A static one of the same name has the same name in the graph. */
+export function accessorPair(node: ts.AccessorDeclaration): ts.AccessorDeclaration[] {
+    const name = nameText(node.name);
+    const same = membersAround(node).filter((m): m is ts.AccessorDeclaration => ts.isAccessor(m) && nameText(m.name) === name);
+    return [...same.filter(ts.isGetAccessorDeclaration).slice(0, 1), ...same.filter(ts.isSetAccessorDeclaration).slice(0, 1)];
+}
+
+/**
+ * The first and last node of what a symbol's declaration covers: a getter and its
+ * setter written next to each other are shown together. With other members in
+ * between it is the main declaration alone: the lines between are not its own.
+ */
+export function declaredRange(node: ts.Node): [ts.Node, ts.Node] {
+    if (!ts.isAccessor(node)) return [node, node];
+    const members = membersAround(node), pair = accessorPair(node).sort((a, b) => a.pos - b.pos);
+    return pair.length === 2 && members.indexOf(pair[1]) - members.indexOf(pair[0]) === 1 ? [pair[0], pair[1]] : [node, node];
 }
 
 function holdsFunction(member: ts.ObjectLiteralElementLike): boolean {

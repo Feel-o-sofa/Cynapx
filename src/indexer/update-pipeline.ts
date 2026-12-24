@@ -307,7 +307,7 @@ function awaitedName(edge: RawCodeEdge, imports: ReadonlySet<string>): string | 
         return undefined; // a file
     } else {
         const qualifier = /^(.+)\.[^.]+$/s.exec(target)?.[1];
-        if (edge.edge_type === 'calls' && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
+        if (edge.edge_type === 'calls' && !edge.constructs && qualifier !== undefined && !/[)?]$/.test(qualifier)) {
             if (/[()\[\]]/.test(qualifier) || /^(self|this)\./.test(qualifier)) return undefined;
             const last = qualifier.slice(qualifier.lastIndexOf('.') + 1);
             // A lowercase qualifier is a module when the file imports one of
@@ -1553,6 +1553,7 @@ export class UpdatePipeline {
     private resolveNodeId(edge: any, side: 'from' | 'to', internalMap: Map<string, number>, imports: ReadonlySet<string> = new Set()): number | undefined {
         if (side === 'to' && edge.edge_type === 'calls') {
             if (edge.local_receiver) return undefined;
+            if (edge.constructs) return this.resolveCreated(edge.from_qname, edge.to_qname, imports, edge.constructs)?.id;
             return this.resolveCallTarget(edge.from_qname, edge.to_qname, internalMap, imports, edge.module_var)
                 ?? (edge.free_fallback ? this.resolveFreeCall(edge.from_qname, edge.free_fallback, imports) : undefined);
         }
@@ -2050,6 +2051,40 @@ export class UpdatePipeline {
         };
         for (const init of inits) follow(init, names.get(init) ?? new Set(), 0);
         return scope;
+    }
+
+    /**
+     * The class `new Name()` creates: one nested in the types around the caller, or one
+     * the file sees. What is written before the name (`java.util.Date`, `System.Text.Rune`)
+     * must fit where the class is, or a class of a library would be taken for the
+     * project's class of that name. In Java it is the package, which is the folder.
+     */
+    private resolveCreated(fromQName: string, text: string, imports: ReadonlySet<string>, seen: true | string[]): CodeNode | undefined {
+        if (text.includes('#')) {
+            const exact = this.nodeRepo.getNodeByQualifiedName(toCanonical(text));
+            return exact?.symbol_type === 'class' ? exact : undefined;
+        }
+        const [file, member = ''] = toCanonical(fromQName).split('#');
+        const parts = text.replace(/[<\[({].*$/s, '').trim().split(/::|\.|\\/).filter(Boolean);
+        const around = member.split('.');
+        for (let i = around.length; i > 0; i--) {
+            const nested = this.nodeRepo.getNodeByQualifiedName(`${file}#${[...around.slice(0, i), ...parts].join('.').toLowerCase()}`);
+            if (nested?.symbol_type === 'class') return nested;
+        }
+        const packages = Array.isArray(seen) ? seen : undefined, isJava = file.endsWith('.java');
+        const dir = path.posix.dirname(file);
+        for (let i = 0; i < parts.length; i++) {
+            const qualifier = parts.slice(0, i).map(p => p.toLowerCase());
+            const fits = (n: CodeNode): boolean => {
+                const at = toCanonical(n.file_path), folder = path.posix.dirname(at);
+                const inPackage = (pkg: string) => folder.endsWith(`/${pkg.toLowerCase().replace(/\./g, '/')}`);
+                if (i > 0) return isJava ? inPackage(qualifier.join('.')) : at === file || imports.has(at) || at.replace(/\.[^./]+$/, '').split('/').includes(qualifier[i - 1]);
+                return !packages || at === file || imports.has(at) || folder === dir || packages.some(inPackage);
+            };
+            const found = pickInScope(this.nodeRepo.findNodesBySymbolName(parts.slice(i).join('.')).filter(n => n.symbol_type === 'class' && fits(n)), file, imports);
+            if (found) return found;
+        }
+        return undefined;
     }
 
     /** The bases a stored type has edges to. */
