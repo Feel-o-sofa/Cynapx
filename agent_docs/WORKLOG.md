@@ -6,6 +6,27 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — answers of the tools, tried as an agent on two projects (phases 67 to 70)
+
+What changed is in `CHANGELOG.md`. The tools were run over MCP on LocalTranslator and on the agent hub; what was wrong got fixed.
+
+- **History is asked of git, by line.** The index keeps the last commits of a *file*, and both history tools passed them off
+  as those of each symbol. `getLineHistory` (`git log -L`) needs the lines of HEAD, so `committedLines` maps the range on
+  disk through `git diff -U0`. `get_recent_changes` uses blame: it shows what still stands of a commit, not what it deleted
+  or what was rewritten since, and says so. About 0.5 to 1.5 s per answer; at most 40 files are read. `backfill_history`
+  is left for churn in `get_risk_profile`, which is still that of the file.
+- **`get_related_tests` follows calls upwards**, 8 deep, and names what each test calls. Lists stop at 30 with a total.
+- **Dead code**: a class with a base the project does not have leaves a note (`extbase/<qname>` in `unresolved_refs`), and its
+  methods are not judged. Exceptions, enums, protocols and data classes are exempt (`NEUTRAL_BASE`), or little would be judged.
+- **Search** goes on to symbols with some of the words unless a name of the program has all; full matches stay first.
+  Measured with 215 questions made from docstrings: found in the top five 215 times (213 before).
+- **Kotlin and PHP imports of functions** go by the package a file declares (`pkg:<file>`). Comparing folders linked
+  `kotlin.math.max` to a project's `game.math.max` (found in review).
+- **CI**: the install waits for the macOS build too. It was cancelled for want of a runner at 01:39 and held back a tested
+  version; whether to split the workflow is with the owner (inbox #51).
+
+---
+
 ## 2026-12-25 — TypeScript accessors and constructors (phase 64)
 
 What changed is in `CHANGELOG.md`.
