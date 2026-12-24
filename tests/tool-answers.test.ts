@@ -135,8 +135,8 @@ describe('tool answers', () => {
         const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
         expect(answer.calling_tests).toEqual(['c:/p/tests/helper.test.ts#direct']);
         expect(answer.indirect_tests).toEqual([
-            { test: 'c:/p/tests/api.test.ts#near', distance: 2, through: 'c:/p/src/app.ts#api' },
-            { test: 'c:/p/tests/route.test.ts#far', distance: 3, through: 'c:/p/src/app.ts#route' },
+            { through: 'c:/p/src/app.ts#api', distance: 2, tests: ['c:/p/tests/api.test.ts#near'] },
+            { through: 'c:/p/src/app.ts#route', distance: 3, tests: ['c:/p/tests/route.test.ts#far'] },
         ]);
         expect(answer.test_files).toEqual(['c:/p/tests/helper.test.ts', 'c:/p/tests/api.test.ts', 'c:/p/tests/route.test.ts']);
         expect(answer.indirect_tests_total).toBeUndefined();
@@ -157,7 +157,7 @@ describe('tool answers', () => {
         s.edge(s.node('c:/p/tests/file.test.ts#t', 'function', inTest('file.test.ts')), own, 'calls');
         s.edge(s.node('c:/p/tests/any.test.ts#t', 'function', inTest('any.test.ts')), save, 'calls');
         const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
-        expect(answer.indirect_tests).toEqual([{ test: 'c:/p/tests/file.test.ts#t', distance: 2, through: 'c:/p/src/app.ts#filerepo.save' }]);
+        expect(answer.indirect_tests).toEqual([{ through: 'c:/p/src/app.ts#filerepo.save', distance: 2, tests: ['c:/p/tests/file.test.ts#t'] }]);
         expect(answer.test_files).toEqual(['c:/p/tests/file.test.ts']);
         expect(answer.possible_test_files).toEqual({ through_interface: ['c:/p/src/app.ts#repo.save'], files: ['c:/p/tests/any.test.ts'] });
     });

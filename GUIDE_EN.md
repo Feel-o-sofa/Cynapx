@@ -760,7 +760,7 @@ Find the tests to run after changing a symbol.
 |-------|---------|
 | `tests` | Tests linked to the symbol or its file (a `tests` edge: `foo.test.ts` for `foo.ts`) |
 | `calling_tests` | Tests that call the symbol themselves, at most 30; `calling_tests_total` says when there are more |
-| `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: `through` is what the test calls, `distance` the number of calls. `indirect_tests_total` says when there are more |
+| `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: grouped by `through`, what the tests call; `distance` is the number of calls. `indirect_tests_total` says when there are more |
 | `test_files` | The files of all of them, nearest first |
 | `possible_test_files` | Only when there are any: files of tests that call an interface or base method (`through_interface`) on the way. Which implementation runs there is not known |
 | `specs` | Titles and assertions of the `it()` / `test()` blocks linked to the symbol |
@@ -780,13 +780,7 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 {
   "tests": [],
   "calling_tests": [],
-  "indirect_tests": [
-    {
-      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
-      "distance": 2,
-      "through": "c:/app/services/ocr.py#ocrservice.recognize"
-    }
-  ],
+  "indirect_tests": [{"through": "c:/app/services/ocr.py#ocrservice.recognize", "distance": 2, "tests": ["c:/app/tests/test_ocr.py#test_recognize_manga"]}],
   "test_files": ["C:\\app\\tests\\test_ocr.py"],
   "specs": []
 }

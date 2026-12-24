@@ -112,6 +112,12 @@ export function jsonLines(entries: readonly unknown[]): string {
     return entries.length === 0 ? '[]' : `[\n${entries.map(e => JSON.stringify(e)).join(',\n')}\n]`;
 }
 
+/** An object as JSON with one key on each line, and one entry of a list on each line. */
+export function jsonObjectLines(object: Record<string, unknown>): string {
+    const value = (v: unknown) => Array.isArray(v) && v.length > 1 ? jsonLines(v) : JSON.stringify(v);
+    return `{\n${Object.entries(object).filter(([, v]) => v !== undefined).map(([k, v]) => `${JSON.stringify(k)}: ${value(v)}`).join(',\n')}\n}`;
+}
+
 const MAX_SIGNATURE = 300;
 const oneLine = (text: string, max: number): string => {
     const line = text.replace(/\s+/g, ' ').trim();

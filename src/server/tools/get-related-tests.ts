@@ -7,7 +7,7 @@ import { toCanonical } from '../../utils/paths.js';
 import { isTestFilePath } from '../../indexer/languages/test-spec-helpers.js';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { requireEngine, symbolNotFoundResult } from './_utils.js';
+import { jsonObjectLines, requireEngine, symbolNotFoundResult } from './_utils.js';
 
 /** How far up the calls a test may be, and how many tests are listed of each kind (the nearest). */
 const MAX_DEPTH = 8;
@@ -77,12 +77,17 @@ export const getRelatedTestsHandler: ToolHandler = {
             .filter(r => !known.has(r.node.qualified_name) && isTest(r.node.file_path))
             .sort((a, b) => a.distance - b.distance || (a.node.qualified_name < b.node.qualified_name ? -1 : 1));
         const reaching = testsReaching(false);
-        const indirectTests = reaching.slice(0, MAX_LISTED).map(r => {
+        // Dozens of tests come in through one function: it is named once, with its tests.
+        const indirect = new Map<string, { through?: string; distance: number; tests: string[] }>();
+        for (const r of reaching.slice(0, MAX_LISTED)) {
             // The path starts at the symbol: the last step outside the tests is what the test calls.
             const steps = r.path.map(step => graphEngine.getNodeById(step.nodeId)).filter(n => n != null);
             const through = steps.filter(n => !isTest(n.file_path)).pop();
-            return { test: r.node.qualified_name, distance: r.distance, through: through?.qualified_name };
-        });
+            const key = `${r.distance} ${through?.qualified_name}`;
+            const group = indirect.get(key) ?? { through: through?.qualified_name, distance: r.distance, tests: [] };
+            group.tests.push(r.node.qualified_name);
+            indirect.set(key, group);
+        }
         const fileOf = (qname: string) => graphEngine.getNodeByQualifiedName(qname)?.file_path;
         const testFiles = [...new Set([...allTests.map(fileOf), ...callingTests.map(fileOf), ...reaching.map(r => r.node.file_path)].filter((f): f is string => !!f))];
 
@@ -113,15 +118,15 @@ export const getRelatedTestsHandler: ToolHandler = {
             location: `${s.file_path}:${s.start_line}`
         }));
 
-        return { content: [{ type: "text", text: JSON.stringify({
+        return { content: [{ type: "text", text: jsonObjectLines({
             tests: allTests,
             calling_tests: callingTests.slice(0, MAX_LISTED),
             ...(callingTests.length > MAX_LISTED ? { calling_tests_total: callingTests.length } : {}),
-            indirect_tests: indirectTests,
-            ...(reaching.length > indirectTests.length ? { indirect_tests_total: reaching.length } : {}),
+            indirect_tests: [...indirect.values()],
+            ...(reaching.length > MAX_LISTED ? { indirect_tests_total: reaching.length } : {}),
             test_files: testFiles,
             ...(possibleFiles.length > 0 ? { possible_test_files: { through_interface: interfaces, files: possibleFiles } } : {}),
             specs: allSpecs
-        }, null, 2) }] };
+        }) }] };
     }
 };

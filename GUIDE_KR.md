@@ -753,7 +753,7 @@ qualified_name: "UserService.authenticate"
 |------|------|
 | `tests` | 심볼이나 그 파일에 연결된 테스트 (`tests` 엣지: `foo.ts`의 `foo.test.ts`) |
 | `calling_tests` | 심볼을 직접 호출하는 테스트 (최대 30개). 더 있으면 `calling_tests_total`에 전체 수가 나옵니다 |
-| `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). `through`는 테스트가 호출하는 함수, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
+| `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). 테스트가 호출하는 함수(`through`)별로 묶으며, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
 | `test_files` | 위 테스트가 들어 있는 파일, 가까운 순 |
 | `possible_test_files` | 있을 때만 나옵니다. 중간에 인터페이스나 상위 클래스의 메서드(`through_interface`)를 부르는 테스트의 파일입니다. 거기서 어떤 구현이 실행되는지는 알 수 없습니다 |
 | `specs` | 심볼에 연결된 `it()` / `test()` 블록의 제목과 검증문 |
@@ -773,13 +773,7 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 {
   "tests": [],
   "calling_tests": [],
-  "indirect_tests": [
-    {
-      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
-      "distance": 2,
-      "through": "c:/app/services/ocr.py#ocrservice.recognize"
-    }
-  ],
+  "indirect_tests": [{"through": "c:/app/services/ocr.py#ocrservice.recognize", "distance": 2, "tests": ["c:/app/tests/test_ocr.py#test_recognize_manga"]}],
   "test_files": ["C:\\app\\tests\\test_ocr.py"],
   "specs": []
 }
