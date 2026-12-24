@@ -775,6 +775,7 @@ Find the tests to run after changing a symbol.
 | `calling_tests` | Tests that call the symbol themselves, at most 30; `calling_tests_total` says when there are more |
 | `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: `through` is what the test calls, `distance` the number of calls. `indirect_tests_total` says when there are more |
 | `test_files` | The files of all of them, nearest first |
+| `possible_test_files` | Only when there are any: files of tests that call an interface or base method (`through_interface`) on the way. Which implementation runs there is not known |
 | `specs` | Titles and assertions of the `it()` / `test()` blocks linked to the symbol |
 
 Calls that the index cannot see (names built at runtime, a function called from a table) are not followed, so an empty answer is not proof that nothing tests the symbol.

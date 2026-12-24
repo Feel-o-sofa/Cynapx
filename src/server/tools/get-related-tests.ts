@@ -73,9 +73,10 @@ export const getRelatedTestsHandler: ToolHandler = {
         // 4. Tests that reach the symbol through other functions, the nearest first: a private
         // helper is seldom called by a test, but the tests of what uses it run it.
         const known = new Set([...allTests, ...callingTests, node.qualified_name]);
-        const reaching = isTest(node.file_path) ? [] : graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', edgeTypes: ['calls', 'dynamic_calls'], maxDepth: MAX_DEPTH, dispatch: true })
+        const testsReaching = (dispatch: boolean) => isTest(node.file_path) ? [] : graphEngine.traverse(node.id!, 'BFS', { direction: 'incoming', edgeTypes: ['calls', 'dynamic_calls'], maxDepth: MAX_DEPTH, dispatch })
             .filter(r => !known.has(r.node.qualified_name) && isTest(r.node.file_path))
             .sort((a, b) => a.distance - b.distance || (a.node.qualified_name < b.node.qualified_name ? -1 : 1));
+        const reaching = testsReaching(false);
         const indirectTests = reaching.slice(0, MAX_LISTED).map(r => {
             // The path starts at the symbol: the last step outside the tests is what the test calls.
             const steps = r.path.map(step => graphEngine.getNodeById(step.nodeId)).filter(n => n != null);
@@ -84,6 +85,14 @@ export const getRelatedTestsHandler: ToolHandler = {
         });
         const fileOf = (qname: string) => graphEngine.getNodeByQualifiedName(qname)?.file_path;
         const testFiles = [...new Set([...allTests.map(fileOf), ...callingTests.map(fileOf), ...reaching.map(r => r.node.file_path)].filter((f): f is string => !!f))];
+
+        // 5. Tests that call an interface or base method on the way: which implementation runs there
+        // is not known, and there may be dozens. Files only, apart from the tests found for certain.
+        for (const r of reaching) known.add(r.node.qualified_name);
+        const possible = testsReaching(true);
+        const possibleFiles = [...new Set(possible.map(r => r.node.file_path))].filter(f => !testFiles.includes(f));
+        const interfaces = [...new Set(possible.filter(r => possibleFiles.includes(r.node.file_path)).flatMap(r => r.path)
+            .filter(step => step.edge?.edge_type === 'overrides').map(step => graphEngine.getNodeById(step.nodeId)?.qualified_name))];
 
         // P7: behavioral contracts — the captured it()/test() specs and their
         // expect() assertions linked to this symbol (and to its file-level qname).
@@ -111,6 +120,7 @@ export const getRelatedTestsHandler: ToolHandler = {
             indirect_tests: indirectTests,
             ...(reaching.length > indirectTests.length ? { indirect_tests_total: reaching.length } : {}),
             test_files: testFiles,
+            ...(possibleFiles.length > 0 ? { possible_test_files: { through_interface: interfaces, files: possibleFiles } } : {}),
             specs: allSpecs
         }, null, 2) }] };
     }

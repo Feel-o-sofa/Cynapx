@@ -134,6 +134,21 @@ describe('tool answers', () => {
         expect([many.calling_tests.length, many.calling_tests_total, many.test_files.length]).toEqual([30, 40, 40]);
     });
 
+    it('get_related_tests keeps tests behind an interface apart from those that certainly reach the symbol', async () => {
+        const s = setup();
+        const inTest = (file: string) => ({ file_path: `c:/p/tests/${file}` });
+        const repo = s.node('c:/p/src/app.ts#repo', 'interface'), save = s.node('c:/p/src/app.ts#repo.save', 'method');
+        const file = s.node('c:/p/src/app.ts#filerepo', 'class'), own = s.node('c:/p/src/app.ts#filerepo.save', 'method');
+        s.edge(file, repo, 'implements'); s.edge(repo, save, 'contains'); s.edge(file, own, 'contains');
+        const helper = s.node('c:/p/src/app.ts#helper'); s.edge(own, helper, 'calls');
+        s.edge(s.node('c:/p/tests/file.test.ts#t', 'function', inTest('file.test.ts')), own, 'calls');
+        s.edge(s.node('c:/p/tests/any.test.ts#t', 'function', inTest('any.test.ts')), save, 'calls');
+        const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
+        expect(answer.indirect_tests).toEqual([{ test: 'c:/p/tests/file.test.ts#t', distance: 2, through: 'c:/p/src/app.ts#filerepo.save' }]);
+        expect(answer.test_files).toEqual(['c:/p/tests/file.test.ts']);
+        expect(answer.possible_test_files).toEqual({ through_interface: ['c:/p/src/app.ts#repo.save'], files: ['c:/p/tests/any.test.ts'] });
+    });
+
     it('get_related_tests finds specs when the symbol is written as on disk (mixed case)', async () => {
         const s = setup();
         s.node('c:/p/src/app.ts#app.handle', 'method');
