@@ -11,7 +11,6 @@ function mockGit(overrides: Partial<Record<keyof GitService, unknown>> = {}): Gi
     getCurrentHead: vi.fn().mockResolvedValue('abc123'),
     getAllTrackedFiles: vi.fn().mockResolvedValue([]),
     getUntrackedFiles: vi.fn().mockResolvedValue([]),
-    getLatestCommit: vi.fn().mockResolvedValue('abc123'),
     getLatestCommitsForFiles: vi.fn().mockResolvedValue(new Map<string, string>()),
     commitExists: vi.fn().mockResolvedValue(true),
     getDiffFiles: vi.fn().mockResolvedValue([]),
@@ -54,9 +53,8 @@ describe('FullScanStrategy', () => {
     expect(result!.events[0].commit).toBe('commit1');
     expect(result!.events[1].event).toBe('ADD');
     expect(result!.events[1].commit).toBe('commit2');
-    // O-2: a single log pass, not one getLatestCommit per file.
+    // O-2: a single log pass, not one for each file.
     expect(git.getLatestCommitsForFiles).toHaveBeenCalledTimes(1);
-    expect(git.getLatestCommit).not.toHaveBeenCalled();
   });
 
   it('falls back to HEAD commit when a file is absent from the commit map', async () => {

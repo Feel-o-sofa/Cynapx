@@ -316,24 +316,6 @@ export class NodeRepository {
         this._updateClusterStmt.run(clusterId, id);
     }
 
-    public updateMetrics(id: number, metrics: { loc?: number, cyclomatic?: number, fan_in?: number, fan_out?: number, fan_in_dynamic?: number, fan_out_dynamic?: number }): void {
-        const sets: string[] = [];
-        const values: any[] = [];
-
-        if (metrics.loc !== undefined) { sets.push('loc = ?'); values.push(metrics.loc); }
-        if (metrics.cyclomatic !== undefined) { sets.push('cyclomatic = ?'); values.push(metrics.cyclomatic); }
-        if (metrics.fan_in !== undefined) { sets.push('fan_in = ?'); values.push(metrics.fan_in); }
-        if (metrics.fan_out !== undefined) { sets.push('fan_out = ?'); values.push(metrics.fan_out); }
-        if (metrics.fan_in_dynamic !== undefined) { sets.push('fan_in_dynamic = ?'); values.push(metrics.fan_in_dynamic); }
-        if (metrics.fan_out_dynamic !== undefined) { sets.push('fan_out_dynamic = ?'); values.push(metrics.fan_out_dynamic); }
-
-        if (sets.length === 0) return;
-
-        values.push(id);
-        const stmt = this.db.prepare(`UPDATE nodes SET ${sets.join(', ')} WHERE id = ?`);
-        stmt.run(...values);
-    }
-
     /** Keyword search: see symbol-search.ts for how the query is read and ranked. */
     public searchSymbols(
         query: string,

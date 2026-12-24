@@ -84,25 +84,3 @@ export function directChildrenOfType(parent: Parser.SyntaxNode, type: string): P
     }
     return out;
 }
-
-/**
- * Find every `call`/`call_expression`/`method_invocation`-style node under
- * `scope` whose callee text starts with `prefix` (e.g. `self.assert`, `t.Error`,
- * `assert.`). The callee text is matched against the node's `function` field
- * (Python/Go) or reconstructed for Java method invocations by the caller.
- */
-export function collectCallsByPrefix(
-    scope: Parser.SyntaxNode,
-    callType: string,
-    prefixes: string[]
-): Parser.SyntaxNode[] {
-    const out: Parser.SyntaxNode[] = [];
-    for (const call of scope.descendantsOfType(callType)) {
-        const fn = call.childForFieldName('function');
-        const calleeText = (fn ?? call).text.replace(/\s+/g, '');
-        if (prefixes.some(p => calleeText.startsWith(p))) {
-            out.push(call);
-        }
-    }
-    return out;
-}

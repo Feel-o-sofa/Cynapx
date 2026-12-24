@@ -270,15 +270,14 @@ describe('ConsistencyChecker.repair equals a fresh index', () => {
         write({ ...BASE, ...Object.fromEntries([...Array(30).keys()].map(i => [`m${i}.py`, `def f${i}():\n    return ${i}\n`])) }); commit('one');
         const { db, pipeline, nodeRepo, gitService } = open();
         await pipeline.syncWithGit(dir);
-        const log = vi.spyOn(gitService, 'getLatestCommitsForFiles'), each = vi.spyOn(gitService, 'getLatestCommit');
+        const log = vi.spyOn(gitService, 'getLatestCommitsForFiles');
         const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
         expect((await checker.validate(false)).outdatedFiles).toEqual([]);
-        expect([log.mock.calls.length, each.mock.calls.length]).toEqual([1, 0]);
+        expect(log).toHaveBeenCalledTimes(1);
 
         db.prepare("UPDATE nodes SET last_updated_commit = 'older' WHERE symbol_type = 'file' AND file_path LIKE '%m7.py'").run();
         expect((await checker.validate(true)).outdatedFiles.map(f => path.basename(f))).toEqual(['m7.py']);
         expect((await checker.validate(false)).outdatedFiles).toEqual([]);
-        expect(each).not.toHaveBeenCalled();
     });
 
     it('untracked and uncommitted-modified files are not reported on every check after repair', async () => {

@@ -103,33 +103,6 @@ export class GitService {
     }
 
     /**
-     * Returns the latest commit SHA for a given file.
-     */
-    public async getLatestCommit(filePath: string): Promise<string> {
-        if (!this.isRepository()) return 'not-in-git';
-        try {
-            const log = await this.git.log({ file: filePath, maxCount: 1 });
-            return log.latest?.hash || 'unknown';
-        } catch (error) {
-            log.warn(`Could not get git log for ${filePath}:`, { detail: error });
-            return 'not-in-git';
-        }
-    }
-
-    /**
-     * Returns the author timestamp of a commit.
-     */
-    public async getCommitDate(hash: string): Promise<number> {
-        if (hash === 'unknown' || hash === 'not-in-git' || hash === 'deleted') return 0;
-        try {
-            const dateStr = await this.git.show(['-s', '--format=%at', hash]);
-            return parseInt(dateStr.trim()) * 1000; // Convert to ms
-        } catch {
-            return 0;
-        }
-    }
-
-    /**
      * O-2: Builds a map of repo-relative file path → latest commit hash for the
      * whole repository in a *single* `git log --name-only` pass, instead of one
      * `git log` subprocess per file. Walking commits newest-first, the first
