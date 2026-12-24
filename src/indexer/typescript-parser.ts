@@ -18,6 +18,9 @@ import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
 
 /** Compiler options shared by every parse — identical to the former per-file ts.createProgram call. */
 const PARSER_COMPILER_OPTIONS: ts.CompilerOptions = {
+    // Do not look for packages that replace TypeScript's lib files: that was a search of the disk
+    // for each lib and file parsed, a quarter of the time, and it went by the server's own folder.
+    libReplacement: false,
     target: ts.ScriptTarget.Latest,
     module: ts.ModuleKind.CommonJS,
     esModuleInterop: true,
