@@ -263,6 +263,19 @@ const resolvesByImports = (file: string) => PYTHON_FILE.test(file) || TS_EXTENSI
 /** Library bases that call no method of a class by its name: exceptions, markers, plain data. */
 const NEUTRAL_BASE = /(?:^|[.\\:#])(?:object|ABC|Protocol|Generic|Enum|IntEnum|StrEnum|Flag|IntFlag|NamedTuple|TypedDict|BaseModel|Object|Serializable|Cloneable|Comparable|\w*(?:Error|Exception|Warning))(?:$|[<\[(])/;
 
+/** In index_metadata: the edges that linkSelfCalls made, `[from, to, line]` with qualified names, sorted. */
+const SELF_LINKS = 'selflinks';
+/** A `self.m()` whose class and bases have no `m`: caller, class, `m`, line. */
+type SelfCall = [from: string, owner: string, member: string, line: number];
+
+/** Reads such a call from an edge that found no target (`Mixin.m` called from within `Mixin`). */
+function selfCallOf(edge: RawCodeEdge): SelfCall | undefined {
+    const written = edge.edge_type === 'calls' && !edge.constructs ? /^(\w+(?:\.\w+)*)\.(\w+)$/.exec(edge.to_qname) : null;
+    if (!written || edge.call_site_line === undefined) return undefined;
+    const from = toCanonical(edge.from_qname), hash = from.indexOf('#'), owner = written[1].toLowerCase();
+    return hash >= 0 && from.startsWith(`${owner}.`, hash + 1) ? [from, `${from.slice(0, hash + 1)}${owner}`, written[2].toLowerCase(), edge.call_site_line] : undefined;
+}
+
 /** The decorators that make a Python method run when the attribute is read or written. */
 const PYTHON_PROPERTY = /^@(?:[\w.]*\.)?(?:cached_property|property|setter|getter|deleter)\b/;
 
@@ -982,6 +995,71 @@ export class UpdatePipeline {
         put(`pyexp:${file}`, Object.keys(exports).length > 0 ? exports : undefined);
     }
 
+    private replaceSelfCalls(filePath: string, calls: SelfCall[]): void {
+        if (!PYTHON_FILE.test(filePath)) return;
+        const key = `selfcalls:${toCanonical(filePath)}`;
+        if (calls.length === 0) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(key);
+        else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(key, JSON.stringify(calls));
+    }
+
+    /**
+     * `self.capture()` in a mixin that has no `capture`: the class that inherits the mixin has it, itself or
+     * from another base. Each class that does is linked, since the call runs the method of each.
+     * All such calls of the project are looked up after every batch, and only what differs from the
+     * links of last time is written: a new subclass changes the answer for a file that nothing else wakes.
+     * `written`: the files of this batch, whose own edges are new.
+     */
+    private linkSelfCalls(written: ReadonlySet<string>, changedNodeIds: Set<number>): void {
+        const rows = this.db.prepare("SELECT value FROM index_metadata WHERE key LIKE 'selfcalls:%'").all() as { value: string }[];
+        const before = this.storedFact<[string, string, number][]>(SELF_LINKS) ?? [];
+        if (rows.length === 0 && before.length === 0) return;
+        const targets = new Map<string, string[]>();
+        const wanted = new Map<string, [string, string, number]>();
+        for (const [from, owner, member, line] of rows.flatMap(r => JSON.parse(r.value) as SelfCall[])) {
+            const key = `${owner}.${member}`;
+            let found = targets.get(key);
+            if (!found) targets.set(key, found = this.onSubclasses(owner, member));
+            for (const to of found) wanted.set(JSON.stringify([from, to, line]), [from, to, line]);
+        }
+        const idOf = (qname: string) => this.nodeRepo.getNodeByQualifiedName(qname)?.id;
+        const existing = this.db.prepare("SELECT id FROM edges WHERE from_id = ? AND to_id = ? AND edge_type = 'calls' AND call_site_line = ? LIMIT 1");
+        for (const [from, to, line] of before) {
+            if (wanted.has(JSON.stringify([from, to, line])) || written.has(from.slice(0, from.indexOf('#')))) continue;
+            const fromId = idOf(from), toId = idOf(to);
+            const edge = fromId !== undefined && toId !== undefined ? existing.get(fromId, toId, line) as { id: number } | undefined : undefined;
+            if (!edge) continue;
+            this.db.prepare('DELETE FROM edges WHERE id = ?').run(edge.id);
+            changedNodeIds.add(fromId!).add(toId!);
+        }
+        for (const [from, to, line] of wanted.values()) {
+            const fromId = idOf(from), toId = idOf(to);
+            if (fromId === undefined || toId === undefined || existing.get(fromId, toId, line)) continue;
+            this.edgeRepo.createEdge({ from_id: fromId, to_id: toId, edge_type: 'calls', dynamic: true, call_site_line: line });
+            changedNodeIds.add(fromId).add(toId);
+        }
+        if (wanted.size === 0) this.db.prepare('DELETE FROM index_metadata WHERE key = ?').run(SELF_LINKS);
+        else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(SELF_LINKS, JSON.stringify([...wanted.keys()].sort().map(k => JSON.parse(k))));
+    }
+
+    /** The methods that `self.member` can be in the classes that inherit from `owner`, which does not have it. */
+    private onSubclasses(owner: string, member: string): string[] {
+        const found = new Set<string>();
+        // With a base from outside the project, the member may be that base's, unless the subclass itself has it.
+        const outside = !!this.db.prepare('SELECT 1 FROM unresolved_refs WHERE name = ? LIMIT 1').get(externalBaseKey(owner));
+        const queue = this.subtypesOf(owner);
+        for (const seen = new Set(queue); queue.length > 0;) {
+            const name = queue.shift()!;
+            const type = this.nodeRepo.getNodeByQualifiedName(name);
+            if (!type || type.language !== 'python') continue;
+            const own = this.nodeRepo.getNodeByQualifiedName(`${name}.${member}`);
+            const inherited = own || outside ? undefined : this.resolveInherited(type, member, new Set());
+            const target = own ?? (inherited === undefined ? undefined : this.nodeRepo.getNodeById(inherited));
+            if (target && isCallable(target)) found.add(target.qualified_name);
+            for (const sub of this.subtypesOf(name)) if (!seen.has(sub)) { seen.add(sub); queue.push(sub); }
+        }
+        return [...found];
+    }
+
     /** The packages a file declares (`pkg:<file>`), or undefined for a file that is gone. */
     private replacePackages(filePath: string, packages: string[] | undefined): void {
         const key = `pkg:${toCanonical(filePath)}`;
@@ -1266,6 +1344,7 @@ export class UpdatePipeline {
             for (const res of results) {
                 if (res.status !== 'success') continue;
                 const unresolved = new Set<string>();
+                const selfCalls: SelfCall[] = [];
                 if (res.event.event !== 'DELETE') {
                     for (const word of res.delta.importWords ?? []) unresolved.add(importKey(word));
                     for (const key of res.delta.resolvedThrough ?? []) unresolved.add(throughKey(key));
@@ -1298,6 +1377,8 @@ export class UpdatePipeline {
                             changedNodeIds.add(fromId);
                             changedNodeIds.add(toId);
                         } else if (toId === undefined) {
+                            const selfCall = PYTHON_FILE.test(res.event.file_path) ? selfCallOf(edge) : undefined;
+                            if (selfCall) selfCalls.push(selfCall);
                             const name = awaitedName(edge, imports);
                             // Methods of a class with a base outside the project may be called by that base (see findDeadCodeCandidates).
                             if (INHERITANCE.has(edge.edge_type) && !NEUTRAL_BASE.test(edge.to_qname)) unresolved.add(externalBaseKey(toCanonical(edge.from_qname)));
@@ -1310,6 +1391,10 @@ export class UpdatePipeline {
                 }
                 this.replaceUnresolvedRefs(res.event.file_path, unresolved);
                 this.replaceImportFacts(res.event.file_path, res.event.event === 'DELETE' ? undefined : res.delta);
+                this.replaceSelfCalls(res.event.file_path, selfCalls);
+            }
+            if (results.some(r => r.status === 'success' && PYTHON_FILE.test(r.event.file_path))) {
+                this.linkSelfCalls(new Set(results.flatMap(r => r.status === 'success' ? [toCanonical(r.event.file_path)] : [])), changedNodeIds);
             }
 
             // Calls through a type lead to its bases. Which files that concerns is known only
@@ -1367,7 +1452,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%' OR key LIKE 'selfcalls:%' OR key = 'selflinks'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();
@@ -1416,15 +1501,21 @@ export class UpdatePipeline {
             this.batchReexports = new Map(PACKAGE_INIT.test(toCanonical(filePath)) ? [[toCanonical(filePath), this.existingReexports(delta)]] : []);
             this.storedImportsCache = new Map();
             const imports = this.withPackageExports(importedFiles(delta), namesFromPackages(delta));
+            const selfCalls: SelfCall[] = [];
             for (const edge of delta.edges) {
                 const fromId = this.resolveNodeId(edge, 'from', symbolCache);
                 const toId = this.resolveNodeId(edge, 'to', symbolCache, imports);
+                const selfCall = toId === undefined && PYTHON_FILE.test(filePath) ? selfCallOf(edge) : undefined;
+                if (selfCall) selfCalls.push(selfCall);
                 if (fromId !== undefined && toId !== undefined) {
                     this.edgeRepo.createEdge({ ...edge, from_id: fromId, to_id: toId });
                     changedNodeIds.add(fromId);
                     changedNodeIds.add(toId);
                 }
             }
+
+            this.replaceSelfCalls(filePath, selfCalls);
+            if (PYTHON_FILE.test(filePath)) this.linkSelfCalls(new Set([toCanonical(filePath)]), changedNodeIds);
 
             // A-4: reconcile fan_in / fan_out for the changed nodes only
             // (the triggers already maintained them incrementally).

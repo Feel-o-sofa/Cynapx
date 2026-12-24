@@ -315,6 +315,32 @@ describe('review of phase 56: what a package exports', () => {
     });
 });
 
+describe('self.m() in a mixin, where the class that inherits it has m', () => {
+    const mixin = (body: string, base = '') => `class Mixin${base}:\n    def click(self):\n        ${body}\n`;
+
+    it('leads to the subclass, to another base of it, and to each class that uses the mixin', async () => {
+        const out = await calls({
+            'mixin.py': mixin('self.capture(self.show())'),
+            'core.py': 'class Core:\n    def show(self):\n        return 1\n',
+            'app.py': 'from core import Core\nfrom mixin import Mixin\n\nclass App(Mixin, Core):\n    def capture(self, x):\n        return x\n',
+            'tool.py': 'from mixin import Mixin\n\nclass Tool(Mixin):\n    def capture(self, x):\n        return x\n',
+            'other.py': 'class Other:\n    def capture(self, x):\n        return x\n',
+        });
+        expect(out.filter(e => e.startsWith('mixin.py#mixin.click')).sort()).toEqual([
+            'mixin.py#mixin.click -> app.py#app.capture', 'mixin.py#mixin.click -> core.py#core.show', 'mixin.py#mixin.click -> tool.py#tool.capture',
+        ]);
+    });
+
+    it('goes no further than the method the mixin or its base has, and guesses nothing past a library base', async () => {
+        const app = 'from core import Core\nfrom mixin import Mixin\n\nclass App(Mixin, Core):\n    pass\n';
+        const core = 'class Core:\n    def capture(self):\n        return 1\n';
+        const own = await calls({ 'mixin.py': mixin('self.capture()') + '    def capture(self):\n        return 2\n', 'core.py': core, 'app.py': app });
+        expect(own.filter(e => e.startsWith('mixin.py#mixin.click'))).toEqual(['mixin.py#mixin.click -> mixin.py#mixin.capture']);
+        const library = await calls({ 'mixin.py': `import tk\n\n${mixin('self.capture()', '(tk.Frame)')}`, 'core.py': core, 'app.py': app });
+        expect(library.filter(e => e.startsWith('mixin.py#mixin.click'))).toEqual([]);
+    });
+});
+
 describe('review of phase 56: smaller things', () => {
     it('a binding in a nested def does not hide the alias from the outer function', async () => {
         const out = await calls({

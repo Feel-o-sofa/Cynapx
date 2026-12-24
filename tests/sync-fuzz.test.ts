@@ -178,6 +178,12 @@ const others: Record<string, Project> = {
         'app1.py': ['from m import helper\n\ndef go():\n    use(helper)\n    return {"h": helper}\n', 'import m\n\ndef go(helper):\n    use(m.helper, helper)\n', 'from m import M\n\nclass App(M):\n    def go(self):\n        use(cb=self.run)\n        return M()\n'],
         'app2.py': ['from n import helper\n\ndef go(cb=helper):\n    return cb\n', 'from n import M\n\nclass App(M):\n    def go(self):\n        return [self.run, self.go]\n', 'from n import svc\n\ndef go():\n    use(svc.run)\n', 'from n import M\n\ndef go(m: M):\n    m.run = 1\n    return m.run.x\n'],
     }),
+    'python mixins': variants({
+        'mix.py': ['class Mix:\n    def go(self):\n        self.capture()\n        return self.show()\n', 'class Mix:\n    def go(self):\n        return self.capture()\n    def capture(self):\n        return 1\n', 'from core import Core\n\nclass Mix(Core):\n    def go(self):\n        return self.capture()\n', 'import tk\n\nclass Mix(tk.Frame):\n    def go(self):\n        return self.capture()\n', 'class Other:\n    pass\n'],
+        'core.py': ['class Core:\n    def capture(self):\n        return 2\n', 'class Core:\n    def show(self):\n        return 2\n', 'from mix import Mix\n\nclass Core(Mix):\n    capture = 1\n', 'class Core:\n    pass\n'],
+        'app.py': ['from core import Core\nfrom mix import Mix\n\nclass App(Mix, Core):\n    pass\n', 'from mix import Mix\n\nclass App(Mix):\n    def capture(self):\n        return 3\n    def show(self):\n        return self.capture()\n', 'from mix import Mix\n\nclass App:\n    def capture(self):\n        return 3\n'],
+        'kid.py': ['from app import App\n\nclass Kid(App):\n    def show(self):\n        return 4\n', 'from app import App\n\nclass Kid(App):\n    pass\n', 'from mix import Mix\n\nclass Kid(Mix):\n    @property\n    def capture(self):\n        return 4\n'],
+    }),
     'typescript members': variants({
         'box.ts': ['size = 1;', 'get size() { return helper(); }', 'get size() { return 1; }\n  set size(n) { helper(); }', 'size() { return 1; }', 'constructor(public size = helper()) {}', '']
             .flatMap(member => ['', ' extends Base'].map(ext => `import { Base, helper } from './base';\nexport { helper };\nexport class Box${ext} {\n  ${member}\n  run() {}\n}\n`)),
