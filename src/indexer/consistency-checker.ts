@@ -62,6 +62,7 @@ export class ConsistencyChecker {
             results.outdatedFiles = [...allPhysicalFiles];
         } else {
             // 1. Check for Outdated or Missing files (Throttled Parallelization)
+            const latestCommits = await this.latestCommits();
             const CONCURRENCY_LIMIT = 10;
             const chunks = [];
             for (let i = 0; i < allPhysicalFiles.length; i += CONCURRENCY_LIMIT) {
@@ -78,20 +79,19 @@ export class ConsistencyChecker {
                         return;
                     }
 
-                    const [currentGitCommit, currentChecksum] = await Promise.all([
-                        this.gitService.getLatestCommit(fullPath),
-                        Promise.resolve(calculateFileChecksum(fullPath))
-                    ]);
+                    const currentGitCommit = latestCommits(fullPath);
+                    const currentChecksum = calculateFileChecksum(fullPath);
 
                     // Advanced Consistency Logic:
                     // 1. If checksum differs, it's definitely outdated.
                     // 2. If checksum matches, but DB has a placeholder 'watcher-change', it's considered consistent with disk.
+                    //    So is a file git has no commit for, or when git cannot be asked.
                     // 3. If checksum matches, but DB has an old Git hash, it's outdated relative to Git (needs commit metadata update).
                     const checksumMatches = fileNode.checksum === currentChecksum;
                     const isWatcherChange = fileNode.last_updated_commit === 'watcher-change';
                     
                     let isOutdated = !checksumMatches;
-                    if (checksumMatches && !isWatcherChange && fileNode.last_updated_commit !== currentGitCommit) {
+                    if (checksumMatches && !isWatcherChange && currentGitCommit !== undefined && fileNode.last_updated_commit !== currentGitCommit) {
                         isOutdated = true;
                     }
 
@@ -144,6 +144,15 @@ export class ConsistencyChecker {
         }));
     }
 
+    /**
+     * The latest commit of each file, from one pass over the log, as the indexing reads it: one
+     * `git log` for each file took minutes in a project of a few hundred.
+     */
+    private async latestCommits(): Promise<(file: string) => string | undefined> {
+        const commits = this.gitService.isRepository() ? await this.gitService.getLatestCommitsForFiles() : new Map<string, string>();
+        return file => commits.get(path.relative(this.projectPath, file).replace(/\\/g, '/'));
+    }
+
     private async repair(results: {
         missingFiles: string[];
         outdatedFiles: string[];
@@ -152,12 +161,10 @@ export class ConsistencyChecker {
         log.info('Repairing inconsistencies...');
         const version = Date.now();
 
-        // Fetch all latest commits in parallel
         const repairFiles = [...results.missingFiles, ...results.outdatedFiles];
-        const events: FileChangeEvent[] = await Promise.all(repairFiles.map(async (f) => {
-            const commit = await this.gitService.getLatestCommit(f);
-            return { event: 'MODIFY' as const, file_path: f, commit };
-        }));
+        const latestCommits = repairFiles.length > 0 ? await this.latestCommits() : () => undefined;
+        const noCommit = this.gitService.isRepository() ? 'unknown' : 'not-in-git';
+        const events: FileChangeEvent[] = repairFiles.map(f => ({ event: 'MODIFY' as const, file_path: f, commit: latestCommits(f) ?? noCommit }));
 
         // Add delete events
         for (const f of results.orphanedNodes) {
