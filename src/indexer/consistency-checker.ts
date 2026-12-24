@@ -54,6 +54,8 @@ export class ConsistencyChecker {
             orphanedNodes: [] as string[]
         };
 
+        // With its drive or share away every file looks deleted, and repair would empty the index.
+        if (!fs.existsSync(this.projectPath)) throw new Error(`The project folder cannot be reached: ${this.projectPath}`);
         const allPhysicalFiles = await this.sourceFiles(force);
         results.totalFiles = allPhysicalFiles.length;
 
@@ -127,6 +129,7 @@ export class ConsistencyChecker {
      * replaces it. The outcome says whether that was done.
      */
     public async indexFromDisk(full: boolean): Promise<SyncOutcome> {
+        if (!fs.existsSync(this.projectPath)) return refuse('no-files', `the project folder cannot be reached: ${this.projectPath}`);
         if (!full) return this.repair(await this.validate());
         const events = (await this.sourceFiles(true)).map(f => ({ event: 'ADD' as const, file_path: f, commit: 'not-in-git' }));
         const indexed = this.nodeRepo.getAllFilePaths().length;

@@ -5,6 +5,7 @@
  */
 import { ConsistencyChecker } from '../../indexer/consistency-checker.js';
 import { ToolDeps } from '../tool-dispatcher.js';
+import * as fs from 'fs';
 import { ToolHandler, ToolResult } from './_types.js';
 import { requireEngine } from './_utils.js';
 import { ProgressReporter, NOOP_PROGRESS } from './_progress.js';
@@ -26,6 +27,9 @@ export const checkConsistencyHandler: ToolHandler = {
         );
         // A-4 (Phase 14-5): coarse progress (no token => no-op).
         await progress.report(0, 1, 'Reconciling graph against disk and Git');
+        if (!fs.existsSync(ctx.projectPath)) {
+            return { isError: true, content: [{ type: 'text', text: `The project folder cannot be reached: ${ctx.projectPath}. The index was left as it is.` }] };
+        }
         const results = await checker.validate(args.repair, args.force);
         await progress.report(1, 1, 'Consistency check complete');
         const content: ToolResult['content'] = [];

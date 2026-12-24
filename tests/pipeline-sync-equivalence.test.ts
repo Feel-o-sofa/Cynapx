@@ -294,6 +294,21 @@ describe('ConsistencyChecker.repair equals a fresh index', () => {
         expect(has()).toBe(true);
     });
 
+    it('leaves the index alone when the project folder is out of reach', async () => {
+        write(BASE); commit('one');
+        const { pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        const before = nodeRepo.getAllFilePaths();
+        const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
+        fs.renameSync(dir, `${dir}-away`);
+        try {
+            for (const force of [false, true]) await expect(checker.validate(true, force)).rejects.toThrow('cannot be reached');
+            for (const full of [false, true]) expect((await checker.indexFromDisk(full)).status).toBe('refused');
+        } finally { fs.renameSync(`${dir}-away`, dir); }
+        expect(before.length).toBeGreaterThan(0);
+        expect(nodeRepo.getAllFilePaths()).toEqual(before);
+    });
+
     it('asks git once, whatever the number of files, and sees a file whose commit alone is another', async () => {
         write({ ...BASE, ...Object.fromEntries([...Array(30).keys()].map(i => [`m${i}.py`, `def f${i}():\n    return ${i}\n`])) }); commit('one');
         const { db, pipeline, nodeRepo, gitService } = open();
