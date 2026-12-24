@@ -51,12 +51,12 @@ describe('find_dead_code on a code + data-asset project (#21)', () => {
         expect(report.low.map(n => rel(n.qualified_name))).toEqual(['app/palette_parser.py#remove_background_ai_torch']);
     });
 
-    it('sets aside functions referenced by name but never called by name', () => {
-        // `_on_click` is registered in a dict (a callback): no call edge, but
-        // its name occurs elsewhere.
+    it('sees a function that is handed over as a value', () => {
+        // `_on_click` is registered in a dict (a callback): an edge since
+        // functions used as values have one, so it is neither reported nor set aside.
         const names = [...report.high, ...report.medium, ...report.low].map(n => rel(n.qualified_name));
         expect(names).not.toContain('app/main.py#_on_click');
-        expect(report.summary.referencedByName).toBe(1);
+        expect(report.summary.referencedByName).toBe(0);
     });
 
     it('sees a call through a variable typed by assignment', () => {
