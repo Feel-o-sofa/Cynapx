@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parsing Python takes about a fifth less time (34 files of one project: 16.7 s to 13.7 s of CPU), with more found. TypeScript takes about an eighth more.
 - Parsing languages other than TypeScript takes less time again, with the same result: 34 Python files 11.7 s to 6.2 s, Go, Java, C# and C++ 20 to 29% less. Complexity is counted by one search in the syntax tree, and the parent of a node is looked up once.
 - Indexing TypeScript and JavaScript takes about a fifth less time: the compiler no longer searches the disk, for each file, for packages that replace its own library files.
+- `analyze_impact` of a function or method lists what uses it, no longer everything that imports its file: `getDirSizeMB`, called in one place, had 211 impacted symbols. A note names the importing files without a known call, and an empty list says that it is no proof.
 - `get_related_tests` names a function once, with the tests that come in through it, in place of once for each test: about half the size. `indirect_tests` has entries of `through`, `distance` and `tests`.
 - TypeScript: `onChange(x)` in a component that takes `({ onChange }: Props)`, or after `const { onChange } = props`, leads to `Props.onChange`, as `props.onChange(x)` does.
 - TypeScript: a file that imports a `type` is resolved again when that type is added, changed or removed. After such an edit calls could be missing until the next full index.

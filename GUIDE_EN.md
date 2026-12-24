@@ -1228,6 +1228,8 @@ qualified_name: "OrderService.processCheckout"
 
 BFS traversal of incoming edges to enumerate every symbol that depends (directly or transitively) on a given symbol — the "ripple effect" of a change. From a method that implements or overrides an interface, trait or base-class method, the traversal also follows callers of that declaration, since they may run this code; those results carry `via_dispatch: true`.
 
+From a function or method only its uses are followed: files that merely import its file are not impacted. A note names them, because a use that the index cannot see would be there. From a class, an interface, a constant or a file, everything that depends on its file is listed, since the use of a type leaves no relationship of its own.
+
 **Parameters:**
 
 | Name | Type | Default | Description |
