@@ -6,6 +6,29 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — what a type leaves behind, and answers that overstated
+
+What changed is in `CHANGELOG.md`.
+
+- **TypeScript types leave no edges**, so nothing told the importers of a `type` that it had changed. `aliasMember` puts what an
+  alias stands for among `DeltaGraph.members`, and a file waits for `type <name>` of **every** name it imports from the project:
+  waiting only for those that are types today differed from a fresh index when a class became a constant. Found by the fuzz kind
+  `typescript props`; a new kind of edge should get a kind there first.
+- **`analyze_impact` from a function leaves out `defines` and `contains`.** Over them it reached the file and all its importers: 82
+  entries on average here, 22 without. Classes, types, constants and files keep the wide answer, because their importers are the
+  only sign of a use. The note about importers without a known call must stay: the index does miss uses, and an empty list reads as
+  "safe to change". The REST route still gives the wide answer.
+- **Entry points are looked up when asked** (`_entry-points.ts`), not stored; the tag `trait:entrypoint` still knows only TypeScript
+  file names, and dead code and risk go by that tag.
+- **Korean questions**: `stemOf` takes particles and endings off. Tried on 14 questions only.
+- **Where the time goes** in TypeScript after `libReplacement: false`: type checking and reading files, no single large cost.
+- **Looked at and left:** elements of a list or dict that a Python *function* returns (`for k in self.children()`; annotated parameters
+  and variables work), about 10 calls in the hub; `crate_name::run()` from `main.rs` to `lib.rs`, one edge for each application.
+- **When measuring:** a copy without `node_modules` hides differences in TypeScript; a run cut off by one's own `timeout` looks like a
+  failure; do not edit the tree that a test run is reading.
+
+---
+
 ## 2026-12-25 — every tool run and compared with the guide (phase 78)
 
 - **A folder outside git**: `syncWithGit` refused, only stderr said so, and `initialize_project` reported success. The start now uses
