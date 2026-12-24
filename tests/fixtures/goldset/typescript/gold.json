@@ -40,6 +40,30 @@
     [
       "src/generic.ts:9 persistOne",
       "src/store.ts:2 Repo.save"
+    ],
+    [
+      "src/gauge.ts:3 Gauge",
+      "src/gauge.ts:4 Gauge.constructor"
+    ],
+    [
+      "src/gauge.ts:4 Gauge.constructor",
+      "src/util.ts:5 log"
+    ],
+    [
+      "src/gauge.ts:8 Gauge.level",
+      "src/util.ts:9 factorial"
+    ],
+    [
+      "src/gauge.ts:8 Gauge.level",
+      "src/util.ts:5 log"
+    ],
+    [
+      "src/gauge.ts:18 raise",
+      "src/gauge.ts:8 Gauge.level"
+    ],
+    [
+      "src/gauge.ts:22 build",
+      "src/gauge.ts:3 Gauge"
     ]
   ],
   "cases": {
@@ -49,6 +73,8 @@
     "recursion": "factorial calls itself.",
     "external_collision": "shutdown() calls an external API whose name collides with a project symbol (console.log / logging.log / Logger.log / time.Format / std::fmt::format). It must produce no edge.",
     "interface_call": "A call through an interface-typed receiver targets the interface (or trait, or abstract) method: the static target. Implementations are reached through dispatch at query time (get_callers / analyze_impact), not through a guessed edge.",
-    "generics": "Repo[] elements and <R extends Repo>: resolved by the TypeScript type checker."
+    "generics": "Repo[] elements and <R extends Repo>: resolved by the TypeScript type checker.",
+    "constructor": "new Gauge() names the class, and the class runs its constructor, which owns the calls in its body.",
+    "accessor": "A getter and its setter are one symbol; reading or writing the property calls it."
   }
 }

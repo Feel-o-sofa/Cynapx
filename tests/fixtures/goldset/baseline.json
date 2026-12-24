@@ -9,5 +9,5 @@
   "php": { "truePositives": 13, "falsePositives": 0 },
   "python": { "truePositives": 29, "falsePositives": 0 },
   "rust": { "truePositives": 25, "falsePositives": 0 },
-  "typescript": { "truePositives": 10, "falsePositives": 0 }
+  "typescript": { "truePositives": 16, "falsePositives": 0 }
 }

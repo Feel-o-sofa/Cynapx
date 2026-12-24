@@ -11,7 +11,7 @@ import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
-import { TS_EXTENSIONS, declarationName, definedFunction, functionOwner, isLocalValue, typedObjectOwner, typedObjectType } from './typescript-names';
+import { TS_EXTENSIONS, declarationName, accessorPair, definedFunction, functionOwner, isLocalValue, mainDeclaration, typedObjectOwner, typedObjectType } from './typescript-names';
 import { calculateChecksum } from '../utils/checksum';
 import { importPathKey, toCanonical } from '../utils/paths';
 import { TypeScriptConfigs, ResolutionConfig } from './typescript-config';
@@ -100,6 +100,7 @@ const MAX_RETAINED_FILES = 2000;
 function isSymbolDeclaration(declaration: ts.Node): boolean {
     return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
         || ts.isMethodSignature(declaration) || ts.isFunctionDeclaration(declaration) || !!definedFunction(declaration)
+        || ts.isConstructorDeclaration(declaration)
         || (ts.isVariableDeclaration(declaration) && !!typedObjectType(declaration));
 }
 
@@ -521,7 +522,7 @@ export class TypeScriptParser implements CodeParser {
                     dynamic: false
                 });
             }
-            if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node) || definedFunction(node)) {
+            if (ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node) || ts.isMethodDeclaration(node) || ts.isMethodSignature(node) || ts.isFunctionDeclaration(node) || definedFunction(node) || mainDeclaration(node) === node) {
                 const qname = toCanonical(this.nameOf(node));
                 const type = this.getSymbolType(node);
                 nodes.push(this.createNode(node, sourceFile, qname, type, filePath, commit, version));
@@ -541,7 +542,7 @@ export class TypeScriptParser implements CodeParser {
                 }
 
                 // Edge: class -> method/property (contains)
-                if ((ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node)) &&
+                if ((ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isConstructorDeclaration(node) || ts.isAccessor(node)) &&
                     (ts.isClassDeclaration(node.parent) || ts.isClassExpression(node.parent))) {
                     const parentClass = node.parent;
                     if (ts.isClassDeclaration(parentClass)) {
@@ -551,13 +552,25 @@ export class TypeScriptParser implements CodeParser {
                             edge_type: 'contains',
                             dynamic: false
                         });
+                        // `new Foo()` names the class and runs its constructor: who uses
+                        // what the constructor calls is found through the class.
+                        if (ts.isConstructorDeclaration(node)) {
+                            edges.push({
+                                from_qname: toCanonical(this.nameOf(parentClass)),
+                                to_qname: qname,
+                                edge_type: 'calls',
+                                dynamic: false,
+                                call_site_line: sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+                                target_file_hint: filePath
+                            });
+                        }
                     }
 
                     // Edge: method -> parent method (overrides)
                     const heritageClause = parentClass.heritageClauses?.find(
                         c => c.token === ts.SyntaxKind.ExtendsKeyword
                     );
-                    if (heritageClause && heritageClause.types.length > 0) {
+                    if (heritageClause && heritageClause.types.length > 0 && !ts.isConstructorDeclaration(node)) {
                         const methodName = ts.isComputedPropertyName(node.name) ? node.name.getText() : node.name.text;
                         const parentType = this.typeChecker?.getTypeAtLocation(heritageClause.types[0]);
                         const parentPropSymbol = parentType?.getProperty(methodName);
@@ -682,6 +695,8 @@ export class TypeScriptParser implements CodeParser {
                     this.resolveCall(node, node, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
                 }
             }
+
+            this.resolveAccessorUse(node, sourceFile, canonicalFilePath, edges, awaitedNames);
 
             const missing = this.missingExport(node);
             if (missing) awaitedNames.add(missing.toLowerCase());
@@ -1174,6 +1189,7 @@ export class TypeScriptParser implements CodeParser {
     private enclosingSymbol(node: ts.Node): string | undefined {
         for (let parent = node.parent; parent; parent = parent.parent) {
             const owner = ts.isClassDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isFunctionDeclaration(parent) ? parent
+                : ts.isConstructorDeclaration(parent) || ts.isAccessor(parent) ? mainDeclaration(parent)
                 : ts.isArrowFunction(parent) || ts.isFunctionExpression(parent) ? functionOwner(parent)
                 : undefined;
             if (owner) return toCanonical(this.nameOf(owner));
@@ -1186,6 +1202,7 @@ export class TypeScriptParser implements CodeParser {
         if (ts.isInterfaceDeclaration(node)) return 'interface';
         if (ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) return 'method';
         if (ts.isPropertyDeclaration(node) || ts.isPropertyAssignment(node)) return 'method';
+        if (ts.isConstructorDeclaration(node) || ts.isAccessor(node)) return 'method';
         return 'function';
     }
 
@@ -1246,6 +1263,66 @@ export class TypeScriptParser implements CodeParser {
                 target_file_hint: target.getSourceFile().fileName
             });
         }
+    }
+
+    /**
+     * Reading or writing `foo.size` runs the getter or setter behind it: a call.
+     * Notes in `awaited` the names that may come to mean one while the file that
+     * uses them stays as it is: a class field, and a member that the class or
+     * interface does not have (yet), a method included.
+     */
+    private resolveAccessorUse(node: ts.Node, sourceFile: ts.SourceFile, file: string, edges: RawCodeEdge[], awaited: Set<string>): void {
+        const checker = this.typeChecker;
+        if (!checker) return;
+        let symbol: ts.Symbol | undefined;
+        if (ts.isPropertyAccessExpression(node)) {
+            symbol = checker.getSymbolAtLocation(node);
+            if (!symbol && this.isOfProjectType(node.expression)) awaited.add(node.name.text.toLowerCase());
+            // resolveCall has the callee of a call, `new` and a JSX tag.
+            const parent = node.parent;
+            if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node) return;
+            if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === node) return;
+        } else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+            symbol = checker.getSymbolAtLocation(node.argumentExpression);
+            if (!symbol && this.isOfProjectType(node.expression)) awaited.add(node.argumentExpression.text.toLowerCase());
+        } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
+            const key = node.propertyName ?? node.name;
+            if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) {
+                symbol = checker.getTypeAtLocation(node.parent).getProperty(key.text);
+                if (!symbol && this.isOfProjectType(node.parent)) awaited.add(key.text.toLowerCase());
+            }
+        }
+        if (!symbol) return;
+        for (const declaration of symbol.declarations ?? []) {
+            if (ts.isPropertyDeclaration(declaration) || ts.isParameterPropertyDeclaration(declaration, declaration.parent)) {
+                if (!this.isLibraryFile(declaration.getSourceFile())) awaited.add(symbol.getName().toLowerCase());
+            }
+            const accessor = ts.isAccessor(declaration) ? mainDeclaration(declaration) : undefined;
+            // The setter's declaration stands for the same symbol as the getter's.
+            if (!accessor || accessor !== declaration) continue;
+            const target = accessor.getSourceFile();
+            if (this.isLibraryFile(target)) continue;
+            edges.push({
+                from_qname: this.enclosingSymbol(node) ?? file,
+                to_qname: toCanonical(this.nameOf(accessor)),
+                edge_type: 'calls',
+                dynamic: false,
+                call_site_line: sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+                target_file_hint: target.fileName
+            });
+        }
+    }
+
+    /** Whether a value is of a class or interface that a file of the project declares. */
+    private isOfProjectType(value: ts.Node): boolean {
+        const type = this.typeChecker!.getNonNullableType(this.typeChecker!.getTypeAtLocation(value));
+        return (type.isUnionOrIntersection() ? type.types : [type]).some(t =>
+            ((t.symbol?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)) !== 0
+            && t.symbol.declarations?.some(d => !this.isLibraryFile(d.getSourceFile())) === true);
+    }
+
+    private isLibraryFile(file: ts.SourceFile): boolean {
+        return /(^|\/)node_modules\//.test(file.fileName) || this.program!.isSourceFileDefaultLibrary(file);
     }
 
     /**
@@ -1432,6 +1509,20 @@ export class TypeScriptParser implements CodeParser {
             }
         }
 
+        let cyclomatic = MetricsCalculator.calculateCyclomaticComplexity(node);
+        if (this.typeChecker && ts.isConstructorDeclaration(node)) {
+            const declared = this.typeChecker.getSignatureFromDeclaration(node);
+            if (declared) signature = this.typeChecker.signatureToString(declared);
+        } else if (ts.isAccessor(node)) {
+            const pair = accessorPair(node);
+            const type = this.typeChecker && this.typeChecker.typeToString(this.typeChecker.getTypeAtLocation(node));
+            const kinds = pair.map(a => ts.isGetAccessorDeclaration(a) ? 'get' : 'set').join('/');
+            if (type) signature = `${kinds} ${node.name.getText()}: ${type}`;
+            if (type && ts.isGetAccessorDeclaration(node)) returnType = type;
+            // The setter's paths count too: it is the same symbol.
+            for (const other of pair) if (other !== node) cyclomatic += MetricsCalculator.calculateCyclomaticComplexity(other) - 1;
+        }
+
         const docstring = this.extractDocstring(node, sourceFile);
 
         return {
@@ -1446,7 +1537,7 @@ export class TypeScriptParser implements CodeParser {
             last_updated_commit: commit,
             version: version,
             loc: endLine - startLine + 1,
-            cyclomatic: MetricsCalculator.calculateCyclomaticComplexity(node),
+            cyclomatic,
             signature,
             return_type: returnType,
             field_type: fieldType,

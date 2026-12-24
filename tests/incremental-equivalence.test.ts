@@ -158,6 +158,31 @@ describe('incremental index equals a fresh index', () => {
         expect(index.edges()).toEqual(fresh.edges());
     });
 
+    describe('TypeScript: a property of a class', () => {
+        const box = (members: string) => `export function helper() { return 1; }\nexport class Box {\n${members}\n}\n`;
+        const user = {
+            'user.ts': "import { Box } from './box';\nexport function read(b: Box) { return b.size; }\nexport function write(b: Box) { b.size = 2; }\nexport function unpack({ size }: Box) { return size; }\n",
+            'make.ts': "import { Box } from './box';\nexport const make = () => new Box();\n",
+        };
+        const forms = {
+            field: 'size = 1;',
+            parameter: 'constructor(public size = 1) {}',
+            getter: 'get size() { return helper(); }',
+            pair: 'get size() { return helper(); }\nset size(n: number) { helper(); }',
+            constructor_: 'size = 1;\nconstructor() { helper(); }',
+            absent: '',
+        };
+        const names = Object.keys(forms) as (keyof typeof forms)[];
+        it.each(names.flatMap((a, i) => [names[(i + 1) % names.length], names[(i + 2) % names.length]].map(b => [a, b] as const)))('%s becomes %s', (a, b) =>
+            expectSameAsFresh({ 'box.ts': box(forms[a]), ...user }, { 'box.ts': box(forms[b]) }));
+    });
+
+    it('TypeScript: a method that a class was called without appears', () =>
+        expectSameAsFresh({
+            'box.ts': 'export class Box {}\nexport class Kid extends Box {}\n',
+            'user.ts': "import { Box, Kid } from './box';\nexport const a = (b: Box) => b.open();\nexport const c = (b?: Kid) => b?.open();\n",
+        }, { 'box.ts': 'export class Box { open() {} }\nexport class Kid extends Box {}\n' }));
+
     it('a name changes from a function to a variable, and from a class to a function', async () => {
         await expectSameAsFresh(PY, { 'util.py': 'helper = 42\n\ndef other():\n    return 2\n' });
         await expectSameAsFresh({ 'u.py': 'class Base:\n    pass\n', 'm.py': 'from u import Base\n\nclass C(Base):\n    pass\n' },

@@ -691,6 +691,8 @@ export class GraphEngine {
         if (method.symbol_type !== 'method' && method.symbol_type !== 'function') return [];
         if (dot < 0 || dot < qname.indexOf('#')) return [];
         const member = qname.slice(dot + 1);
+        // `new Base()` never runs the constructor of a subclass.
+        if (member === 'constructor') return [];
         const ownerPath = qname.slice(qname.indexOf('#') + 1, dot);
         const owner = this.getNodeByQualifiedName(qname.slice(0, dot))
             ?? (method.language === 'go' ? this.goTypeInPackage(method, ownerPath)

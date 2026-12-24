@@ -93,6 +93,12 @@ function segmentsOf(node: ts.Node): string[] {
     return [];
 }
 
+/** `this.run = ...` in JavaScript: a member of the class (see assignedMember), wherever it is assigned. */
+function assignsOwnMember(node: ts.Node): boolean {
+    return ts.isBinaryExpression(node) && ts.isPropertyAccessExpression(node.left)
+        && node.left.expression.kind === ts.SyntaxKind.ThisKeyword && assignedMember(node) !== undefined;
+}
+
 /** `Outer.inner`: a declaration's name within its file. */
 export function declarationName(declaration: ts.Node, symbolName: string): string {
     let own = segmentsOf(declaration);
@@ -102,10 +108,19 @@ export function declarationName(declaration: ts.Node, symbolName: string): strin
         node = node.parent;
         own = assignedMember(node) ?? [];
     }
+    if (ts.isConstructorDeclaration(node)) own = ['constructor'];
     if (own.length === 0) own = [symbolName === 'export=' || symbolName === '' ? 'default' : symbolName];
     const path = [...own];
+    // A function local to a constructor is not a member of the class; `this.run = ...` in it is.
+    let member = assignsOwnMember(node);
     for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
-        path.unshift(...segmentsOf(parent));
+        if (ts.isConstructorDeclaration(parent)) {
+            if (!member) path.unshift('constructor');
+            member = false;
+        } else {
+            path.unshift(...segmentsOf(parent));
+            member = member || assignsOwnMember(parent);
+        }
     }
     return path.join('.');
 }
@@ -220,6 +235,34 @@ export function typedObjectType(declaration: ts.VariableDeclaration): ts.TypeRef
     const name = type.typeName.getText();
     return name === 'const' || name === 'unknown' || name === 'any' || name === 'object' || name === 'Record' ? undefined : type;
 }
+
+/**
+ * The declaration that stands for a constructor or an accessor in the graph. A
+ * getter and its setter are one property under one name, so one symbol: the
+ * getter (the setter when there is no getter). Of a constructor's overloads it
+ * is the one with the body. Undefined for any other node, and for the
+ * constructor of a class expression.
+ */
+export function mainDeclaration(node: ts.Node): ts.ConstructorDeclaration | ts.AccessorDeclaration | undefined {
+    if (ts.isConstructorDeclaration(node)) {
+        // A class expression is no symbol: nothing would lead to its constructor.
+        if (!ts.isClassDeclaration(node.parent)) return undefined;
+        const all = node.parent.members.filter(ts.isConstructorDeclaration);
+        return all.find(c => c.body) ?? all[0];
+    }
+    return ts.isAccessor(node) ? accessorPair(node)[0] : undefined;
+}
+
+/** The getter and the setter of the property an accessor belongs to, the getter first. */
+export function accessorPair(node: ts.AccessorDeclaration): ts.AccessorDeclaration[] {
+    const members: readonly ts.Node[] = ts.isObjectLiteralExpression(node.parent) ? node.parent.properties
+        : ts.isClassLike(node.parent) || ts.isInterfaceDeclaration(node.parent) || ts.isTypeLiteralNode(node.parent) ? node.parent.members : [node];
+    const name = nameText(node.name), isStatic = hasStatic(node);
+    const same = members.filter((m): m is ts.AccessorDeclaration => ts.isAccessor(m) && nameText(m.name) === name && hasStatic(m) === isStatic);
+    return [...same.filter(ts.isGetAccessorDeclaration).slice(0, 1), ...same.filter(ts.isSetAccessorDeclaration).slice(0, 1)];
+}
+
+const hasStatic = (node: ts.AccessorDeclaration) => !!ts.getModifiers(node)?.some(m => m.kind === ts.SyntaxKind.StaticKeyword);
 
 function holdsFunction(member: ts.ObjectLiteralElementLike): boolean {
     if (ts.isMethodDeclaration(member) || ts.isAccessor(member)) return true;

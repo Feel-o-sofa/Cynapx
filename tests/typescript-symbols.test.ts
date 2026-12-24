@@ -150,6 +150,97 @@ describe('calls', () => {
     });
 });
 
+describe('constructors', () => {
+    it('are symbols, run by their class, and own the calls in their body', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() {}
+            class Base { constructor(n?: number); constructor(s: string); constructor(v?: unknown) { x(); } }
+            class Child extends Base { field = x(); constructor(private readonly n: number) { super(); const later = () => x(); } }
+            class Plain {}
+            function make() { new Child(1); new Plain(); }
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'class #base', 'method #base.constructor', 'class #child',
+            'method #child.constructor', 'function #child.constructor.later', 'class #plain', 'function #make']);
+        expect(g.calls).toEqual([
+            '#base -> #base.constructor', '#base.constructor -> #x',
+            '#child -> #x', '#child -> #child.constructor', '#child.constructor -> #base', '#child.constructor.later -> #x',
+            '#make -> #child', '#make -> #plain',
+        ]);
+        expect(g.node('#child.constructor')).toMatchObject({ signature: '(n: number): Child' });
+    });
+
+    it('of a class expression belong to what is around it', async () => {
+        const g = await parse({ 'a.ts': `
+            function x() {}
+            function make() { return new (class { constructor() { x(); } })(); }
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'function #make']);
+        expect(g.calls).toEqual(['#make -> #x']);
+    });
+
+    it('in JavaScript leave the members they assign under their own name', async () => {
+        const g = await parse({ 'a.js': `
+            function x() {}
+            class Client { constructor() { this.run = () => { const inner = () => x(); inner(); }; const helper = () => x(); } }
+        ` });
+        expect(g.symbols).toEqual(['function #x', 'class #client', 'method #client.constructor', 'function #client.run',
+            'function #client.run.inner', 'function #client.constructor.helper']);
+    });
+});
+
+describe('getters and setters', () => {
+    const BOX = `
+        export function load() { return 1; }
+        export function save(n: number) {}
+        export class Box {
+            plain = 0;
+            get size(): number { return load(); }
+            other() {}
+            set size(n: number) { save(n); }
+            get maker(): () => number { return load; }
+            static get size(): number { return 2; }
+        }
+    `;
+    it('of one property are one symbol, which owns the calls of both', async () => {
+        const g = await parse({ 'a.ts': `
+            function load() { return 1; }
+            function save(n: number) {}
+            class Box {
+                /** How big it is. */
+                private get size(): number { return n > 1 ? load() : 0; }
+                private set size(n: number) { if (n) save(n); }
+                set only(n: number) { save(n); }
+            }
+        ` });
+        expect(g.symbols).toEqual(['function #load', 'function #save', 'class #box', 'method #box.size', 'method #box.only']);
+        expect(g.calls).toEqual(['#box.size -> #load', '#box.size -> #save', '#box.only -> #save']);
+        expect(g.node('#box.size')).toMatchObject({ signature: 'get/set size: number', return_type: 'number', visibility: 'private', start_line: 6, end_line: 6, cyclomatic: 3, docstring: 'How big it is.' });
+    });
+
+    it('are called by whoever reads or writes the property', async () => {
+        const g = await parse({ 'box.ts': BOX, 'user.ts': `
+            import { Box } from './box';
+            function read(b: Box) { return b.size; }
+            function write(b: Box) { b.size = 1; }
+            function both(b: Box) { b.size += 1; }
+            function text(b: Box) { return b['size']; }
+            function unpack(b: Box) { const { size, plain } = b; return size; }
+            function param({ size: s }: Box) { return s; }
+            function maybe(b?: Box) { return b?.size; }
+            function run(b: Box) { return b.maker(); }
+            function field(b: Box) { return b.plain; }
+            type Size = Box['size'];
+        ` });
+        expect(g.calls).toEqual(['read', 'write', 'both', 'text', 'unpack', 'param', 'maybe'].map(f => `#${f} -> box.ts#box.size`)
+            .concat('#run -> box.ts#box.maker'));
+    });
+
+    it('of a library are not symbols of the project', async () => {
+        const g = await parse({ 'a.ts': 'function n(m: Map<string, string>) { return m.size; }\n' });
+        expect(g.calls).toEqual([]);
+    });
+});
+
 describe('plain JavaScript', () => {
     it('members assigned to exports, a prototype or this are symbols', async () => {
         const g = await parse({
