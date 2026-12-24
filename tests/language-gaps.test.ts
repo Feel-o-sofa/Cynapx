@@ -731,3 +731,73 @@ describe('Markdown headings: annotations written under the old ASCII slug', () =
         expect(rows).toEqual(['caf-menu']);
     });
 });
+
+describe('C, C++, PHP, C# and Kotlin parser gaps', () => {
+    it('C: extracts pointer-returning functions and attributes calls inside them, without indexing prototypes', async () => {
+        const g = await parse('ptrs.c', [
+            'char *proto_only(const char *s);',
+            'void helper(void) {}',
+            'char *dup_str(const char *s) { helper(); return 0; }',
+            'int **get_matrix(void) { return 0; }',
+        ].join('\n'));
+        expect(symbols(g).sort()).toEqual(['dup_str', 'get_matrix', 'helper']);
+        expect(edges(g, 'calls')).toEqual(['dup_str -> helper']);
+    });
+
+    it('C++: captures template base classes without inventing inherits edges from template fields', async () => {
+        const g = await parse('tmpl.cpp', [
+            'template <typename T> class Base {};',
+            'template <typename T> class Box {};',
+            'class Derived : public Base<int> {',
+            '    Box<int> field;',
+            '    void run() {}',
+            '};',
+        ].join('\n'));
+        expect(edges(g, 'inherits')).toEqual(['derived -> Base<int>']);
+    });
+
+    it('PHP: captures qualified extends, implements and trait use without turning namespace imports into inherits', async () => {
+        const g = await parse('qual.php', [
+            '<?php',
+            'use App\\UnusedImport;',
+            'class Child extends \\App\\Base implements \\App\\Repo {',
+            '    use \\App\\LogTrait;',
+            '    public function run() {}',
+            '}',
+        ].join('\n'));
+        expect(edges(g, 'inherits').sort()).toEqual(['child -> \\App\\Base', 'child -> \\App\\LogTrait']);
+        expect(edges(g, 'implements')).toEqual(['child -> \\App\\Repo']);
+    });
+
+    it('C#: captures constructors and generic calls while keeping receiver qualification on generic member calls', async () => {
+        const g = await parse('Gen.cs', [
+            'class Repo { public void Find<T>() {} }',
+            'class Svc {',
+            '    private Repo repo;',
+            '    public Svc(Repo r) { this.repo = r; Init(); }',
+            '    void Init() {}',
+            '    void Find() {}',
+            '    void Create<T>() {}',
+            '    void Run() { repo.Find<string>(); Create<int>(); }',
+            '}',
+        ].join('\n'));
+        expect(symbols(g)).toContain('svc.svc');
+        const calls = edges(g, 'calls').sort();
+        expect(calls).toContain('svc.svc -> svc.init');
+        expect(calls).toContain('svc.run -> svc.create');
+        expect(calls).toContain('svc.run -> Repo.Find');
+        // Receiver-qualified `repo.Find<string>()` must NOT resolve to `svc.find`.
+        expect(calls).not.toContain('svc.run -> svc.find');
+    });
+
+    it('Kotlin: captures object_declaration inheritance without adding inherits for anonymous object expressions', async () => {
+        const g = await parse('obj.kt', [
+            'interface Repo<T>',
+            'object DefaultRepo : Repo<String>',
+            'class Holder {',
+            '    fun make() { val x = object : Repo<String> {} }',
+            '}',
+        ].join('\n'));
+        expect(edges(g, 'inherits')).toEqual(['defaultrepo -> class:Repo<String>']);
+    });
+});
