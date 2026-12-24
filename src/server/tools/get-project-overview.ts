@@ -8,9 +8,12 @@ import * as path from 'path';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
 import { isTestFilePath } from '../../indexer/languages/test-spec-helpers.js';
+import { entryPointsOf, isBesideTheProject } from './_entry-points.js';
 
 const MAX_DIR_BUCKETS = 8;
 const MAX_DOC_SECTIONS = 8;
+const MAX_LANGUAGES = 8;
+const MAX_ENTRY_POINTS = 10;
 const MAX_DOC_SNIPPET = 180;
 
 /** Truncates text at a word boundary up to `maxLen` characters, appending `…` when cut. */
@@ -71,10 +74,27 @@ export const getProjectOverviewHandler: ToolHandler = {
             }
         } catch { /* best-effort */ }
 
-        // 2. Tech stack
-        const langRows = db.prepare(
-            "SELECT language, COUNT(*) as count FROM nodes WHERE symbol_type NOT IN ('file', 'section') GROUP BY language ORDER BY count DESC LIMIT 8"
-        ).all() as { language: string; count: number }[];
+        // 2. Tech stack: what the project is written in, not what its tests use as samples
+        const languages = new Map<string, { files: number; symbols: number }>();
+        const inProject = new Map<string, { files: number; symbols: number }>();
+        const seenFiles = new Set<string>();
+        // A file counts for the language of its symbols: the file node of a .mjs says typescript, after its parser.
+        for (const row of db.prepare(
+            "SELECT language, file_path, SUM(symbol_type NOT IN ('file', 'section')) as symbols FROM nodes GROUP BY language, file_path ORDER BY symbols DESC"
+        ).all() as { language: string; file_path: string; symbols: number }[]) {
+            const isFirst = !seenFiles.has(row.file_path);
+            seenFiles.add(row.file_path);
+            for (const stats of isBesideTheProject(relativeDisplayPath(row.file_path, ctx.projectPath)) ? [languages] : [languages, inProject]) {
+                const stat = stats.get(row.language) ?? { files: 0, symbols: 0 };
+                if (isFirst) stat.files++;
+                stat.symbols += row.symbols;
+                stats.set(row.language, stat);
+            }
+        }
+        const langRows = [...(inProject.size > 0 ? inProject : languages)]
+            .filter(([, s]) => s.symbols > 0)
+            .sort((a, b) => b[1].symbols - a[1].symbols || a[0].localeCompare(b[0]))
+            .slice(0, MAX_LANGUAGES);
 
         // 3. Size metrics
         const totalNodes = (db.prepare("SELECT COUNT(*) as n FROM nodes WHERE symbol_type NOT IN ('file')").get() as { n: number }).n;
@@ -115,9 +135,7 @@ export const getProjectOverviewHandler: ToolHandler = {
         }
 
         // 5. Entry points
-        const entryRows = db.prepare(
-            "SELECT qualified_name, symbol_type FROM nodes WHERE tags LIKE '%trait:entrypoint%' LIMIT 10"
-        ).all() as { qualified_name: string; symbol_type: string }[];
+        const entryPoints = ctx.projectPath ? entryPointsOf(db, ctx.projectPath) : [];
 
         // 6. Top hotspots (highest fan_in, excluding test files; iterate until 8 found)
         const hotspots: { qualified_name: string; symbol_type: string; file_path: string; fan_in: number }[] = [];
@@ -174,7 +192,7 @@ export const getProjectOverviewHandler: ToolHandler = {
         lines.push(`## Scale\n- ${totalFiles} files · ${totalNodes} symbols · ${totalEdges} relationships`);
 
         if (langRows.length > 0) {
-            lines.push('\n## Tech Stack\n' + langRows.map(r => `- **${r.language}**: ${r.count} symbols`).join('\n'));
+            lines.push('\n## Tech Stack\n' + langRows.map(([language, s]) => `- **${language}**: ${s.files} files, ${s.symbols} symbols`).join('\n'));
         }
 
         // Prefer the project's declared architecture intent (P6) when present, so the
@@ -210,8 +228,10 @@ export const getProjectOverviewHandler: ToolHandler = {
             }
         }
 
-        if (entryRows.length > 0) {
-            lines.push('\n## Entry Points\n' + entryRows.map(r => `- \`${r.qualified_name}\` (${r.symbol_type})`).join('\n'));
+        if (entryPoints.length > 0) {
+            const more = entryPoints.length - MAX_ENTRY_POINTS;
+            lines.push('\n## Entry Points\n' + entryPoints.slice(0, MAX_ENTRY_POINTS).map(e => `- \`${e.at}\` (${e.why})`).join('\n')
+                + (more > 0 ? `\n- and ${more} more` : ''));
         }
 
         if (hotspots.length > 0) {

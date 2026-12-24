@@ -16,6 +16,7 @@ import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { GraphEngine } from '../src/graph/graph-engine';
 import { getCallersHandler } from '../src/server/tools/get-callers';
+import { analyzeImpactHandler } from '../src/server/tools/analyze-impact';
 import { toCanonical } from '../src/utils/paths';
 import type { ChangeType } from '../src/indexer/types';
 
@@ -48,6 +49,8 @@ function openIndex() {
         callersOf: async (rel: string) => (JSON.parse((await getCallersHandler.execute({ qualified_name: `${toCanonical(dir)}/${rel}` },
             { getContext: () => ({ graphEngine: new GraphEngine(nodes, edges) }) } as any)).content[0].text) as { qname: string; via?: string }[])
             .map(c => c.via ? `${names(c.qname)} via ${names(c.via)}` : names(c.qname)),
+        impactOf: async (rel: string) => (JSON.parse((await analyzeImpactHandler.execute({ qualified_name: `${toCanonical(dir)}/${rel}` },
+            { getContext: () => ({ graphEngine: new GraphEngine(nodes, edges) }) } as any)).content[0].text) as { node: string }[]).map(r => names(r.node)),
     };
 }
 
@@ -59,6 +62,18 @@ async function callsIn(files: Record<string, string>) {
 }
 
 describe('creating an object', () => {
+    it.each([
+        ['a.py', 'class Svc:\n    def __init__(self):\n        pass\n\ndef make():\n    return Svc()\n', 'svc.__init__'],
+        ['a.ts', 'class Svc { constructor() {} }\nexport function make() { return new Svc(); }\n', 'svc.constructor'],
+        ['A.java', 'class Svc { Svc() {} }\nclass App { Svc make() { return new Svc(); } }\n', 'svc.svc'],
+        ['A.cs', 'class Svc { public Svc() {} }\nclass App { Svc make() { return new Svc(); } }\n', 'svc.svc'],
+        ['a.php', '<?php\nclass Svc { function __construct() {} }\nfunction make() { return new Svc(); }\n', 'svc.__construct'],
+        ['a.cpp', 'class Svc { public: Svc() {} };\nvoid make() { Svc* s = new Svc(); }\n', 'svc.svc'],
+    ])('is in the impact of the constructor: %s', async (file, code, constructor) => {
+        const index = await callsIn({ [file]: code });
+        expect((await index.impactOf(`${toCanonical(file)}#${constructor}`)).filter(n => /(^|\.)make$/.test(n))).toHaveLength(1);
+    });
+
     it('Python', async () => {
         const index = await callsIn({ 'a.py': 'def low():\n    return 1\n\nclass Svc:\n    def __init__(self):\n        low()\n\nclass Kid(Svc):\n    def __init__(self):\n        super().__init__()\n\ndef make():\n    return Svc()\n' });
         expect(index.calls()).toEqual(['kid -> kid.__init__', 'kid.__init__ -> svc.__init__', 'make -> svc', 'svc -> svc.__init__', 'svc.__init__ -> low']);

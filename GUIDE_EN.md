@@ -365,7 +365,7 @@ Check whether the current project is indexed and get a registry overview.
 | `current_path` | string | Absolute path Cynapx is pointed at |
 | `registered_projects` | array | All projects in the global registry |
 | `embeddings` | string | `"enabled"` or `"disabled"` |
-| `disk_usage_mb` | number | Total MB used by `~/.cynapx/` |
+| `disk_usage_mb` | number | MB used by the indexes and backups in `~/.cynapx/`, without the installed versions in `app/` |
 | `disk_warning` | string | Present only when `disk_usage_mb >= 1024` |
 
 **Example call:**
@@ -429,8 +429,8 @@ include_clusters: true
 - 98 files · 648 symbols · 1654 relationships
 
 ## Tech Stack
-- **python**: 522 symbols
-- **typescript**: 71 symbols
+- **python**: 39 files, 202 symbols
+- **typescript**: 9 files, 47 symbols
 
 ## Directory Layout
 - `server/tests/` — 19 files, 321 symbols
@@ -439,6 +439,10 @@ include_clusters: true
 ## Architecture Layers (inferred)
 - layer:core (103 symbols)
 - layer:api (17 symbols)
+
+## Entry Points
+- `server/app/main.py#app` (FastAPI application)
+- `gui/src-tauri/src/main.rs#main` (main function)
 
 ## Most-Referenced Symbols
 - `c:/app/config.py#get_config` — 30 callers
@@ -760,7 +764,7 @@ Find the tests to run after changing a symbol.
 |-------|---------|
 | `tests` | Tests linked to the symbol or its file (a `tests` edge: `foo.test.ts` for `foo.ts`) |
 | `calling_tests` | Tests that call the symbol themselves, at most 30; `calling_tests_total` says when there are more |
-| `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: `through` is what the test calls, `distance` the number of calls. `indirect_tests_total` says when there are more |
+| `indirect_tests` | The nearest 30 tests that reach it through other functions, up to 8 calls away: grouped by `through`, what the tests call; `distance` is the number of calls. `indirect_tests_total` says when there are more |
 | `test_files` | The files of all of them, nearest first |
 | `possible_test_files` | Only when there are any: files of tests that call an interface or base method (`through_interface`) on the way. Which implementation runs there is not known |
 | `specs` | Titles and assertions of the `it()` / `test()` blocks linked to the symbol |
@@ -780,13 +784,7 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 {
   "tests": [],
   "calling_tests": [],
-  "indirect_tests": [
-    {
-      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
-      "distance": 2,
-      "through": "c:/app/services/ocr.py#ocrservice.recognize"
-    }
-  ],
+  "indirect_tests": [{"through": "c:/app/services/ocr.py#ocrservice.recognize", "distance": 2, "tests": ["c:/app/tests/test_ocr.py#test_recognize_manga"]}],
   "test_files": ["C:\\app\\tests\\test_ocr.py"],
   "specs": []
 }
@@ -1233,6 +1231,8 @@ qualified_name: "OrderService.processCheckout"
 #### `analyze_impact`
 
 BFS traversal of incoming edges to enumerate every symbol that depends (directly or transitively) on a given symbol — the "ripple effect" of a change. From a method that implements or overrides an interface, trait or base-class method, the traversal also follows callers of that declaration, since they may run this code; those results carry `via_dispatch: true`.
+
+From a function or method only its uses are followed: files that merely import its file are not impacted. A note names them, because a use that the index cannot see would be there. From a class, an interface, a constant or a file, everything that depends on its file is listed, since the use of a type leaves no relationship of its own.
 
 **Parameters:**
 

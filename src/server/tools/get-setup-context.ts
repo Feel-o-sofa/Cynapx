@@ -19,9 +19,10 @@ export const getSetupContextHandler: ToolHandler = {
             setupCtx = undefined;
         }
         const storageDir = getCentralStorageDir();
-        const diskUsageMB = Math.round(getDirSizeMB(storageDir) * 10) / 10;
+        // Without the installed versions in app/: tens of thousands of files, which `compact` does not touch.
+        const diskUsageMB = Math.round(getDirSizeMB(storageDir, ['app']) * 10) / 10;
         const diskWarning = diskUsageMB >= DISK_THRESHOLD_MB
-            ? `~/.cynapx directory is using ${diskUsageMB.toFixed(1)} MB (threshold: ${DISK_THRESHOLD_MB} MB). Run \`cynapx-admin compact --yes\` to reclaim space.`
+            ? `The indexes and backups in ~/.cynapx use ${diskUsageMB.toFixed(1)} MB (threshold: ${DISK_THRESHOLD_MB} MB). Run \`cynapx-admin compact --yes\` to reclaim space.`
             : undefined;
 
         const payload: Record<string, unknown> = {

@@ -76,6 +76,41 @@ describe('tool answers', () => {
         expect(callers.map((c: any) => c.qname)).toContain('c:/p/src/app.ts#x');
     });
 
+    it('analyze_impact of a function leaves out who only imports its file, and says so', async () => {
+        const s = setup();
+        const nodes = (...names: string[]) => names.map(n => s.node(`c:/p/src/${n}.ts`, 'file', { file_path: `c:/p/src/${n}.ts` }));
+        const [util, user, importer, loads, last] = nodes('util', 'user', 'importer', 'loads', 'last');
+        const inUtil = { file_path: 'c:/p/src/util.ts' };
+        const fn = s.node('c:/p/src/util.ts#fn', 'function', inUtil), type = s.node('c:/p/src/util.ts#opts', 'interface', inUtil), unused = s.node('c:/p/src/util.ts#unused', 'function', inUtil);
+        const go = s.node('c:/p/src/user.ts#go', 'function', { file_path: 'c:/p/src/user.ts' });
+        for (const n of [fn, type, unused]) s.edge(util, n, 'defines');
+        s.edge(user, go, 'defines'); s.edge(go, fn, 'calls');
+        // loads.ts calls it when it is loaded, which its importers cause.
+        s.edge(loads, fn, 'calls'); s.edge(last, loads, 'depends_on');
+        for (const f of [user, importer, loads]) s.edge(f, util, 'depends_on');
+        const impact = async (name: string) => (await s.run('analyze_impact', { qualified_name: `c:/p/src/util.ts#${name}` })).content.map((c: { text: string }) => c.text);
+        const names = (json: string) => JSON.parse(json).map((r: { node: string }) => r.node.replace('c:/p/src/', '')).sort();
+
+        const [list, note] = await impact('fn');
+        expect(names(list)).toEqual(['last.ts', 'loads.ts', 'user.ts#go']);
+        expect(note).toMatch(/^Not listed: 1 file\(s\) that import .*util\.ts.*: c:\/p\/src\/importer\.ts\.$/);
+
+        // The use of a type leaves no edge: its file's importers are all there is to go by.
+        expect(names((await impact('opts'))[0])).toEqual(['importer.ts', 'last.ts', 'loads.ts', 'user.ts', 'util.ts']);
+
+        const [none, why] = await impact('unused');
+        expect(JSON.parse(none)).toEqual([]);
+        expect(why).toContain('Not listed: 3 file(s)');
+        expect((await impact('fn'))[0]).toBe(list); // from the cache
+    });
+
+    it('analyze_impact says that an empty list is no proof', async () => {
+        const s = setup();
+        s.node('c:/p/src/app.ts#alone');
+        const answer = await s.run('analyze_impact', { qualified_name: 'c:/p/src/app.ts#alone' });
+        expect(answer.content.map((c: { text: string }) => c.text)).toEqual(['[]', expect.stringContaining('No use is known. That is no proof')]);
+    });
+
     it('analyze_impact does not list the symbol itself as impacted', async () => {
         const s = setup();
         const a = s.node('c:/p/src/app.ts#a'); const x = s.node('c:/p/src/app.ts#x');
@@ -135,8 +170,8 @@ describe('tool answers', () => {
         const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
         expect(answer.calling_tests).toEqual(['c:/p/tests/helper.test.ts#direct']);
         expect(answer.indirect_tests).toEqual([
-            { test: 'c:/p/tests/api.test.ts#near', distance: 2, through: 'c:/p/src/app.ts#api' },
-            { test: 'c:/p/tests/route.test.ts#far', distance: 3, through: 'c:/p/src/app.ts#route' },
+            { through: 'c:/p/src/app.ts#api', distance: 2, tests: ['c:/p/tests/api.test.ts#near'] },
+            { through: 'c:/p/src/app.ts#route', distance: 3, tests: ['c:/p/tests/route.test.ts#far'] },
         ]);
         expect(answer.test_files).toEqual(['c:/p/tests/helper.test.ts', 'c:/p/tests/api.test.ts', 'c:/p/tests/route.test.ts']);
         expect(answer.indirect_tests_total).toBeUndefined();
@@ -157,7 +192,7 @@ describe('tool answers', () => {
         s.edge(s.node('c:/p/tests/file.test.ts#t', 'function', inTest('file.test.ts')), own, 'calls');
         s.edge(s.node('c:/p/tests/any.test.ts#t', 'function', inTest('any.test.ts')), save, 'calls');
         const answer = JSON.parse(text(await s.run('get_related_tests', { qualified_name: 'c:/p/src/app.ts#helper' })));
-        expect(answer.indirect_tests).toEqual([{ test: 'c:/p/tests/file.test.ts#t', distance: 2, through: 'c:/p/src/app.ts#filerepo.save' }]);
+        expect(answer.indirect_tests).toEqual([{ through: 'c:/p/src/app.ts#filerepo.save', distance: 2, tests: ['c:/p/tests/file.test.ts#t'] }]);
         expect(answer.test_files).toEqual(['c:/p/tests/file.test.ts']);
         expect(answer.possible_test_files).toEqual({ through_interface: ['c:/p/src/app.ts#repo.save'], files: ['c:/p/tests/any.test.ts'] });
     });

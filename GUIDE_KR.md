@@ -365,7 +365,7 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 | `current_path` | string | Cynapx가 가리키는 절대 경로 |
 | `registered_projects` | array | 전역 레지스트리의 모든 프로젝트 |
 | `embeddings` | string | `"enabled"` 또는 `"disabled"` |
-| `disk_usage_mb` | number | `~/.cynapx/`의 총 사용량(MB) |
+| `disk_usage_mb` | number | `~/.cynapx/`의 인덱스와 백업이 쓰는 용량(MB). `app/`의 설치본은 제외 |
 | `disk_warning` | string | `disk_usage_mb >= 1024`일 때만 표시 |
 
 **호출 예시:**
@@ -422,8 +422,8 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 - 98 files · 648 symbols · 1654 relationships
 
 ## Tech Stack
-- **python**: 522 symbols
-- **typescript**: 71 symbols
+- **python**: 39 files, 202 symbols
+- **typescript**: 9 files, 47 symbols
 
 ## Directory Layout
 - `server/tests/` — 19 files, 321 symbols
@@ -432,6 +432,10 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 ## Architecture Layers (inferred)
 - layer:core (103 symbols)
 - layer:api (17 symbols)
+
+## Entry Points
+- `server/app/main.py#app` (FastAPI application)
+- `gui/src-tauri/src/main.rs#main` (main function)
 
 ## Most-Referenced Symbols
 - `c:/app/config.py#get_config` — 30 callers
@@ -753,7 +757,7 @@ qualified_name: "UserService.authenticate"
 |------|------|
 | `tests` | 심볼이나 그 파일에 연결된 테스트 (`tests` 엣지: `foo.ts`의 `foo.test.ts`) |
 | `calling_tests` | 심볼을 직접 호출하는 테스트 (최대 30개). 더 있으면 `calling_tests_total`에 전체 수가 나옵니다 |
-| `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). `through`는 테스트가 호출하는 함수, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
+| `indirect_tests` | 다른 함수를 거쳐 심볼에 닿는 가장 가까운 테스트 30개 (최대 8단계). 테스트가 호출하는 함수(`through`)별로 묶으며, `distance`는 호출 단계 수입니다. 더 있으면 `indirect_tests_total`에 전체 수가 나옵니다 |
 | `test_files` | 위 테스트가 들어 있는 파일, 가까운 순 |
 | `possible_test_files` | 있을 때만 나옵니다. 중간에 인터페이스나 상위 클래스의 메서드(`through_interface`)를 부르는 테스트의 파일입니다. 거기서 어떤 구현이 실행되는지는 알 수 없습니다 |
 | `specs` | 심볼에 연결된 `it()` / `test()` 블록의 제목과 검증문 |
@@ -773,13 +777,7 @@ qualified_name: "c:/app/services/ocr.py#ocrservice._load_model"
 {
   "tests": [],
   "calling_tests": [],
-  "indirect_tests": [
-    {
-      "test": "c:/app/tests/test_ocr.py#test_recognize_manga",
-      "distance": 2,
-      "through": "c:/app/services/ocr.py#ocrservice.recognize"
-    }
-  ],
+  "indirect_tests": [{"through": "c:/app/services/ocr.py#ocrservice.recognize", "distance": 2, "tests": ["c:/app/tests/test_ocr.py#test_recognize_manga"]}],
   "test_files": ["C:\\app\\tests\\test_ocr.py"],
   "specs": []
 }
@@ -1204,6 +1202,8 @@ qualified_name: "OrderService.processCheckout"
 #### `analyze_impact`
 
 들어오는 엣지를 BFS로 순회하여 특정 심볼에 직접 또는 전이적으로 의존하는 모든 심볼을 열거합니다 — 변경 시의 "파급 효과". 인터페이스·트레이트·기반 클래스의 메서드를 구현하거나 오버라이드한 메서드에서는 그 선언의 호출자도 따라갑니다(이 코드를 실행할 수 있으므로). 그런 결과에는 `via_dispatch: true`가 붙습니다.
+
+함수와 메서드에서는 실제 사용만 따라갑니다. 그 파일을 import하기만 하는 파일은 영향 목록에 넣지 않고, 인덱스가 볼 수 없는 사용이 있을 수 있으므로 별도 안내로 알려 줍니다. 클래스, 인터페이스, 상수, 파일에서는 그 파일에 의존하는 모든 것을 나열합니다. 타입의 사용은 따로 관계로 남지 않기 때문입니다.
 
 **파라미터:**
 
