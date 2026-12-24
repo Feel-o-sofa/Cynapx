@@ -54,6 +54,10 @@ beforeAll(() => {
     add('src/mail/post.ts#deliver', 'function', { fan_in: 3 });
     add('src/mail/post.ts#inherit', 'function', { docstring: 'Lets one deliver what another left, a letter for the neighbour.' });
     add('tests/post.test.ts#testdeliverlettertoneighbour', 'function');
+    add('src/mail/hub.ts#dispatch', 'function');
+    add('src/mail/hub.ts#dispatchlater', 'function');
+    add('tests/post.test.ts#testhubdispatch', 'function');
+    add('src/mail/again.ts#redispatch', 'function', { fan_in: 9, docstring: 'Has the hub dispatch it once more.' });
     add('src/misc/odd.ts#a_b', 'function');
     add('src/misc/odd.ts#axb', 'function');
 });
@@ -83,6 +87,10 @@ describe('search_symbols keyword search', () => {
         expect(found.slice(1, 3).sort()).toEqual(['src/mail/post.ts#deliver', 'tests/post.test.ts#testdeliverlettertoneighbour']);
         // A name with every word answers the question: nothing is added.
         expect(top('calculate file checksum')).toEqual(['src/utils/checksum.ts#calculatefilechecksum']);
+    });
+
+    it('takes file.function for the name of that function', () => {
+        expect(top('hub.dispatch')[0]).toBe('src/mail/hub.ts#dispatch');
     });
 
     it('finds a file by a path in either slash style, and a symbol in it', () => {

@@ -218,12 +218,19 @@ class SymbolSearch {
         return row.symbol_type !== 'file' && (mentionsTests(terms) || !IN_TESTS.test(String(row.qualified_name)));
     }
 
+    /** `hub.send`, `Client.run`: the query is the symbol's name after its file or type. */
+    private isNamedWithin(row: NodeRow, terms: string[]): boolean {
+        const { joined } = this.parsed;
+        const dot = joined.lastIndexOf('.'), name = nameOf(row), qn = String(row.qualified_name).toLowerCase();
+        return dot > 0 && joined.slice(dot + 1) === name.slice(name.lastIndexOf('.') + 1) && terms.every(t => qn.includes(t));
+    }
+
     /** Whether the name of a symbol of the program has the query, whole or word by word. */
     answered(terms: string[]): boolean {
         const { joined } = this.parsed;
         return [...this.found.values()].some(({ row }) => {
             const name = nameOf(row);
-            return this.isProgram(row, terms) && ((joined !== '' && name.includes(joined)) || terms.every(t => name.includes(t)));
+            return this.isProgram(row, terms) && ((joined !== '' && name.includes(joined)) || terms.every(t => name.includes(t)) || this.isNamedWithin(row, terms));
         });
     }
 
@@ -303,6 +310,7 @@ class SymbolSearch {
             if (name === joined) s += 100;
             else if (last === joined) s += 90;
             else if (name.startsWith(joined) || last.startsWith(joined)) s += 60;
+            else if (this.isNamedWithin(row, terms)) s += 60;
             else if (name.includes(joined)) s += 45;
         }
         if ((pathKey.includes('/') || pathKey.includes('#')) && qn.endsWith(pathKey)) s += 120;
