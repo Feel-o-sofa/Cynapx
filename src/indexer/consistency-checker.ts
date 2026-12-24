@@ -6,12 +6,11 @@
 
 import { Database } from 'better-sqlite3';
 import { NodeRepository } from '../db/node-repository';
-import { GitService } from './git-service';
+import { GitService, ListFilesFailedError } from './git-service';
 import { UpdatePipeline, SyncOutcome, COMPLETE, refuse } from './update-pipeline';
 import { FileFilter } from '../utils/file-filter';
 import { loadProfile } from '../utils/profile';
 import { calculateFileChecksum } from '../utils/checksum';
-import { LanguageRegistry } from './language-registry';
 import { SecurityProvider } from '../utils/security';
 import { FileChangeEvent } from './types';
 import * as fs from 'fs';
@@ -55,7 +54,7 @@ export class ConsistencyChecker {
             orphanedNodes: [] as string[]
         };
 
-        const allPhysicalFiles = this.filesOnDisk();
+        const allPhysicalFiles = await this.sourceFiles(force);
         results.totalFiles = allPhysicalFiles.length;
 
         if (force) {
@@ -129,19 +128,37 @@ export class ConsistencyChecker {
      */
     public async indexFromDisk(full: boolean): Promise<SyncOutcome> {
         if (!full) return this.repair(await this.validate());
-        const events = this.filesOnDisk().map(f => ({ event: 'ADD' as const, file_path: f, commit: 'not-in-git' }));
+        const events = (await this.sourceFiles(true)).map(f => ({ event: 'ADD' as const, file_path: f, commit: 'not-in-git' }));
         const indexed = this.nodeRepo.getAllFilePaths().length;
         if (events.length === 0) return indexed === 0 ? COMPLETE : refuse('no-files', `the folder has no source files, but the index holds ${indexed}.`);
         return this.pipeline.processBatch(events, Date.now(), undefined, { replaceAll: true });
     }
 
-    /** A-6: with the profile's excludePatterns / maxFileSize, the filter set the watcher applies too. */
-    private filesOnDisk(): string[] {
+    /**
+     * The files that belong in the index: what git tracks, and what it neither tracks nor ignores
+     * outside dotted folders, as the watcher has it. The disk is searched only where git cannot say:
+     * a project may hold whole copies of itself (.claude/worktrees) that git knows not to be its own.
+     */
+    private async sourceFiles(force: boolean): Promise<string[]> {
+        // A-6: with the profile's excludePatterns / maxFileSize, the filter set the watcher applies too.
         const profile = loadProfile(this.projectPath);
-        return this.getFiles(this.projectPath, new FileFilter(this.projectPath, {
-            excludePatterns: profile.excludePatterns,
-            maxFileSize: profile.maxFileSize,
-        }));
+        const filter = new FileFilter(this.projectPath, { excludePatterns: profile.excludePatterns, maxFileSize: profile.maxFileSize });
+        if (!this.gitService.isRepository()) return this.getFiles(this.projectPath, filter);
+        let tracked: string[], untracked: string[];
+        try {
+            tracked = await this.gitService.getAllTrackedFiles();
+            untracked = await this.gitService.getUntrackedFiles();
+        } catch (error) {
+            if (!(error instanceof ListFilesFailedError)) throw error;
+            // Nothing can be called missing then. Only `force` asks for the files on disk all the same.
+            return force ? this.getFiles(this.projectPath, filter) : this.nodeRepo.getAllFilePaths().filter(file => fs.existsSync(file));
+        }
+        const isSource = (file: string) => this.pipeline.supports(file) && !!fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+        const inProject = (name: string) => path.resolve(this.projectPath, name);
+        return [
+            ...tracked.map(inProject).filter(isSource),
+            ...untracked.filter(name => !/(^|\/)\./.test(name)).map(inProject).filter(file => isSource(file) && !filter.shouldIgnoreFile(file)),
+        ];
     }
 
     /**
@@ -181,23 +198,22 @@ export class ConsistencyChecker {
     }
 
     /**
-     * The source files below a folder. As git does, it does not go into linked
+     * The source files below a folder, without dotted names. As git does, it does not go into linked
      * folders: such a link may lead back to a parent. What cannot be read, or is
      * gone by the time it is looked at, is left out and the rest is still found.
      */
     private getFiles(directory: string, filter: FileFilter): string[] {
         this.securityProvider.validatePath(directory);
-        const extensions = LanguageRegistry.getInstance().getAllExtensions();
         const results: string[] = [];
         const visit = (folder: string) => {
             for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+                if (entry.name.startsWith('.')) continue; // .venv, .git: the watcher leaves them out too
                 const fullPath = path.resolve(folder, entry.name);
                 // Pattern-level prune for both dirs and files (cheap, no stat).
                 if (filter.isIgnored(fullPath)) continue;
                 try {
                     if (entry.isDirectory()) { visit(fullPath); continue; }
-                    const ext = entry.name.split('.').pop()?.toLowerCase();
-                    if (!ext || !extensions.includes(ext) || !fs.statSync(fullPath).isFile()) continue;
+                    if (!this.pipeline.supports(fullPath) || !fs.statSync(fullPath).isFile()) continue;
                     // A-6: honour the profile's maxFileSize during discovery.
                     if (!filter.shouldIgnoreFile(fullPath)) results.push(fullPath);
                 } catch (error) {

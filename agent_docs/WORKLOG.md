@@ -57,6 +57,10 @@ What changed is in `CHANGELOG.md`.
   deletions. Linux and macOS still use chokidar, with the limits named here.
 - **Idle worker threads end** (phase 82, `whenIdle` in `worker-pool.ts`). The pool hands a task to the thread used last, so the one that
   stays knows the files in work. The first save after 15 idle minutes takes about 4 s longer.
+- **What belongs in the index** is git's answer (`sourceFiles` in `consistency-checker.ts`), not a walk with `.gitignore`: worktrees of
+  a project are often left out in `.git/info/exclude`. `HealthMonitor` repairs without being asked, so a wrong list there is costly.
+  **Left:** `core.excludesFile`, and `info/exclude` when the project is a subfolder of its repository, are known to git but not to the
+  watcher.
 - **`fs.rmSync` does not wait between its retries** (Node 22.16): `maxRetries: 30, retryDelay: 200` is over after 2 ms. Folders of
   ended processes stay held for seconds on Windows, which looked like a process left behind. Use `removeFolder`.
 - **File times lag behind `Date.now()`** by up to 16 ms on Windows Server: compare with a margin (`CLOCK_TICK_MS` in the watcher).

@@ -20,6 +20,21 @@ export interface FileFilterOptions {
     maxFileSize?: number;
 }
 
+/** `.git/info/exclude` of a project that is the top of its repository or of a worktree of it. */
+function readRepositoryExcludes(projectRoot: string): string {
+    try {
+        let gitDir = path.join(projectRoot, '.git');
+        if (fs.statSync(gitDir).isFile()) {
+            // A worktree: .git names its folder, and that names the common one, which has the list.
+            gitDir = path.resolve(projectRoot, fs.readFileSync(gitDir, 'utf8').replace(/^gitdir:\s*/, '').trim());
+            try { gitDir = path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()); } catch { /* a submodule has none */ }
+        }
+        return fs.readFileSync(path.join(gitDir, 'info', 'exclude'), 'utf8');
+    } catch {
+        return '';
+    }
+}
+
 export class FileFilter {
     private ig: Ignore;
     private maxFileSize: number;
@@ -47,6 +62,8 @@ export class FileFilter {
         // Minimum safety set: only ignore massive non-source folders and tool artifacts.
         // Everything else should be dictated by the project's own .gitignore.
         this.ig.add(['.git', 'node_modules', '.cynapx']);
+        // git's own list for this repository, which no commit shows; a .gitignore can take back what it leaves out.
+        this.ig.add(readRepositoryExcludes(this.projectRoot));
         // Root .gitignore (relative dir = '').
         this.loadDirGitignore('');
     }

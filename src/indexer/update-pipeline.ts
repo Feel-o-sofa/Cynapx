@@ -1665,6 +1665,11 @@ export class UpdatePipeline {
         }
     }
 
+    /** Whether a parser reads files of this kind. */
+    public supports(file: string): boolean {
+        return this.parser.supports(file);
+    }
+
     /** The path of every file in the index. */
     public indexedFiles(): string[] {
         return this.nodeRepo.getAllFilePaths();

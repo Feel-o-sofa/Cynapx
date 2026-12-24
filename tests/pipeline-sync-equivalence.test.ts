@@ -17,7 +17,7 @@ import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
 import { MetadataRepository } from '../src/db/metadata-repository';
 import { createDefaultParser } from '../src/indexer/default-parser';
-import { GitService } from '../src/indexer/git-service';
+import { GitService, ListFilesFailedError } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
 import { ConsistencyChecker } from '../src/indexer/consistency-checker';
@@ -265,6 +265,33 @@ describe('ConsistencyChecker.repair equals a fresh index', () => {
         const r = await new ConsistencyChecker(nodeRepo, gitService, pipeline, dir).validate(false);
         expect(r.missingFiles).toEqual([]);
         expect(r.outdatedFiles).toEqual([]);
+    });
+
+    it('looks at what git has, documents too, and not at copies of the project in a dotted folder', async () => {
+        write({ ...BASE, 'notes.md': '# Notes\n' }); commit('one');
+        const { pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        write({ '.claude/worktrees/copy/a.py': 'def copied():\n    return 1\n', 'new.py': 'def fresh():\n    return 1\n', 'notes.md': '# Other notes\n' });
+        const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
+        const found = await checker.validate(true);
+        expect(found.missingFiles.map(f => path.basename(f))).toEqual(['new.py']);
+        expect(found.outdatedFiles.map(f => path.basename(f))).toEqual(['notes.md']);
+        expect(nodeRepo.getAllFilePaths().filter(f => f.includes('.claude'))).toEqual([]);
+        expect(await checker.validate(false)).toMatchObject({ missingFiles: [], outdatedFiles: [], orphanedNodes: [] });
+    });
+
+    it('adds nothing when git cannot list the files, unless forced', async () => {
+        write(BASE); commit('one');
+        const { pipeline, nodeRepo, gitService } = open();
+        await pipeline.syncWithGit(dir);
+        write({ 'new.py': 'def fresh():\n    return 1\n' });
+        vi.spyOn(gitService, 'getAllTrackedFiles').mockRejectedValue(new ListFilesFailedError(new Error('dubious ownership')));
+        const checker = new ConsistencyChecker(nodeRepo, gitService, pipeline, dir);
+        const has = () => nodeRepo.getAllFilePaths().some(f => f.endsWith('new.py'));
+        expect(await checker.validate(true)).toMatchObject({ missingFiles: [], outdatedFiles: [], orphanedNodes: [] });
+        expect(has()).toBe(false);
+        await checker.validate(true, true);
+        expect(has()).toBe(true);
     });
 
     it('asks git once, whatever the number of files, and sees a file whose commit alone is another', async () => {

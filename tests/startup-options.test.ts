@@ -229,7 +229,8 @@ describe('projects without commits', () => {
 
     it('indexes a folder without git from disk, and sees what changed while it was off', async () => {
         const dir = folder('a', { 'util.py': 'def helper():\n    return 1\n', '.gitignore': 'out\n' });
-        for (const ignored of ['out', 'node_modules']) {
+        fs.writeFileSync(path.join(dir, 'notes.md'), '# Notes\n');
+        for (const ignored of ['out', 'node_modules', '.venv']) {
             fs.mkdirSync(path.join(dir, ignored));
             fs.writeFileSync(path.join(dir, ignored, 'skip.py'), 'def skipped():\n    return 1\n');
         }
@@ -244,7 +245,7 @@ describe('projects without commits', () => {
         expect(names()).toEqual(['helper']);
         fs.writeFileSync(path.join(dir, 'main.py'), 'def run():\n    return 2\n');
         await run(['--path', dir, '--no-watch'], async s => {
-            expect(await s.call('initialize_project', { mode: 'current', path: dir })).toMatch(/Indexed: 2 files, 2 symbols/);
+            expect(await s.call('initialize_project', { mode: 'current', path: dir })).toMatch(/Indexed: 3 files, 3 symbols/);
         });
         expect(names()).toEqual(['helper', 'run']);
     });
