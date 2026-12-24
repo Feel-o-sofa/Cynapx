@@ -65,10 +65,10 @@ export function fisherYatesShuffle<T>(arr: T[], rng: () => number = Math.random)
     return arr;
 }
 
-/** Escapes LIKE wildcards so a name is matched literally (`ESCAPE '\\'`). */
 /** Languages whose methods are defined out of line, in a file that includes the class's header. */
 const C_FAMILY = new Set(['c', 'cpp']);
 
+/** Escapes LIKE wildcards so a name is matched literally (`ESCAPE '\\'`). */
 function escapeLike(text: string): string {
     return text.replace(/[\\%_]/g, c => `\\${c}`);
 }
@@ -193,21 +193,6 @@ export class GraphEngine {
             this.qnameCache.set(node.qualified_name, node);
         }
         return node;
-    }
-
-    /**
-     * Checks if a node is a Shadow Node pointing to a remote project.
-     */
-    public isShadowNode(node: CodeNode): boolean {
-        return !!node.remote_project_path;
-    }
-
-    public clearCache(): void {
-        this.nodeCache.clear();
-        this.qnameCache.clear();
-        this.impactCache.clear();
-        this.dispatchCache.clear();
-        this.goInterfaceMethods = undefined;
     }
 
     public getOutgoingEdges(nodeId: number, edgeType?: EdgeType): CodeEdge[] {

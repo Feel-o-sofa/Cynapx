@@ -248,6 +248,18 @@ describe('tool answers', () => {
         } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
+    it('search_symbols advises English words when a Korean question finds no code', async () => {
+        const s = setup();
+        s.node('c:/p/src/app.ts#load', 'function', { docstring: '설정을 읽는다' });
+        s.node('c:/p/docs/plan.md#cache', 'section', { docstring: '번역 결과를 캐시에 둔다', file_path: 'c:/p/docs/plan.md' });
+        const ask = async (query: string, more = {}) => text(await s.run('search_symbols', { query, ...more }));
+        expect(await ask('번역 캐시')).toContain('search again with English words');
+        expect(await ask('없는 낱말')).toContain('search again with English words');
+        expect(await ask('번역 캐시', { symbol_type: 'section' })).not.toContain('English');
+        expect(await ask('설정을 읽는 곳')).not.toContain('English');
+        expect(await ask('nothing here')).not.toContain('English');
+    });
+
     it('get_symbol_details tells when annotations are cut at 5', async () => {
         const s = setup();
         s.node('c:/p/src/app.ts#a');

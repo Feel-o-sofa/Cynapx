@@ -30,10 +30,6 @@ export class Logger {
         Logger.globalLevel = level;
     }
 
-    static getGlobalLevel(): LogLevel {
-        return Logger.globalLevel;
-    }
-
     debug(msg: string, data?: Record<string, unknown>): void {
         if (Logger.globalLevel <= LogLevel.DEBUG) this.emit('DEBUG', msg, data);
     }

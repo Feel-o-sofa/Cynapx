@@ -450,13 +450,6 @@ export class ArchitectureEngine {
             .filter(r => r.unmatched.length > 0);
     }
 
-    /**
-     * Adds a custom policy.
-     */
-    public addPolicy(policy: ArchitecturePolicy): void {
-        this.policies.push(policy);
-    }
-
     // -----------------------------------------------------------------------
     // P6 — Architecture Intent Model
     // -----------------------------------------------------------------------

@@ -20,7 +20,12 @@ What changed is in `CHANGELOG.md`.
   "safe to change". The REST route still gives the wide answer.
 - **Entry points are looked up when asked** (`_entry-points.ts`), not stored; the tag `trait:entrypoint` still knows only TypeScript
   file names, and dead code and risk go by that tag.
-- **Korean questions**: `stemOf` takes particles and endings off. Tried on 14 questions only.
+- **Korean questions**: particles and endings are cut when the query is split, too much rather than too little, since a stem is looked for
+  as a part of the text. The rules went through a review by Gemini. A Korean question finds nothing in code written in English; the
+  answer says so.
+- **Sections and code take turns** after the first section. Tried on 715 questions (commit subjects, docstrings, words of sections) and
+  dropped: a word in a long text counting less, which takes sections from 1.00 to 0.32 (mean reciprocal rank).
+- **What writes to `nodes` outside a batch must call `graphEngine.invalidateCache()`**: the engine keeps the symbols it was asked for.
 - **Where the time goes** in TypeScript after `libReplacement: false`: type checking and reading files, no single large cost.
 - **Looked at and left:** elements of a list or dict that a Python *function* returns (`for k in self.children()`; annotated parameters
   and variables work), about 10 calls in the hub; `crate_name::run()` from `main.rs` to `lib.rs`, one edge for each application.
