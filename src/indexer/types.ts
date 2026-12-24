@@ -91,6 +91,8 @@ export interface DeltaGraph {
     exports?: string[];
     /** TypeScript and JavaScript: each member of the file's classes and interfaces (`box.size`), with a hash of its declaration without bodies. */
     members?: Record<string, string>;
+    /** Python: for each class (`app`, lowercase) the attributes it sets (`self.db = Database()`, `db: Database`), with the class each is of as written, or null where that is not known. */
+    attributes?: Record<string, Record<string, string | null>>;
     /** Java, Kotlin and PHP: the packages (namespaces) the file declares; an empty name for none. */
     packages?: string[];
     /**

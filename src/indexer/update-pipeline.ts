@@ -275,15 +275,16 @@ function variableCallOf(edge: RawCodeEdge): VariableCall | undefined {
 
 /** In index_metadata: the edges that linkOpenCalls made, `[from, to, line]` with qualified names, sorted. */
 const SELF_LINKS = 'selflinks';
-/** A `self.m()` whose class and bases have no `m`: caller, class, `m`, line. */
+/** A `self.m()` whose class and bases have no `m`: caller, class, `m`, line. Or `self.x.m()` where the class does not say what `x` is: the class is empty then, and `m` is `x.m`. */
 type SelfCall = [from: string, owner: string, member: string, line: number];
 
-/** Reads such a call from an edge that found no target (`Mixin.m` called from within `Mixin`). */
+/** Reads such a call from an edge that found no target (`Mixin.m` called from within `Mixin`, `self.x.m`). */
 function selfCallOf(edge: RawCodeEdge): SelfCall | undefined {
     const written = edge.edge_type === 'calls' && !edge.constructs ? /^(\w+(?:\.\w+)*)\.(\w+)$/.exec(edge.to_qname) : null;
     if (!written || edge.call_site_line === undefined) return undefined;
+    if (/^self\.\w+$/.test(written[1])) return [toCanonical(edge.from_qname), '', `${written[1].slice(5)}.${written[2]}`, edge.call_site_line];
     const from = toCanonical(edge.from_qname), hash = from.indexOf('#'), owner = written[1].toLowerCase();
-    return hash >= 0 && from.startsWith(`${owner}.`, hash + 1) ? [from, `${from.slice(0, hash + 1)}${owner}`, written[2].toLowerCase(), edge.call_site_line] : undefined;
+    return hash >= 0 && from.startsWith(`${owner}.`, hash + 1) ? [from, `${from.slice(0, hash + 1)}${owner}`, written[2], edge.call_site_line] : undefined;
 }
 
 /** The decorators that make a Python method run when the attribute is read or written. */
@@ -383,6 +384,8 @@ function refuse(reason: RefusalReason, message: string): SyncOutcome {
 export class UpdatePipeline {
     /** Base type names per class qname, from the batch being stored (see resolveInherited). */
     private batchBases = new Map<string, string[]>();
+    /** `pyattrs:` facts read by linkOpenCalls. */
+    private attributeCache = new Map<string, Record<string, Record<string, string | null>>>();
     /** Imported files per file, from the batch being stored. */
     private batchImports = new Map<string, Set<string>>();
     /** Module variables per Python file, from the batch being stored. */
@@ -983,7 +986,7 @@ export class UpdatePipeline {
      * What other files need of a file's imports, kept in index_metadata:
      * `tsexp:<file>` what a script exports (DeltaGraph.exports), `tsmem:<file>` the members of its classes, `pyimp:<file>` the names it takes from each package `__init__.py`, and
      * `pyexp:<init>` what an `__init__.py` makes available under which name (only
-     * files that exist), `pyvars:<file>` its module variables (DeltaGraph.moduleVars), and `pkg:<file>` the packages it declares. Rewritten with the file, dropped with it.
+     * files that exist), `pyvars:<file>` its module variables (DeltaGraph.moduleVars), `pyattrs:<file>` the attributes its classes set, and `pkg:<file>` the packages it declares. Rewritten with the file, dropped with it.
      */
     private replaceImportFacts(filePath: string, delta: DeltaGraph | undefined): void {
         const file = toCanonical(filePath);
@@ -999,6 +1002,7 @@ export class UpdatePipeline {
         if (!PYTHON_FILE.test(file)) return;
         const names = delta ? namesFromPackages(delta) : new Map<string, Set<string>>();
         put(`pyvars:${file}`, delta?.moduleVars);
+        put(`pyattrs:${file}`, delta?.attributes);
         put(`pyimp:${file}`, names.size > 0 ? Object.fromEntries([...names].map(([k, v]) => [k, [...v].sort()])) : undefined);
         if (!PACKAGE_INIT.test(file)) return;
         const exports = delta ? this.existingReexports(delta) : {};
@@ -1019,7 +1023,7 @@ export class UpdatePipeline {
      * Calls that can run more than one method, each of which is linked:
      *
      * `self.capture()` in a mixin that has no `capture`: the class that inherits the mixin has it, itself or
-     * from another base. `svc.run()`, where `svc = make()` and make returns one of several classes.
+     * from another base. `self.db.save()`, where a base or such a class sets `self.db`. `svc.run()`, where `svc = make()` and make returns one of several classes.
      *
      * All such calls of the project are looked up after every batch, and only what differs from the
      * links of last time is written: a new subclass changes the answer for a file that nothing else wakes.
@@ -1034,10 +1038,13 @@ export class UpdatePipeline {
         if (rows.length === 0 && before.length === 0 && several.size === 0) return;
         const targets = new Map<string, string[]>();
         const wanted = new Map<string, [string, string, number]>();
-        for (const [from, owner, member, line] of rows.flatMap(r => JSON.parse(r.value) as SelfCall[])) {
+        this.attributeCache = new Map();
+        for (const [from, written, member, line] of rows.flatMap(r => JSON.parse(r.value) as SelfCall[])) {
+            const owner = written || this.classAround(from);
+            if (!owner) continue;
             const key = `${owner}.${member}`;
             let found = targets.get(key);
-            if (!found) targets.set(key, found = this.onSubclasses(owner, member));
+            if (!found) targets.set(key, found = member.includes('.') ? this.onAttribute(owner, ...(member.split('.') as [string, string])) : this.onSubclasses(owner, member));
             for (const to of found) wanted.set(JSON.stringify([from, to, line]), [from, to, line]);
         }
         const throughVariables = several.size === 0 ? [] : this.db.prepare("SELECT substr(key, 10) AS file, value FROM index_metadata WHERE key LIKE 'varcalls:%'").all() as { file: string; value: string }[];
@@ -1070,21 +1077,75 @@ export class UpdatePipeline {
         else this.db.prepare('INSERT OR REPLACE INTO index_metadata (key, value) VALUES (?, ?)').run(SELF_LINKS, JSON.stringify([...wanted.keys()].sort().map(k => JSON.parse(k))));
     }
 
+    /** The class that a method, or a function in it, belongs to. */
+    private classAround(qname: string): string | undefined {
+        const hash = qname.indexOf('#');
+        for (let end = qname.lastIndexOf('.'); end > hash; end = qname.lastIndexOf('.', end - 1)) {
+            const name = qname.slice(0, end);
+            if (this.nodeRepo.getNodeByQualifiedName(name)?.symbol_type === 'class') return name;
+        }
+        return undefined;
+    }
+
+    /** What a class or the nearest of its bases sets the attribute to; undefined when none of them does. */
+    private attributeOf(type: CodeNode, attribute: string, seen = new Set<string>()): { file: string; owner: string; type: string | null } | undefined {
+        const name = type.qualified_name, hash = name.indexOf('#'), file = name.slice(0, hash);
+        if (seen.has(name) || type.id === undefined) return undefined;
+        seen.add(name);
+        let classes = this.attributeCache.get(file);
+        if (!classes) this.attributeCache.set(file, classes = this.storedFact<Record<string, Record<string, string | null>>>(`pyattrs:${file}`) ?? {});
+        const own = classes[name.slice(hash + 1)];
+        if (own && Object.prototype.hasOwnProperty.call(own, attribute)) return { file, owner: name, type: own[attribute] };
+        for (const base of this.storedBasesOf(type.id)) {
+            const found = base && this.attributeOf(base, attribute, seen);
+            if (found) return found;
+        }
+        return undefined;
+    }
+
+    /** `self.attribute.member()` in a class that does not say what the attribute is: a base sets it, or else the classes that inherit from it. */
+    private onAttribute(owner: string, attribute: string, member: string): string[] {
+        const type = this.nodeRepo.getNodeByQualifiedName(owner);
+        if (!type) return [];
+        const inherited = this.attributeOf(type, attribute);
+        const set = inherited ? [inherited] : this.allSubtypesOf(owner).flatMap(sub => this.attributeOf(sub, attribute) ?? []);
+        const found = new Set<string>();
+        for (const { file, owner: setter, type: written } of set) {
+            const of = written ? this.resolveBase(setter, written, this.importsOf(file)) : undefined;
+            const id = of && (this.nodeRepo.getNodeByQualifiedName(toCanonical(`${of.qualified_name}.${member}`))?.id ?? this.resolveInherited(of, member, new Set()));
+            const target = id === undefined ? undefined : this.nodeRepo.getNodeById(id);
+            if (target && isCallable(target)) found.add(target.qualified_name);
+        }
+        return [...found];
+    }
+
+    /** The Python classes that inherit from a class, at any depth. */
+    private allSubtypesOf(owner: string): CodeNode[] {
+        const names = this.subtypesOf(owner), seen = new Set(names);
+        const types: CodeNode[] = [];
+        for (const name of names) {
+            const type = this.nodeRepo.getNodeByQualifiedName(name);
+            if (!type || type.language !== 'python') continue;
+            types.push(type);
+            for (const sub of this.subtypesOf(name)) if (!seen.has(sub)) { seen.add(sub); names.push(sub); }
+        }
+        return types;
+    }
+
     /** The methods that `self.member` can be in the classes that inherit from `owner`, which does not have it. */
     private onSubclasses(owner: string, member: string): string[] {
         const found = new Set<string>();
+        const type = this.nodeRepo.getNodeByQualifiedName(owner);
+        // `self.done = callback`: what an instance holds comes before any method.
+        if (!type || this.attributeOf(type, member)) return [];
         // With a base from outside the project, the member may be that base's, unless the subclass itself has it.
         const outside = !!this.db.prepare('SELECT 1 FROM unresolved_refs WHERE name = ? LIMIT 1').get(externalBaseKey(owner));
-        const queue = this.subtypesOf(owner);
-        for (const seen = new Set(queue); queue.length > 0;) {
-            const name = queue.shift()!;
-            const type = this.nodeRepo.getNodeByQualifiedName(name);
-            if (!type || type.language !== 'python') continue;
-            const own = this.nodeRepo.getNodeByQualifiedName(`${name}.${member}`);
-            const inherited = own || outside ? undefined : this.resolveInherited(type, member, new Set());
+        for (const sub of this.allSubtypesOf(owner)) {
+            if (this.attributeOf(sub, member)) continue;
+            const own = this.nodeRepo.getNodeByQualifiedName(toCanonical(`${sub.qualified_name}.${member}`));
+            const inherited = own || outside ? undefined : this.resolveInherited(sub, member, new Set());
             const target = own ?? (inherited === undefined ? undefined : this.nodeRepo.getNodeById(inherited));
             if (target && isCallable(target)) found.add(target.qualified_name);
-            for (const sub of this.subtypesOf(name)) if (!seen.has(sub)) { seen.add(sub); queue.push(sub); }
         }
         return [...found];
     }
@@ -1485,7 +1546,7 @@ export class UpdatePipeline {
         for (const table of ['nodes', 'logical_clusters', 'test_specs', 'unresolved_refs']) {
             this.db.prepare(`DELETE FROM ${table}`).run();
         }
-        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%' OR key LIKE 'selfcalls:%' OR key LIKE 'varcalls:%' OR key = 'selflinks'").run();
+        this.db.prepare("DELETE FROM index_metadata WHERE key = 'last_indexed_commit' OR key LIKE 'tsconfig:%' OR key LIKE 'codefp:%' OR key LIKE 'pyimp:%' OR key LIKE 'pyexp:%' OR key LIKE 'pyvars:%' OR key LIKE 'tsexp:%' OR key LIKE 'tsmem:%' OR key LIKE 'modmap:%' OR key LIKE 'pkg:%' OR key LIKE 'selfcalls:%' OR key LIKE 'varcalls:%' OR key LIKE 'pyattrs:%' OR key = 'selflinks'").run();
         // The triggers only subtract what was deleted, so a count that had
         // drifted would stay off by the same amount.
         this.db.prepare("UPDATE index_metadata SET value = '0' WHERE key IN ('total_calls_count', 'total_dynamic_calls_count')").run();

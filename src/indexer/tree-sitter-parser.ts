@@ -1496,6 +1496,29 @@ export class TreeSitterParser implements CodeParser {
 
         const importedByName = provider.importedNames?.(tree.rootNode);
 
+        /** The type of `self.x = m.Client()`, with the module that the alias `m` stands for. */
+        const attributeType = (written: string): string => {
+            const typed = /^((?!_*[A-Z])\w+)\.((?:\w+\.)*_*[A-Z]\w*)$/.exec(written);
+            if (!typed || typed[1] === 'self') return written;
+            const all = importAliases.filter(a => a.alias === typed[1]), top = all.filter(a => a.scope === null);
+            const modules = new Set((top.length > 0 ? top : all).map(a => a.module));
+            return modules.size === 1 ? `${[...modules][0]}.${typed[2]}` : written;
+        };
+        const attributes: Record<string, Record<string, string | null>> = {};
+        for (const n of provider.languageName === 'python' ? tree.rootNode.descendantsOfType(['assignment', 'for_statement', 'as_pattern_target', 'named_expression']) : []) {
+            const target = n.type === 'as_pattern_target' ? n.namedChildren[0] : n.childForFieldName('left');
+            const owner = target ? ownerOf(n) : undefined;
+            if (!target || !owner?.name || !owner.node) continue;
+            const set: Parser.SyntaxNode[] = target.type === 'attribute' ? [target] : target.type === 'identifier' ? [] : target.descendantsOfType('attribute');
+            const names = set.filter(a => SELF_RECEIVERS.has(a.childForFieldName('object')?.text ?? '')).map(a => a.childForFieldName('attribute')?.text);
+            if (n.type === 'assignment' && target.type === 'identifier') names.push(pythonAttribute(n, owner.node)?.name.text);
+            for (const name of names) {
+                if (!name) continue;
+                const type = memberTypesOf(owner.name).get(name);
+                (attributes[owner.name.toLowerCase()] ??= {})[name] = type ? attributeType(type) : null;
+            }
+        }
+
         // Second pass: Extract Relations (Calls, Inheritance, Imports)
         for (const match of matches) {
             for (const capture of match.captures) {
@@ -1668,12 +1691,7 @@ export class TreeSitterParser implements CodeParser {
                                     ? `${owner?.name ?? 'self'}.${rest}`
                                     : (owner && /^[\w$]+$/.test(rest) ? memberTypesOf(owner.name).get(rest) : undefined) ?? `self.${rest}`;
                                 // `self.x = m.Client()`: `m` is an alias where the attribute is set, whatever this method calls `m`.
-                                const typed = provider.languageName === 'python' ? /^((?!_*[A-Z])\w+)\.((?:\w+\.)*_*[A-Z]\w*)$/.exec(qualifier) : null;
-                                if (typed && typed[1] !== 'self') {
-                                    const all = importAliases.filter(a => a.alias === typed[1]), top = all.filter(a => a.scope === null);
-                                    const modules = new Set((top.length > 0 ? top : all).map(a => a.module));
-                                    if (modules.size === 1) qualifier = `${[...modules][0]}.${typed[2]}`;
-                                }
+                                if (provider.languageName === 'python') qualifier = attributeType(qualifier);
                             }
                         }
                         toQName = `${qualifier}.${callee.name}`;
@@ -1744,6 +1762,7 @@ export class TreeSitterParser implements CodeParser {
             ...(testSpecs && testSpecs.length > 0 ? { testSpecs } : {}),
             ...(importWords.size > 0 ? { importWords: [...importWords] } : {}),
             ...(Object.keys(moduleVars).length > 0 ? { moduleVars } : {}),
+            ...(Object.keys(attributes).length > 0 ? { attributes } : {}),
             ...(PACKAGE_LANGUAGES.has(provider.languageName) ? { packages: declaredPackages(tree.rootNode) } : {}),
         };
     }

@@ -341,6 +341,33 @@ describe('self.m() in a mixin, where the class that inherits it has m', () => {
     });
 });
 
+describe('self.x.m() where another class of the hierarchy sets x', () => {
+    const db = 'class Db:\n    def save(self):\n        return 1\n\nclass Fake:\n    def save(self):\n        return 2\n';
+    const from = async (files: Record<string, string>) => (await calls({ 'db.py': db, ...files })).filter(e => e.startsWith('user.py#user.go')).sort();
+    const user = (base = '', init = '') => `from base import Base\n\nclass User${base}:\n${init}    def go(self):\n        return self.db.save()\n`;
+
+    it('is found on a base, and on the classes that inherit a mixin', async () => {
+        expect(await from({ 'base.py': 'import db as d\n\nclass Base:\n    def __init__(self):\n        self.db = d.Db()\n', 'user.py': user('(Base)') })).toEqual(['user.py#user.go -> db.py#db.save']);
+        const app = (name: string, type: string) => `from db import ${type}\nfrom user import User\n\nclass ${name}(User):\n    def __init__(self):\n        self.db = ${type}()\n`;
+        expect(await from({ 'base.py': '', 'user.py': user(), 'app.py': app('App', 'Db'), 'test_app.py': app('TestApp', 'Fake') }))
+            .toEqual(['user.py#user.go -> db.py#db.save', 'user.py#user.go -> db.py#fake.save']);
+    });
+
+    it('is not guessed when the nearest class that sets it does not say what it is', async () => {
+        const base = 'from db import Db\n\nclass Base:\n    def __init__(self):\n        self.db = Db()\n';
+        expect(await from({ 'base.py': base, 'user.py': user('(Base)', '    def __init__(self, x):\n        self.db = x\n') })).toEqual([]);
+        expect(await from({ 'base.py': base.replace('Db()', 'connect()'), 'user.py': user('(Base)') })).toEqual([]);
+    });
+
+    it('a callback kept in the attribute comes before a method of the subclass', async () => {
+        const out = await calls({
+            'mixin.py': 'class Mixin:\n    def __init__(self, cb):\n        self.done = cb\n    def go(self):\n        self.done()\n',
+            'app.py': 'from mixin import Mixin\n\nclass App(Mixin):\n    def done(self):\n        return 1\n',
+        });
+        expect(out.filter(e => e.startsWith('mixin.py#mixin.go'))).toEqual([]);
+    });
+});
+
 describe('a module variable made by a function of the same file without annotation', () => {
     const service = (returns: string) => `from other import Embedded\n\nclass Service:\n    def run(self):\n        return 1\n\ndef make(x):\n${returns}\n\nsvc = make(1)\n`;
     const others = {

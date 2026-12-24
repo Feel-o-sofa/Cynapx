@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `search_symbols` goes on to symbols with some of the words when only a test, a file or a description has all of them: "send message to agent" found one test and not `send`.
 - **`get_risk_profile` counts the commits that changed the symbol**, up to 20. It counted those the index keeps of the file, at most 5 of the 20 that count in full, so no symbol could reach `CRITICAL`.
 - `find_dead_code` no longer lists methods of a class with a base from a library (`do_GET` of a `BaseHTTPRequestHandler`), nor code in test files.
-- **Python: `self.m()` in a mixin leads to the class that inherits it**, when neither the mixin nor its bases have `m`.
+- **Python: `self.m()` in a mixin leads to the class that inherits it**, when neither the mixin nor its bases have `m`; so does `self.db.save()` when a base, or the class that inherits a mixin, sets `self.db`.
 - **Python: `svc = make()` has the classes that `make` creates in its `return`s**, without an annotation. If there are several, a call `svc.run()` leads to the method of each.
 - Python: after an update, a class imported inside a function was not found for a file that had not changed itself.
 - **`get_related_tests` finds the tests that reach a symbol through other functions** (`indirect_tests`, with the function the test calls) and lists the files to run (`test_files`). For a private helper the answer used to be empty.

@@ -6,6 +6,25 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — Python calls that depend on other classes (phases 72 to 74), React callbacks
+
+What changed is in `CHANGELOG.md`. Found by listing, with Python's `ast`, every call of a method name of the project that has no edge.
+
+- **`linkOpenCalls` looks these calls up after every batch, all of them.** What `self.m()` means in a mixin depends on classes that
+  the mixin does not name, and that come and go without it. Each file keeps its open calls (`selfcalls:`, `varcalls:`) and the
+  attributes its classes set (`pyattrs:`); the links wanted are compared with those of last time (`selflinks`) and the difference
+  is written. So nothing has to be woken, and the order of files cannot matter. A save costs the same as before.
+- **One edge to each method that can run**, with `dynamic` = 1: a mixin used by two classes, a factory that returns one of two.
+- The nearest class that sets an attribute decides: if it does not say of what class it is, there is no edge. A mixin with a
+  library base gets only what the subclass itself defines.
+- Two kinds in `sync-fuzz.test.ts` (`python mixins`, `python factories`). They found that imports inside a function were not read
+  back from the index (`storedImportsOf`).
+- Edges gained: Pixlato 71, LocalTranslator 42 and 7 in its GUI; none lost.
+- Left: `self.parent.locale.get()` (an attribute of an attribute); `svc.run` of such a variable handed over as a value; a class and
+  a function whose names differ only in case (`_Member`, `_member`) are one symbol.
+
+---
+
 ## 2026-12-25 — answers of the tools, tried as an agent on two projects (phases 67 to 71)
 
 What changed is in `CHANGELOG.md`. The tools were run over MCP on LocalTranslator and on the agent hub; what was wrong got fixed.
