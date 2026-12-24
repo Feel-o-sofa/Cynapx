@@ -134,6 +134,25 @@ describe('calls', () => {
         expect(g.calls.filter(c => c.endsWith('-> #run'))).toEqual([]);
     });
 
+    it('are found through !, as, parentheses, call, apply, bind, a tagged template and a decorator', async () => {
+        const g = await parse({ 'a.ts': `
+            function run(...a: unknown[]) {}
+            function mark(target: unknown, ...rest: unknown[]): void {}
+            class Box {
+                done?: () => void;
+                stop() {}
+                @mark go() {
+                    run!(); (run as () => void)(); (run)(); run.call(this, 1); run.apply(this, []); run.bind(this)(); run\`x\`;
+                    this.stop!(); this.stop.call(this); new (Box)();
+                }
+            }
+            class Phone { call() {} ring(p: Phone) { p.call(); } }
+        ` });
+        expect(g.calls.filter(c => c.endsWith('-> #run'))).toEqual(Array(7).fill('#box.go -> #run'));
+        expect(g.calls.filter(c => c.endsWith('-> #box.stop'))).toHaveLength(2);
+        expect(g.calls).toEqual(expect.arrayContaining(['#box.go -> #box', '#box.go -> #mark', '#phone.ring -> #phone.call']));
+    });
+
     it('include new, JSX elements and a function property handed over', async () => {
         const g = await parse({ 'a.tsx': `
             import * as React from 'react';

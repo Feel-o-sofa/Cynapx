@@ -99,6 +99,13 @@ function retainingRegistry(): { registry: ts.DocumentRegistry; retained: () => n
  */
 const MAX_RETAINED_FILES = 2000;
 
+/** An expression without parentheses, `!`, `as` and `satisfies` around it: the same value. */
+function withoutWrapping(expression: ts.Expression): ts.Expression {
+    let e = expression;
+    while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression;
+    return e;
+}
+
 /** Whether an object literal is the left side of a destructuring assignment, `({ a, b: { c } } = x)`, or of a `for ... of`. */
 function isAssignmentPattern(literal: ts.Node): boolean {
     let node = literal;
@@ -700,45 +707,8 @@ export class TypeScriptParser implements CodeParser {
             }
 
             // 4. Resolve Calls (Edge Extraction)
-            if (ts.isCallExpression(node)) {
-                const fromQName = this.enclosingSymbol(node) ?? canonicalFilePath;
-
-                // Detect `something.method.bind(this)` pattern.
-                // The outer call is to Function.prototype.bind; the actual callee is
-                // the property access expression that precedes `.bind`.  We resolve
-                // that inner expression instead so a proper `calls` edge is emitted.
-                if (
-                    ts.isPropertyAccessExpression(node.expression) &&
-                    node.expression.name.text === 'bind' &&
-                    ts.isPropertyAccessExpression(node.expression.expression)
-                ) {
-                    const actualCallee = node.expression.expression;
-                    const symbol = this.typeChecker?.getSymbolAtLocation(actualCallee);
-                    if (symbol) {
-                        const declaration = symbol.valueDeclaration || symbol.declarations?.[0];
-                        if (declaration) {
-                            edges.push({
-                                from_qname: fromQName,
-                                to_qname: toCanonical(this.getName(symbol)),
-                                edge_type: 'calls',
-                                dynamic: false,
-                                call_site_line: sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
-                                target_file_hint: declaration.getSourceFile().fileName
-                            });
-                        }
-                    }
-                } else {
-                    this.resolveCall(node, node.expression, sourceFile, fromQName, edges);
-                }
-            }
-
-            // `new Client()` and `<Card />` run what they name; `<div>` names nothing.
-            const run = ts.isNewExpression(node) ? node.expression
-                : ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node) ? node.tagName
-                : undefined;
-            if (run && !(ts.isIdentifier(run) && ts.isJsxOpeningLikeElement(node) && /^[a-z]/.test(run.text))) {
-                this.resolveCall(node, run, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
-            }
+            const callee = this.calleeOf(node);
+            if (callee) this.resolveCall(node, callee, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
 
             this.resolveHandedOver(node, sourceFile, canonicalFilePath, edges, awaitedNames);
 
@@ -1272,6 +1242,30 @@ export class TypeScriptParser implements CodeParser {
         this.throughFiles.add(fileName);
     }
 
+    /**
+     * What a node runs: the callee of a call, `new Client()`, `<Card />` (`<div>` names nothing), a tagged
+     * template, a decorator without arguments. `run!()` and `(run as Run)()` run `run`, as do
+     * `run.call(x)` and `run.apply(x)`; `run.bind(x)` is taken as a call too, since what it returns is run later.
+     */
+    private calleeOf(node: ts.Node): ts.Expression | ts.JsxTagNameExpression | undefined {
+        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+            return ts.isIdentifier(node.tagName) && /^[a-z]/.test(node.tagName.text) ? undefined : node.tagName;
+        }
+        if (ts.isDecorator(node)) return ts.isCallExpression(node.expression) ? undefined : withoutWrapping(node.expression);
+        if (ts.isTaggedTemplateExpression(node)) return withoutWrapping(node.tag);
+        if (ts.isNewExpression(node)) return withoutWrapping(node.expression);
+        if (!ts.isCallExpression(node)) return undefined;
+        const callee = withoutWrapping(node.expression);
+        if (ts.isPropertyAccessExpression(callee) && /^(?:bind|call|apply)$/.test(callee.name.text)) {
+            const method = this.typeChecker?.getSymbolAtLocation(callee)?.declarations?.[0];
+            if (!method || this.program!.isSourceFileDefaultLibrary(method.getSourceFile())) {
+                const target = withoutWrapping(callee.expression);
+                if (ts.isPropertyAccessExpression(target) || ts.isIdentifier(target)) return target;
+            }
+        }
+        return callee;
+    }
+
     private resolveCall(node: ts.Node, callee: ts.Node, sourceFile: ts.SourceFile, fromQName: string, edges: RawCodeEdge[]) {
         const found = this.typeChecker?.getSymbolAtLocation(callee);
         const symbol = found && this.resolveAlias(found);
@@ -1334,9 +1328,10 @@ export class TypeScriptParser implements CodeParser {
             symbol = checker.getSymbolAtLocation(node);
             noteMember(node.name.text, node.expression);
             // resolveCall has the callee of a call, `new` and a JSX tag.
-            const parent = node.parent;
-            if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node) return;
-            if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === node) return;
+            let outer: ts.Node = node;
+            while (outer.parent && ts.isExpression(outer.parent) && withoutWrapping(outer.parent) === node) outer = outer.parent;
+            if (outer.parent && (this.calleeOf(outer.parent) === node
+                || (ts.isPropertyAccessExpression(outer.parent) && outer.parent.parent && this.calleeOf(outer.parent.parent) === node))) return;
         } else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
             symbol = checker.getSymbolAtLocation(node.argumentExpression);
             noteMember(node.argumentExpression.text, node.expression);
