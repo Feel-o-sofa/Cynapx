@@ -16,6 +16,7 @@ import * as path from 'path';
 import { getDatabasePath } from '../src/utils/paths';
 import { getVersion } from '../src/utils/version';
 import { ServerProcess, killServers } from './setup/server-process';
+import { removeFolder } from '../src/utils/remove-folder';
 
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -26,7 +27,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     await killServers();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
 });
 
 function folder(name: string, files: Record<string, string> = {}): string {

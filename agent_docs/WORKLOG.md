@@ -52,6 +52,9 @@ What changed is in `CHANGELOG.md`.
   deletions. Linux and macOS still use chokidar, with the limits named here.
 - **Idle worker threads end** (phase 82, `whenIdle` in `worker-pool.ts`). The pool hands a task to the thread used last, so the one that
   stays knows the files in work. The first save after 15 idle minutes takes about 4 s longer.
+- **`fs.rmSync` does not wait between its retries** (Node 22.16): `maxRetries: 30, retryDelay: 200` is over after 2 ms. Folders of
+  ended processes stay held for seconds on Windows, which looked like a process left behind. Use `removeFolder`.
+- **File times lag behind `Date.now()`** by up to 16 ms on Windows Server: compare with a margin (`CLOCK_TICK_MS` in the watcher).
 - **Known limit:** names that differ only in case (`_Member`, `_member`) share a symbol, and calls through the one are lost for the
   other: 9 edges in the hub's `hub.py`.
 - **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when

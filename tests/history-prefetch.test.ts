@@ -18,6 +18,7 @@ import { createDefaultParser } from '../src/indexer/default-parser';
 import { GitService } from '../src/indexer/git-service';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
+import { removeFolder } from '../src/utils/remove-folder';
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -38,7 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     while (managers.length) managers.pop()!.dispose();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeFolder(root);
 });
 
 function open() {

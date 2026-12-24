@@ -22,6 +22,7 @@ import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { EngineContext, WorkspaceManager } from '../src/server/workspace-manager';
 import { computeIndexFingerprint } from '../src/utils/index-fingerprint';
 import { saveProfile } from '../src/utils/profile';
+import { removeFolder } from '../src/utils/remove-folder';
 
 const FILES: Record<string, string> = {
     'util.py': 'def helper(x):\n    return x + 1\n',
@@ -103,7 +104,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.restoreAllMocks();
     while (managers.length) managers.pop()!.dispose();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeFolder(dir);
 });
 
 describe('syncWithGit({ full: true }) rebuilds the index', () => {
@@ -367,7 +368,7 @@ describe('which files a full scan covers', () => {
     });
 
     it('completes on a new empty repository', async () => {
-        fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true, maxRetries: 5 });
+        removeFolder(path.join(dir, '.git'));
         git('init', '-q');
         const { pipeline, metadata } = open();
         expect(await pipeline.syncWithGit(dir)).toEqual({ status: 'complete', failedFiles: [] });

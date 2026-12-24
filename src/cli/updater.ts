@@ -28,6 +28,7 @@ import * as path from 'path';
 import * as readline from 'readline';
 import { replaceFile } from '../utils/replace-file';
 import { appDir, readCurrent } from './launcher';
+import { removeFolder } from '../utils/remove-folder';
 
 interface Config {
     repo: string;
@@ -198,7 +199,7 @@ async function smokeTest(version: string, commit: string): Promise<void> {
         }
     } finally {
         try {
-            fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+            removeFolder(dir);
         } catch { /* left in the temp folder; says nothing about the version */ }
     }
 }
@@ -226,7 +227,7 @@ export function removeOldVersions(app: string, keep: string[]): void {
         try {
             // Fails as a whole while Windows still has one of the files open.
             if (!name.endsWith('.old')) fs.renameSync(path.join(versions, name), trash);
-            fs.rmSync(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+            removeFolder(trash, 1000);
         } catch { /* next time */ }
     }
 }

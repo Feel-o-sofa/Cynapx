@@ -12,6 +12,7 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { FileWatcher } from '../src/watcher/file-watcher';
 import type { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { removeFolder } from '../src/utils/remove-folder';
 
 let root: string;
 let watcher: FileWatcher | undefined;
@@ -21,7 +22,7 @@ beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 
 afterEach(async () => {
     await watcher?.dispose();
     watcher = undefined;
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeFolder(root);
 }, 60_000);
 
 function project(...parts: string[]): string {

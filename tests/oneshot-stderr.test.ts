@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeFolder } from '../src/utils/remove-folder';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const TSX_CLI = require.resolve('tsx/cli');
@@ -49,8 +50,8 @@ beforeAll(() => {
 }, 60_000);
 
 afterAll(() => {
-    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(projectDir);
+    removeFolder(fakeHome);
 });
 
 describe('G5 — one-shot CLI stdout/stderr separation', () => {

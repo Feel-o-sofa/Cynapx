@@ -22,6 +22,7 @@ import { spawn, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeFolder } from '../src/utils/remove-folder';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 // Run tsx's CLI through the current node binary instead of the
@@ -125,7 +126,7 @@ describe('stdio MCP startup order', () => {
 
     afterAll(() => {
         // The server ends in the middle of its sync; a git process it had started may hold the folder a moment longer.
-        fs.rmSync(indexedProject, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });
+        removeFolder(indexedProject);
     }, 120_000);
 
     it('connects the stdio transport before the initial index sync starts', async () => {

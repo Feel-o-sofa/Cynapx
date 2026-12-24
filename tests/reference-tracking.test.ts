@@ -15,6 +15,7 @@ import { EdgeRepository } from '../src/db/edge-repository';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { toCanonical } from '../src/utils/paths';
+import { removeFolder } from '../src/utils/remove-folder';
 
 const parser = createDefaultParser();
 let root: string, manager: DatabaseManager, pipeline: UpdatePipeline, parsed: string[], version: number;
@@ -31,7 +32,7 @@ beforeEach(() => {
     });
     (pipeline as any).embeddingManager = { refreshAll: async () => {}, isAvailable: false };
 });
-afterEach(() => { manager.dispose(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterEach(() => { manager.dispose(); removeFolder(root); });
 
 /** Writes files (null deletes one), indexes them as one batch and gives the names of the files parsed for it. */
 async function put(files: Record<string, string | null>): Promise<string[]> {

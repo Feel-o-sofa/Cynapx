@@ -22,6 +22,7 @@ import { UpdatePipeline } from '../src/indexer/update-pipeline';
 import { NullEmbeddingProvider } from '../src/indexer/embedding-manager';
 import { ConsistencyChecker } from '../src/indexer/consistency-checker';
 import { toCanonical } from '../src/utils/paths';
+import { removeFolder } from '../src/utils/remove-folder';
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -84,7 +85,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     while (managers.length) managers.pop()!.dispose();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeFolder(root);
 });
 
 const BASE = {

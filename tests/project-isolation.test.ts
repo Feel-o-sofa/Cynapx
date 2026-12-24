@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as readline from 'readline';
+import { removeFolder } from '../src/utils/remove-folder';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const TSX_CLI = require.resolve('tsx/cli');
@@ -114,7 +115,7 @@ beforeEach(() => {
 
 afterEach(async () => {
     await Promise.all(sessions.map(s => s.close()));
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    removeFolder(root);
 });
 
 describe('sessions in different projects', () => {

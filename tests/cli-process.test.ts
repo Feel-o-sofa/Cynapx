@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ENTRY, REPO_ROOT, ServerProcess, killServers } from './setup/server-process';
+import { removeFolder } from '../src/utils/remove-folder';
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 60_000 });
 
@@ -38,7 +39,7 @@ beforeAll(() => {
 });
 afterAll(async () => {
     await killServers();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    removeFolder(root);
 });
 
 describe('cynapx command line', () => {

@@ -15,6 +15,7 @@ import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
 import { createDefaultParser } from '../src/indexer/default-parser';
 import { UpdatePipeline } from '../src/indexer/update-pipeline';
+import { removeFolder } from '../src/utils/remove-folder';
 
 vi.setConfig({ testTimeout: 180_000 });
 
@@ -265,7 +266,7 @@ const others: Record<string, Project> = {
 
 let root: string;
 beforeAll(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-fuzz-'))); });
-afterAll(() => { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+afterAll(() => { removeFolder(root); });
 
 const parser = createDefaultParser();
 function open() {
