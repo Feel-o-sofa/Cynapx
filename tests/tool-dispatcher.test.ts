@@ -6,7 +6,7 @@
  * Unit tests for executeTool() in tool-dispatcher.ts.
  * Focuses on input validation behavior (C-1 metric whitelist, purge safety guard).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { executeTool, ToolDeps } from '../src/server/tool-dispatcher';
 
 // ---------------------------------------------------------------------------
@@ -73,6 +73,32 @@ function makeDeps(overrides: Partial<ToolDeps> = {}): ToolDeps {
 
     return { ...base, ...overrides };
 }
+
+describe('executeTool while the project is being indexed', () => {
+    beforeEach(() => { vi.stubEnv('CYNAPX_READY_WAIT_MS', '50'); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it('says so after a while in place of holding the call for minutes', async () => {
+        const result = await executeTool('get_callers', { qualified_name: 'a' }, makeDeps({ waitUntilReady: () => new Promise(() => {}) }));
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('still being indexed');
+    });
+
+    it('waits as long as it takes for initialize_project, and passes on why a project is not ready', async () => {
+        let ready = () => {};
+        const call = executeTool('initialize_project', { mode: 'nonsense' }, makeDeps({ waitUntilReady: () => new Promise<void>(r => { ready = r; }) }));
+        await new Promise(r => setTimeout(r, 120));
+        ready();
+        expect((await call).content[0].text).toContain('Unknown mode');
+        await expect(executeTool('get_callers', { qualified_name: 'a' }, makeDeps({ waitUntilReady: () => Promise.reject(new Error('not initialized')) }))).rejects.toThrow('not initialized');
+    });
+
+    it('search_symbols without a project is an error, not an empty list', async () => {
+        const result = await executeTool('search_symbols', { query: 'a' }, makeDeps());
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain('initialize_project');
+    });
+});
 
 // ---------------------------------------------------------------------------
 // get_hotspots — metric validation (C-1 fix)
@@ -526,16 +552,6 @@ describe('executeTool: search_symbols', () => {
         const result = await executeTool('search_symbols', { query: '   ' }, deps);
         expect(result.isError).toBe(true);
         expect(result.content[0].text).toMatch(/non-empty string/i);
-    });
-
-    it('returns an empty JSON array when there are no contexts', async () => {
-        // Default makeDeps: workspaceManager.getAllContexts() -> []
-        const deps = makeDeps();
-        const result = await executeTool('search_symbols', { query: 'foo' }, deps);
-        expect(result.isError).toBeUndefined();
-        const parsed = JSON.parse(result.content[0].text);
-        expect(Array.isArray(parsed)).toBe(true);
-        expect(parsed).toHaveLength(0);
     });
 
     it('surfaces an error when every context is not ready (O-12)', async () => {

@@ -117,7 +117,7 @@ export const TOOL_DEFINITIONS = [
     },
     {
         name: "analyze_impact",
-        description: "Identify all symbols that depend on this symbol (ripple effect), including callers through an interface or base method it implements or overrides (marked via_dispatch).",
+        description: "Identify what a change of this symbol can affect (ripple effect): from a function or method its callers, direct and indirect, including those through an interface or base method it implements or overrides (marked via_dispatch); from a class, type or file everything that depends on its file.",
         inputSchema: {
             type: "object",
             properties: {
@@ -350,6 +350,27 @@ export function registerToolHandlers(sdkServer: SdkMcpServer, deps: ToolDeps): v
 /** Tools that answer without waiting for the project's index to be ready. */
 const NO_WAIT_TOOLS = new Set(['get_setup_context']);
 
+/**
+ * How long a call waits for an index that is being built. A large project takes
+ * minutes, above all after an update of Cynapx; clients give up on a call before
+ * that (a Terminal after 30 s, some after 60 s) and learn nothing from it.
+ */
+const READY_WAIT_MS = 20_000;
+
+const STILL_INDEXING = 'The project is still being indexed, so there is no answer yet. This is normal after an update of Cynapx or for a new project, ' +
+    'and can take minutes in a large one. Read the files directly for now, or call again in a minute.';
+
+/** Whether `ready` came in time. It goes on if not. */
+async function inTime(ready: Promise<unknown>): Promise<boolean> {
+    const limit = Number(process.env.CYNAPX_READY_WAIT_MS) || READY_WAIT_MS;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([ready.then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), limit); })]);
+    } finally { clearTimeout(timer); }
+}
+
+const stillIndexing = () => ({ isError: true, content: [{ type: 'text', text: STILL_INDEXING }] });
+
 /** Pause before a call that a closing Host did not take is made again. */
 const HOST_CHANGE_RETRY_MS = 200;
 
@@ -366,7 +387,7 @@ export async function executeTool(
     progress: ProgressReporter = NOOP_PROGRESS
 ): Promise<any> {
     if (firstProject || name !== 'initialize_project' || deps.isTerminal() || deps.workspaceManager.getAllContexts().length > 0) {
-        if (firstProject && name !== 'initialize_project' && !NO_WAIT_TOOLS.has(name)) await firstProject;
+        if (firstProject && name !== 'initialize_project' && !NO_WAIT_TOOLS.has(name) && !await inTime(firstProject)) return stillIndexing();
         return runTool(name, args, deps, progress);
     }
     const call = runTool(name, args, deps, progress);
@@ -395,7 +416,8 @@ async function runTool(
     if (!handler) throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     // Setup status needs no engine and is what a client asks while waiting.
     // Waiting comes first: whether this session is a Terminal can change in it.
-    if (!NO_WAIT_TOOLS.has(name)) await deps.waitUntilReady();
+    if (name === 'initialize_project') await deps.waitUntilReady();
+    else if (!NO_WAIT_TOOLS.has(name) && !await inTime(deps.waitUntilReady())) return stillIndexing();
     if (deps.isTerminal() && deps.getTerminalCoordinator()) {
         // A-4(2): progress is not relayed across the Host↔Terminal IPC boundary
         // (see ipc-coordinator.ts) — Terminal-forwarded tools report no progress.

@@ -268,10 +268,9 @@ describe('O-12: search_symbols surfaces an error when all contexts are not ready
         expect(res.content[0].text).toMatch(/not ready/i);
     });
 
-    it('returns a normal (non-error) empty result when there are no contexts', async () => {
+    it('is an error too when there are no contexts: an empty list would say there is no such symbol', async () => {
         const res = await searchSymbolsHandler.execute({ query: 'x' }, depsWith([]));
-        expect(res.isError).toBeFalsy();
-        expect(res.content[0].text).toBe('[]');
+        expect(res.isError).toBe(true);
     });
 
     it('returns results normally when at least one context is ready', async () => {

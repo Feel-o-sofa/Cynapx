@@ -22,6 +22,13 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
   watcher would have; older ones were left out on purpose. Only ENOENT removes a file. **Left:** a link to a source file is indexed, but
   an edit of its target is not seen while running. A tracked file that fails to parse is tried again at every start. If a linked
   folder or drive inside the project is missing at the start, its files leave the index until a start that finds it.
+- **Calls during a long index** (phase 80): `inTime` in `tool-dispatcher.ts`, 20 s, below the 30 s after which a Terminal gives up.
+- **The watcher on Windows** (phase 81): `fs.watch` with `recursive`, no chokidar. A folder that is renamed gives one event for itself, so
+  its files are listed; an event without a name means that Windows lost some (its buffer is small: any larger checkout), and the tree
+  is searched for files newer than the last search. The same search at the start replaces `since` of the entry above and takes in
+  deletions. Linux and macOS still use chokidar, with the limits named here.
+- **Known limit:** names that differ only in case (`_Member`, `_member`) share a symbol, and calls through the one are lost for the
+  other: 9 edges in the hub's `hub.py`.
 - **The guides' example outputs** were invented, in formats no tool has had. They are now taken from real answers; check them when
   a format changes. `propose_refactor` gives general advice by risk level, and the guide says so now.
 
