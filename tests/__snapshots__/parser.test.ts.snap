@@ -334,6 +334,22 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
     "text": "(self, name: str)",
   },
   {
+    "name": "attr.name",
+    "text": "name",
+  },
+  {
+    "name": "attr.expr",
+    "text": "name",
+  },
+  {
+    "name": "ref.name",
+    "text": "name",
+  },
+  {
+    "name": "ref.expr",
+    "text": "name",
+  },
+  {
     "name": "function.def",
     "text": "def speak(self) -> str:
         return f"{self.name} makes a sound."",
@@ -349,6 +365,14 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
   {
     "name": "function.return",
     "text": "str",
+  },
+  {
+    "name": "attr.name",
+    "text": "name",
+  },
+  {
+    "name": "attr.expr",
+    "text": "name",
   },
   {
     "name": "class.def",
@@ -369,6 +393,14 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
   },
   {
     "name": "relation.inherits",
+    "text": "Animal",
+  },
+  {
+    "name": "ref.name",
+    "text": "Animal",
+  },
+  {
+    "name": "ref.expr",
     "text": "Animal",
   },
   {
@@ -402,6 +434,38 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
     "text": "__init__",
   },
   {
+    "name": "attr.name",
+    "text": "__init__",
+  },
+  {
+    "name": "attr.expr",
+    "text": "__init__",
+  },
+  {
+    "name": "ref.name",
+    "text": "name",
+  },
+  {
+    "name": "ref.expr",
+    "text": "name",
+  },
+  {
+    "name": "attr.name",
+    "text": "breed",
+  },
+  {
+    "name": "attr.expr",
+    "text": "breed",
+  },
+  {
+    "name": "ref.name",
+    "text": "breed",
+  },
+  {
+    "name": "ref.expr",
+    "text": "breed",
+  },
+  {
     "name": "function.def",
     "text": "def speak(self) -> str:
         return f"{self.name} barks."",
@@ -417,6 +481,14 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
   {
     "name": "function.return",
     "text": "str",
+  },
+  {
+    "name": "attr.name",
+    "text": "name",
+  },
+  {
+    "name": "attr.expr",
+    "text": "name",
   },
   {
     "name": "function.def",
@@ -436,6 +508,22 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
     "text": "str",
   },
   {
+    "name": "ref.expr",
+    "text": "self.breed",
+  },
+  {
+    "name": "ref.name",
+    "text": "breed",
+  },
+  {
+    "name": "attr.name",
+    "text": "breed",
+  },
+  {
+    "name": "attr.expr",
+    "text": "breed",
+  },
+  {
     "name": "function.def",
     "text": "def format_animal(animal: Animal) -> str:
     return f"[{animal.name}]"",
@@ -451,6 +539,14 @@ exports[`tree-sitter parser — Python (sample.py) > snapshot: all captures 1`] 
   {
     "name": "function.return",
     "text": "str",
+  },
+  {
+    "name": "attr.name",
+    "text": "name",
+  },
+  {
+    "name": "attr.expr",
+    "text": "name",
   },
 ]
 `;
