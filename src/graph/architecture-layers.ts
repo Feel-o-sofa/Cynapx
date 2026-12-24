@@ -22,47 +22,63 @@ export function projectRelative(filePath: string, projectPath: string | undefine
 
 /**
  * Whether a pattern that is also a valid regular expression is meant as a glob:
- * a `*` that starts a path segment, or `{a,b}`. As a regular expression the
- * first would repeat the slash and the second match the braces themselves.
+ * `{a,b}`, or a `*` that does not follow `.`, `)` or `]`. As a regular
+ * expression the first would match the braces themselves, and the second would
+ * repeat the letter or slash before it.
  */
 function looksLikeGlob(pattern: string): boolean {
     if (/[\^$()|\\+]/.test(pattern)) return false;
-    return /(^|\/)\*/.test(pattern) || /\{(?!\d*,\d*\})[^{}]*,[^{}]*\}/.test(pattern);
+    return /(^|[^.\]])\*/.test(pattern) || /\{(?!\d*,\d*\})[^{}]*,[^{}]*\}/.test(pattern);
 }
 
-/** A glob over the whole relative path. One whose last segment has no `*` names a folder or a file. */
-function globToRegExp(glob: string): RegExp {
-    const pattern = glob.replace(/^\.?\//, '').replace(/\/+$/, '');
+/** `src/{a,b/*}` as `src/a` and `src/b/*`. */
+function expandBraces(glob: string): string[] {
+    const group = /\{([^{}]*)\}/.exec(glob); // an innermost one
+    if (!group) return [glob];
+    const [before, after] = [glob.slice(0, group.index), glob.slice(group.index + group[0].length)];
+    return group[1].split(',').flatMap(part => expandBraces(before + part + after));
+}
+
+/** A glob without braces over the whole relative path. One whose last segment has no `*` names a folder or a file. */
+function globSource(glob: string): string {
+    const pattern = glob.replace(/^\//, '').replace(/\/+$/, '');
     let source = '';
-    let braces = 0;
     for (let i = 0; i < pattern.length; i++) {
         const c = pattern[i];
+        const end = c === '[' ? pattern.indexOf(']', i + 2) : -1;
         if (c === '*' && pattern[i + 1] === '*') {
             while (pattern[i + 1] === '*') i++;
             if (pattern[i + 1] === '/') { source += '(?:.*/)?'; i++; } else source += '.*';
         } else if (c === '*') source += '[^/]*';
         else if (c === '?') source += '[^/]';
-        else if (c === '{' && pattern.indexOf('}', i) > i) { source += '(?:'; braces++; }
-        else if (c === '}' && braces > 0) { source += ')'; braces--; }
-        else if (c === ',' && braces > 0) source += '|';
-        else source += escapeRegExp(c);
+        else if (end > 0 && !pattern.slice(i, end).includes('/')) {
+            // One of the characters, or a folder that is really named `[id]`.
+            const text = pattern.slice(i + 1, end);
+            const set = text.replace(/^!/, '^').replace(/[\\[]/g, '\\$&');
+            source += `(?:(?!/)[${set}]|${escapeRegExp(`[${text}]`)})`;
+            i = end;
+        } else source += escapeRegExp(c);
     }
-    const lastSegment = pattern.slice(pattern.lastIndexOf('/') + 1);
-    return new RegExp(`^${source}${lastSegment.includes('*') ? '' : '(?:/.*)?'}$`);
+    return source + (pattern.slice(pattern.lastIndexOf('/') + 1).includes('*') ? '' : '(?:/.*)?');
+}
+
+function globToRegExp(glob: string): RegExp {
+    return new RegExp(`^(?:${expandBraces(glob).map(globSource).join('|')})$`);
 }
 
 /** The files a layer's `pathPattern` names: a regular expression (found anywhere in the path) or a glob. */
 export function layerMatcher(pathPattern: string): PathMatcher {
+    const pattern = pathPattern.replace(/^\.\//, '');
     let re: RegExp;
     try {
-        re = looksLikeGlob(pathPattern) ? globToRegExp(pathPattern) : new RegExp(pathPattern);
+        re = looksLikeGlob(pattern) ? globToRegExp(pattern) : new RegExp(pattern);
     } catch {
-        // Not a regular expression: a glob such as `src/api/**/*.ts`, or plain text.
-        if (!pathPattern.includes('*')) return p => p.includes(pathPattern);
+        // Not a regular expression: a glob such as `src/(app)/**`, or plain text.
+        if (!pattern.includes('*')) return p => p.includes(pattern);
         try {
-            re = globToRegExp(pathPattern);
+            re = globToRegExp(pattern);
         } catch {
-            return p => p.includes(pathPattern);
+            return p => p.includes(pattern);
         }
     }
     return p => re.test(p);

@@ -926,7 +926,7 @@ Report the project's **declared architecture intent** (from `cynapx.architecture
 
 **Returns:** Formatted text — declared layers/rules, satisfied intents, and detected drift.
 
-The file is read whenever the tool runs, so an edit needs no restart; one that cannot be read is an error. A layer's `pathPattern` is a regular expression (`^src/api/`) or a glob (`src/api/**`), matched against the path relative to the project root. A rule's `from` and `to` name layers, or folders where no layer has that name. A rule is `violated`, `healthy`, or `unmatched` when no indexed file belongs to one of its sides, so that nothing was checked.
+The file is read whenever the tool runs, so an edit needs no restart; one that cannot be read is an error. A layer's `pathPattern` is a regular expression (`^src/api/`) or a glob (`src/api/**`), matched against the path relative to the project root, with `/` on Windows too. A rule's `from` and `to` name layers, or folders where no layer has that name. A rule is `violated`, `healthy`, or `unmatched` when no indexed file belongs to one of its sides, so that nothing was checked.
 
 **Example call:**
 

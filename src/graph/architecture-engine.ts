@@ -7,11 +7,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { GraphEngine } from './graph-engine';
 import { PolicyDiscoverer, LatentPolicy } from './policy-discoverer';
-import { CodeNode, CodeEdge } from '../types';
+import { CodeNode, CodeEdge, EdgeType } from '../types';
 import { PathMatcher, folderMatcher, layerMatcher, projectRelative } from './architecture-layers';
 import { Logger } from '../utils/logger';
 
 const log = new Logger('Architecture');
+
+/** The edges by which one file depends on another; `defines`, `contains`, `tests` and the like are none. */
+const DEPENDENCY_EDGES: ReadonlySet<EdgeType> = new Set<EdgeType>([
+    'calls', 'dynamic_calls', 'inherits', 'implements', 'implements_trait', 'depends_on', 'reads', 'writes',
+]);
 
 export interface ArchRule {
     name: string;
@@ -412,7 +417,7 @@ export class ArchitectureEngine {
         if (forbidding.length === 0) return checked;
 
         for (const edge of edges) {
-            if (!['calls', 'depends_on', 'imports'].includes(edge.edge_type)) continue;
+            if (!DEPENDENCY_EDGES.has(edge.edge_type)) continue;
 
             const source = this.graphEngine.getNodeById(edge.from_id);
             const target = this.graphEngine.getNodeById(edge.to_id);

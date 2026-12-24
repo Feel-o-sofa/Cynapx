@@ -134,6 +134,13 @@ describe('declared architecture: which files a rule means', () => {
         expect(await architecture()).toContain('**r** — violated');
     });
 
+    it.each(['dynamic_calls', 'inherits', 'implements', 'implements_trait', 'depends_on', 'reads', 'writes'])('counts a dependency by %s', async type => {
+        manager.getDb().prepare('UPDATE edges SET edge_type = ?').run(type);
+        declare(intent([forbid('persistence', 'http')]));
+        expect(await found()).toBe(1);
+        expect(await architecture()).toContain('**r** — violated');
+    });
+
     it('takes the layer, not a folder that happens to have its name', async () => {
         declare(intent([forbid('persistence', 'http')], [{ name: 'persistence', pathPattern: '^src/util/' }]));
         expect(await found()).toBe(0);
@@ -170,6 +177,17 @@ describe('declared architecture: which files a rule means', () => {
         expect(matches('(^|/)api/', 'src/api/a.ts')).toBe(true);
         expect(matches('src/[api', 'src/[api/a.ts')).toBe(true);
         expect(matches('^v\\d{1,2}/', 'v12/a.ts')).toBe(true);
+        expect(matches('src/api/.*\\.ts', 'src/api/v1/a.ts')).toBe(true);
+        expect(matches('src/repo*.ts', 'src/repository.ts')).toBe(true);
+        expect(matches('src/persist*', 'src/persis/a.ts')).toBe(false);
+        expect(matches('./src/api/', 'src/api/a.ts')).toBe(true);
+        expect(matches('./src/api/**', 'src/api/a.ts')).toBe(true);
+        expect(matches('src/{api,core/*}', 'src/api/a.ts')).toBe(true);
+        expect(matches('src/{api,core/*}', 'src/core/a.ts')).toBe(true);
+        expect(matches('src/{a,{b,c}}/x', 'src/c/x/a.ts')).toBe(true);
+        expect(matches('src/v[12]/*.ts', 'src/v1/a.ts')).toBe(true);
+        expect(matches('src/v[!12]/*.ts', 'src/v1/a.ts')).toBe(false);
+        expect(matches('src/[id]/*.ts', 'src/[id]/a.ts')).toBe(true);
     });
 
     it('makes paths relative to the project only inside it', () => {
