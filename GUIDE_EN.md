@@ -647,7 +647,7 @@ Retrieve the full profile of a symbol: signature, location, structural tags, rec
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `qualified_name` | string | required | Fully qualified symbol name (e.g. `UserService.authenticate`) |
-| `include_source` | boolean | `true` | Include the source code snippet (truncated at 100 lines) |
+| `include_source` | boolean | `true` | Include the source code. Of more than 100 lines only the first 50 are shown, with a list of what the symbol defines (name, lines, signature) |
 | `summary_only` | boolean | `false` | Return only metrics — skip source and commit history |
 
 **Returns:** Formatted text block.

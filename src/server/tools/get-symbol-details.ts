@@ -6,8 +6,34 @@
 import * as fs from 'fs';
 import { ToolDeps } from '../tool-dispatcher.js';
 import { ToolHandler, ToolResult } from './_types.js';
-import { symbolNotFoundResult } from './_utils.js';
+import { oneLine, symbolNotFoundResult } from './_utils.js';
+import type { CodeNode } from '../../types/index.js';
 import { legacyHeadingQname, headingSlugsUpgraded } from '../../indexer/markdown-parser.js';
+
+/** Source longer than this is cut to its first lines, and what is defined inside is listed. */
+const MAX_SOURCE_LINES = 100;
+const FIRST_LINES = 50;
+const MAX_MEMBERS = 80;
+
+/** A stored name is lowercase; the source has it as written, on its first line or below a decorator or comment. */
+function asWritten(name: string, startLine: number, lines: string[]): string {
+    const at = lines.slice(startLine - 1, startLine + 9).join('\n');
+    const index = at.toLowerCase().indexOf(name);
+    return index < 0 ? name : at.slice(index, index + name.length);
+}
+
+/** What a class, a file or a long function defines directly, with where to read it. */
+function membersOf(node: CodeNode, inFile: CodeNode[], lines: string[]): string {
+    const prefix = node.symbol_type === 'file' ? `${node.qualified_name}#` : `${node.qualified_name}.`;
+    const members = inFile
+        .filter(n => n.qualified_name.startsWith(prefix) && !n.qualified_name.slice(prefix.length).includes('.'))
+        .sort((a, b) => a.start_line - b.start_line);
+    if (members.length === 0) return '';
+    const more = members.length - MAX_MEMBERS;
+    return `\n#### Defined Inside (${members.length}):\n` + members.slice(0, MAX_MEMBERS).map(m =>
+        `- \`${asWritten(m.qualified_name.slice(prefix.length), m.start_line, lines)}\` (${m.symbol_type}, line ${m.start_line}-${m.end_line})${m.signature ? ` ${oneLine(m.signature, 160)}` : ''}\n`).join('')
+        + (more > 0 ? `- (+${more} more)\n` : '');
+}
 
 export const getSymbolDetailsHandler: ToolHandler = {
     async execute(args: any, deps: ToolDeps): Promise<ToolResult> {
@@ -96,9 +122,11 @@ export const getSymbolDetailsHandler: ToolHandler = {
                         text += '\n> [!WARNING] Invalid line range in database record.';
                     } else {
                         const snippet = content.slice(node.start_line - 1, node.end_line);
-                        const display = snippet.length > 100 ?
-                            snippet.slice(0, 50).join('\n') + "\n\n// ... [Truncated for Token Optimization: Use read_file for full content] ..." :
-                            snippet.join('\n');
+                        const isCut = snippet.length > MAX_SOURCE_LINES;
+                        const display = isCut
+                            ? `${snippet.slice(0, FIRST_LINES).join('\n')}\n\n// ... [cut: lines ${node.start_line + FIRST_LINES}-${node.end_line} of the file are not shown] ...`
+                            : snippet.join('\n');
+                        if (isCut) text += membersOf(node, ctx.graphEngine.nodeRepo.getNodesByFilePath(node.file_path), content);
                         text += '\n#### Source Code Snippet:\n```\n' + display + '\n```\n';
                     }
                 } catch (e: any) {

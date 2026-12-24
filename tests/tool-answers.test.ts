@@ -6,6 +6,9 @@
  * Real in-memory graph, called through executeTool.
  */
 import { describe, it, expect, afterEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { DatabaseManager } from '../src/db/database';
 import { NodeRepository } from '../src/db/node-repository';
 import { EdgeRepository } from '../src/db/edge-repository';
@@ -17,7 +20,7 @@ import { executeTool } from '../src/server/tool-dispatcher';
 const managers: DatabaseManager[] = [];
 afterEach(() => { while (managers.length) managers.pop()!.dispose(); });
 
-function setup() {
+function setup(context: object = {}) {
     const manager = new DatabaseManager(':memory:');
     managers.push(manager);
     const db = manager.getDb();
@@ -26,7 +29,7 @@ function setup() {
     const engine = new GraphEngine(nodeRepo, edgeRepo);
     const ctx: any = {
         graphEngine: engine, dbManager: manager, refactorEngine: new RefactoringEngine(engine),
-        securityProvider: null, projectPath: 'c:/p',
+        securityProvider: null, projectPath: 'c:/p', ...context,
     };
     const deps: any = {
         waitUntilReady: async () => {}, getContext: () => ctx, isTerminal: () => false,
@@ -223,6 +226,26 @@ describe('tool answers', () => {
         await s.run('add_annotation', { qualified_name: 'c:/p/src/app.ts#app.handle', kind: 'gotcha', body: 'careful' });
         const r = await s.run('get_annotations', { qualified_name: 'C:/p/src/app.ts#App.handle' });
         expect(text(r)).toContain('careful');
+    });
+
+    it('get_symbol_details lists what a class defines when its source is cut', async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cynapx-members-'));
+        try {
+            const file = path.join(dir, 'app.ts');
+            const lines = ['export class App {', ...Array(60).fill('  // a field'), '  @Log()', '  openAll(id: string): void {', '  }', ...Array(50).fill('  //'), '  close() {', '    const inner = () => 1;', '  }', '}'];
+            fs.writeFileSync(file, lines.join('\n'));
+            const s = setup({ securityProvider: { validatePath: () => {} } });
+            const at = (start_line: number, end_line: number, extra = {}) => ({ file_path: file, start_line, end_line, ...extra });
+            s.node('c:/p/app.ts#app', 'class', at(1, lines.length));
+            s.node('c:/p/app.ts#app.close', 'method', at(115, 117));
+            s.node('c:/p/app.ts#app.openall', 'method', at(62, 64, { signature: '(id: string): void' }));
+            s.node('c:/p/app.ts#app.close.inner', 'function', at(116, 116));
+            s.node('c:/p/app.ts#application', 'function', at(118, 118));
+            const answer = text(await s.run('get_symbol_details', { qualified_name: 'c:/p/app.ts#app' }));
+            expect(answer).toContain('#### Defined Inside (2):\n- `openAll` (method, line 62-64) (id: string): void\n- `close` (method, line 115-117)\n\n');
+            expect(answer).toContain(`[cut: lines 51-${lines.length} of the file are not shown]`);
+            expect(text(await s.run('get_symbol_details', { qualified_name: 'c:/p/app.ts#app.close' }))).not.toContain('Defined Inside');
+        } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     });
 
     it('get_symbol_details tells when annotations are cut at 5', async () => {
