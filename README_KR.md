@@ -87,7 +87,7 @@ npm run build
 
 ```
 initialize_project  →  mode: "current"             # cynapx가 시작된 디렉토리를 인덱싱
-initialize_project  →  mode: "existing"             # 이전에 등록된 프로젝트 재인덱싱
+initialize_project  →  mode: "existing"             # 이미 인덱싱된 프로젝트 열기
 initialize_project  →  mode: "custom", path: "/your/project"   # 디스크의 임의 경로 인덱싱
 ```
 
@@ -221,7 +221,7 @@ MCP 인터페이스 외에도, Cynapx는 분석 엔진을 인증된 HTTP REST AP
 | `POST /api/analysis/hotspots` | 선택한 메트릭 기준 상위 심볼 |
 | `POST /api/analysis/tests` | 프로덕션 심볼에 연결된 테스트 |
 | `POST /api/search/symbols` | 키워드 / 시맨틱 심볼 검색 |
-| `POST /api/graph/export` | 그래프를 `json`, `graphml`, `dot`로 내보내기 |
+| `POST /api/graph/export` | 그래프를 `mermaid`(기본값), `graphml`, `dot`로 내보내기 |
 | `GET /healthz` | 인증 없는 liveness/readiness 프로브 |
 
 ---
@@ -258,7 +258,7 @@ Cynapx의 시맨틱 계층은 **플러그형**이므로 어떤 AI 에이전트 �
 | Java | C | C++ | C# |
 | Kotlin | PHP | Rust | GDScript |
 
-> 새 언어를 추가하려면 `LanguageProvider` 인터페이스를 구현하세요. 확장 포인트 API는 [GUIDE_EN.md](./GUIDE_EN.md)를 참고하세요.
+> 새 언어를 추가하려면 `LanguageProvider` 인터페이스를 구현하세요. 확장 포인트 API는 [GUIDE_KR.md](./GUIDE_KR.md)를 참고하세요.
 
 ---
 
@@ -273,7 +273,7 @@ Cynapx는 프로젝트 디렉토리에 절대 쓰지 않습니다. 모든 영속
 ├── audit.log              # 모든 인덱스 변경 사항의 추가 전용 로그
 ├── backups/               # cynapx-admin backup으로 생성된 타임스탬프 .db 백업
 ├── locks/                 # 프로젝트별 쓰기 잠금 (동시 인덱싱 방지)
-└── profiles/              # 프로젝트별 구조적 태그 프로파일 저장
+└── profiles/              # 프로젝트별 인덱싱·임베딩 설정
 ```
 
 `<hash>`는 인덱싱된 프로젝트의 정규 절대 경로에서 도출되어, 각 프로젝트가 안정적이고 충돌에 강한 저장 키를 갖도록 합니다.

@@ -461,7 +461,7 @@ Parse a project and build the SQLite knowledge graph. Safe to call on an already
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `mode` | `"current"` \| `"existing"` \| `"custom"` | required | `current` = use the path Cynapx was launched with; `existing` = re-index a project already in the registry; `custom` = specify an arbitrary path |
+| `mode` | `"current"` \| `"existing"` \| `"custom"` | required | `current` = use the path Cynapx was launched with; `existing` = open a project that is indexed already, without a new scan; `custom` = specify an arbitrary path |
 | `path` | string | — | Absolute path to the project. Required when `mode` is `"custom"` |
 | `zero_pollution` | boolean | `true` | When `false`, writes a `.cynapx-config` anchor file to the project root |
 
@@ -614,11 +614,11 @@ Find symbols that are **semantically similar** to a given symbol via K-nearest-n
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `qualified_name` | string | required | The symbol to find neighbors for — must already be indexed and embedded |
-| `limit` | number | `10` | Maximum number of similar symbols to return |
+| `limit` | number | `10` | Maximum number of similar symbols to return, 1 to 100 |
 
 **Returns:** Array of `{ qname, type, file, signature, docstring_snippet, tags, fan_in, score }`, sorted by descending similarity. `score` is normalized as `1 / (1 + distance)` (1.0 = identical, → 0 as distance grows).
 
-> Requires a configured embedding provider and embeddings generated at index time. If the symbol has no stored embedding, an empty result is returned.
+> Requires a configured embedding provider and embeddings generated at index time. If the symbol has no stored embedding, the answer is a sentence that says so.
 
 **Example call:**
 
@@ -728,7 +728,7 @@ List all symbols directly called by a given symbol (one hop of outgoing `calls` 
 | `qualified_name` | string | required | The symbol whose callees you want |
 | `limit` | number | `100` | Maximum number of callees to return (at most `1000`); a note reports the total when more match |
 
-**Returns:** JSON array of `{ qname, line }`.
+**Returns:** JSON array of `{ qname, line }`; `as_value: true` marks a function that is handed over, not called there.
 
 **Example call:**
 
@@ -881,7 +881,7 @@ Persist an agent-authored note onto a symbol. Annotations survive across session
 | `body` | string | required | The annotation text |
 | `author` | string | `"agent"` | Who authored the note |
 
-**Returns:** Confirmation with the stored annotation ID.
+**Returns:** Confirmation with the symbol, the kind and the first 50 characters of the text.
 
 **Example call:**
 
@@ -1167,7 +1167,7 @@ Rank the top symbols by a chosen complexity or coupling metric.
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
 | `metric` | string | required | One of: `cyclomatic`, `fan_in`, `fan_out`, `loc` |
-| `threshold` | number | `0` | Only include symbols with a metric value above this threshold |
+| `threshold` | number | `0` | Only include symbols with a metric value of at least this threshold |
 | `limit` | number | `20` | Maximum number of symbols to return (at most `200`) |
 
 **Returns:** Top `limit` symbols of source code sorted descending by the chosen metric. Data files such as JSON, YAML and Markdown are left out.
@@ -1340,7 +1340,9 @@ max_depth: 2
 **Example output:**
 
 ```
-Mermaid diagram:
+### Graph Export: UserService.authenticate
+- Nodes: 7
+- Edges: 6
 
 graph LR
   A["UserService.authenticate\n(method)"]
@@ -1357,17 +1359,6 @@ graph LR
   F --> A
   G --> A
 
-JSON summary:
-{
-  "nodes": [
-    { "qname": "UserService.authenticate", "type": "method", "tags": ["layer:service"] },
-    ...
-  ],
-  "edges": [
-    { "from": "UserService.authenticate", "to": "UserRepository.findByEmail", "type": "calls" },
-    ...
-  ]
-}
 ```
 
 ---
@@ -1499,7 +1490,7 @@ Registry doctor — scanning 3 entries...
 
 ### `purge <name>`
 
-Delete the SQLite database files for a project. Without `--yes` it only says what it would delete. The registry entry is kept (use `unregister` to remove it). Annotations are set aside beside the database and return when the project is indexed again; add `--drop-annotations` to delete them too.
+Delete the SQLite database files for a project. Without `--yes` it only says what it would delete. It refuses while a running server holds the project; stop the server first. `--force` overrides that and can damage the database (so for `compact` and `restore`). The registry entry is kept (use `unregister` to remove it). Annotations are set aside beside the database and return when the project is indexed again; add `--drop-annotations` to delete them too.
 
 ```bash
 cynapx-admin purge my-project --yes
@@ -1553,7 +1544,7 @@ cynapx-admin backup my-project
 Backup created:
   Source:  ~/.cynapx/a3f9e1d2_v2.db
   Target:  ~/.cynapx/backups/my-project-2026-04-18T06-43-39/
-           ├── meta.json
+           ├── backup-meta.json
            └── a3f9e1d2_v2.db
 
 Backup size: 48 MB
@@ -1569,7 +1560,7 @@ cynapx-admin restore ~/.cynapx/backups/my-project-2026-04-18T06-43-39 --yes
 
 ```
 Restoring from: ~/.cynapx/backups/my-project-2026-04-18T06-43-39/
-  meta.json: project=my-project, backed-up=2026-04-18T06:43:39Z
+  backup-meta.json: project=my-project, backed-up=2026-04-18T06:43:39Z
   Overwriting: ~/.cynapx/a3f9e1d2_v2.db
 
 Restore complete. Re-run initialize_project to sync with any file changes since backup.
@@ -1635,7 +1626,7 @@ root_qname: "OrderService.processCheckout"
 max_depth: 2
 ```
 
-Paste the Mermaid output into a renderer (e.g., GitHub, mermaid.live) for a visual diagram. Use the JSON output to build a custom view if needed.
+Paste the Mermaid output into a renderer (e.g., GitHub, mermaid.live) for a visual diagram. Use `format: "graphml"` or `"dot"` for other tools.
 
 **Outcome:** In under 10 minutes you have the symbol's metrics, its recent change history, its complete two-hop neighborhood, and a visual diagram — without reading a single file end-to-end.
 
@@ -1663,7 +1654,7 @@ Tool: get_risk_profile
 qualified_name: "UserRepository.findByEmail"
 ```
 
-Check `risk_score`, `churn`, and `coupling`. High churn means this symbol is frequently changed and bugs may be lurking; high `fan_in` means many things depend on it.
+Check `score`, `level` and `factors`. High `Git Churn` means this symbol is frequently changed and bugs may be lurking; high `fan_in` means many things depend on it.
 
 **Step 3 — Find the tests that cover it**
 
@@ -1715,7 +1706,7 @@ Focus on HIGH-tier results first — these are private symbols with `fan_in = 0`
 Tool: check_architecture_violations
 ```
 
-Each violation is a structural debt item. Note the `type` and affected symbols.
+Each violation is a structural debt item. Note the `policyId` and the affected symbols.
 
 **Step 4 — Get remediation plans for violations**
 
@@ -1726,7 +1717,7 @@ Tool: get_remediation_strategy
 violation: { <paste violation object from Step 3> }
 ```
 
-The response includes `effort` and `risk` estimates — use these to prioritize which violations to tackle in this sprint vs. backlog.
+The response has a `strategy`, its `rationale` and the `steps` — use these to decide which violations to tackle in this sprint vs. backlog.
 
 **Step 5 — Discover hidden conventions that should be formalized**
 
@@ -1738,7 +1729,7 @@ min_count: 5
 
 Policies with high confidence (> 0.9) are good candidates for Architecture Decision Records (ADRs) or linter rules, preventing the same violations from recurring.
 
-**Outcome:** A prioritized, evidence-based debt backlog with concrete steps and effort estimates for each item.
+**Outcome:** A prioritized, evidence-based debt backlog with concrete steps for each item.
 
 ---
 
@@ -1749,14 +1740,14 @@ Policies with high confidence (> 0.9) are good candidates for Architecture Decis
 ```
 ~/.cynapx/
 ├── registry.json                         # All registered project paths + metadata
-├── audit.log                             # NDJSON audit trail of all tool calls
+├── audit.log                             # NDJSON log of index and admin events
 ├── locks/                                # Per-project process lock files
 │   └── a3f9e1d2.lock
 ├── profiles/                             # Per-project configuration profiles
-│   └── a3f9e1d2.profile.json
+│   └── a3f9e1d2.json
 ├── backups/                              # Timestamped backup directories
 │   └── my-project-2026-04-18T06-43-39/
-│       ├── meta.json                     # Backup metadata (project name, timestamp, source hash)
+│       ├── backup-meta.json              # Backup metadata (project name, timestamp, source hash)
 │       └── a3f9e1d2_v2.db               # Copy of the SQLite database at backup time
 └── a3f9e1d2_v2.db                        # SQLite knowledge graph for "my-project"
     (one _v2.db per registered project — filename is a hash of the project's absolute path)
@@ -1783,7 +1774,7 @@ Policies with high confidence (> 0.9) are good candidates for Architecture Decis
 **`audit.log` format (NDJSON, one entry per line):**
 
 ```json
-{"ts":"2026-04-18T06:00:01Z","tool":"analyze_impact","args":{"qualified_name":"UserService.authenticate"},"durationMs":142}
+{"timestamp":"2026-04-18T06:00:01.000Z","event":"index_complete","project":"/home/me/my-project","nodeCount":913,"edgeCount":2740}
 ```
 
 ### Backup & Restore Workflow
@@ -1849,9 +1840,9 @@ rm -rf /path/to/Cynapx
 | Go | `.go` | Struct methods, interfaces, goroutine calls. |
 | Java | `.java` | Classes, interfaces, constructors, annotations. |
 | C | `.c`, `.h` | Functions, structs, enums, macro definitions. |
-| C++ | `.cpp`, `.hpp` | Classes, namespaces, templates, operator overloads. |
+| C++ | `.cpp`, `.cc`, `.hpp`, `.hxx`, `.h` written in C++ | Classes, namespaces, templates, operator overloads. |
 | C# | `.cs` | Classes, interfaces, properties, extension methods. |
-| Kotlin | `.kt` | Classes, interfaces, data classes, extension functions. |
+| Kotlin | `.kt`, `.kts` | Classes, interfaces, data classes, extension functions. |
 | PHP | `.php` | Functions, classes, traits, methods. |
 | Rust | `.rs` | Functions, structs, traits, impls, lifetimes (as annotations). |
 | GDScript | `.gd` | Classes, functions (Godot Engine 4.x). |
@@ -1899,8 +1890,8 @@ A fully annotated example for Ruby is provided in the Cynapx repository at [`exa
 ### Notes
 
 - A custom provider runs in the same process as Cynapx — it has access to the full Node.js API
-- Providers are loaded in alphabetical order; built-in providers take precedence for extensions they already handle
-- If your provider throws during `parse()`, the file is skipped and an error is recorded in `audit.log`
+- Providers are loaded in alphabetical order; a plugin takes precedence over the built-in provider for the extensions it registers
+- If your provider throws during `parse()`, the file is skipped and the error is written to the server's log (stderr)
 
 ---
 

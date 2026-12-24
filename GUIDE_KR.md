@@ -271,7 +271,7 @@ Cynapx의 시맨틱 계층(벡터 검색, `find_similar_symbols`, `search_symbol
 
 **쿼리 타임 패스스루.** 자체 모델로 이미 임베딩을 계산한 에이전트는 사전 계산된 `query_embedding` 배열을 `search_symbols`에 전달할 수 있습니다. 서버는 재임베딩을 생략하고 제공된 벡터로 직접 검색합니다 — 벡터는 인덱스를 임베딩한 것과 같은 모델·방식으로 생성되어야 합니다(서버가 별도 지시문을 덧붙이지 않음). 벡터를 제공하면 `semantic: true` 없이도 시맨틱 검색이 활성화됩니다.
 
-> **제공자 또는 모델 변경 후 재인덱싱.** 저장된 임베딩에는 모델·방식 이름(`embedding_metadata.model_name`)과 차원이 함께 기록됩니다. 제공자, 모델, 풀링 방식 또는 차원을 바꾼 뒤 서버를 다시 시작하면 차원 불일치 테이블을 자동 재생성하고 오래된 벡터를 백그라운드에서 다시 임베딩합니다 — `purge_index`를 실행할 필요가 없습니다.
+> **제공자 또는 모델 변경 후 재인덱싱.** 저장된 임베딩에는 모델·방식 이름(`embedding_metadata.model_name`)과 차원이 함께 기록됩니다. 제공자, 모델, 풀링 방식 또는 차원을 바꾼 뒤 서버를 다시 시작하면 차원이 다르면 벡터 테이블을 자동으로 다시 만들고 오래된 벡터를 백그라운드에서 다시 임베딩합니다 — `purge_index`를 실행할 필요가 없습니다.
 
 ### 2.7 도구 프로파일
 
@@ -454,7 +454,7 @@ MCP 클라이언트는 연결 시 도구 목록을 가져오므로 프로파일�
 
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `mode` | `"current"` \| `"existing"` \| `"custom"` | 필수 | `current` = Cynapx가 실행된 경로 사용; `existing` = 레지스트리의 기존 프로젝트 재인덱싱; `custom` = 임의 경로 지정 |
+| `mode` | `"current"` \| `"existing"` \| `"custom"` | 필수 | `current` = Cynapx가 실행된 경로 사용; `existing` = 이미 인덱싱된 프로젝트를 다시 스캔하지 않고 열기; `custom` = 임의 경로 지정 |
 | `path` | string | — | `mode`가 `"custom"`일 때 필수인 절대 경로 |
 | `zero_pollution` | boolean | `true` | `false`일 때 프로젝트 루트에 `.cynapx-config` 앵커 파일 작성 |
 
@@ -607,11 +607,11 @@ semantic: false
 | 이름 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
 | `qualified_name` | string | 필수 | 이웃을 찾을 심볼 — 이미 인덱싱·임베딩되어 있어야 함 |
-| `limit` | number | `10` | 반환할 최대 유사 심볼 수 |
+| `limit` | number | `10` | 반환할 최대 유사 심볼 수(1~100) |
 
 **반환값:** `{ qname, type, file, signature, docstring_snippet, tags, fan_in, score }` 배열, 유사도 내림차순 정렬. `score`는 `1 / (1 + distance)`로 정규화됩니다(1.0 = 동일, 거리가 커질수록 → 0).
 
-> 임베딩 제공자 설정과 인덱스 시점에 생성된 임베딩이 필요합니다. 심볼에 저장된 임베딩이 없으면 빈 결과가 반환됩니다.
+> 임베딩 제공자 설정과 인덱스 시점에 생성된 임베딩이 필요합니다. 심볼에 저장된 임베딩이 없으면 그 사실을 알리는 문장이 반환됩니다.
 
 **호출 예시:**
 
@@ -721,7 +721,7 @@ qualified_name: "/repo/src/file-repo.ts#FileRepo.save"
 | `qualified_name` | string | 필수 | 피호출자를 찾을 심볼 |
 | `limit` | number | `100` | 반환할 최대 피호출자 수 (최대 `1000`); 더 있으면 안내 블록으로 전체 개수를 알림 |
 
-**반환값:** `{ qname, line }`의 JSON 배열.
+**반환값:** `{ qname, line }`의 JSON 배열. `as_value: true`는 그 자리에서 호출하지 않고 값으로 넘긴 함수를 뜻합니다.
 
 **호출 예시:**
 
@@ -762,7 +762,7 @@ qualified_name: "UserService.authenticate"
 | `possible_test_files` | 있을 때만 나옵니다. 중간에 인터페이스나 상위 클래스의 메서드(`through_interface`)를 부르는 테스트의 파일입니다. 거기서 어떤 구현이 실행되는지는 알 수 없습니다 |
 | `specs` | 심볼에 연결된 `it()` / `test()` 블록의 제목과 검증문 |
 
-인덱스가 볼 수 없는 호출(실행 중에 만든 이름, 표에서 꺼내 부르는 함수)은 따라가지 않으므로, 답이 비어 있다고 해서 테스트가 없다는 증거는 아닙니다.
+인덱스가 볼 수 없는 호출(실행 중에 만든 이름, 맵이나 배열에서 꺼내 호출하는 함수)은 따라가지 않으므로, 답이 비어 있다고 해서 테스트가 없다는 증거는 아닙니다.
 
 **호출 예시:**
 
@@ -859,7 +859,7 @@ Under a file: the symbols that have lines the commit wrote. What was deleted or 
 | `body` | string | 필수 | 어노테이션 본문 |
 | `author` | string | `"agent"` | 노트 작성자 |
 
-**반환값:** 저장된 어노테이션 ID를 포함한 확인 메시지.
+**반환값:** 심볼, 종류, 본문 앞 50자를 담은 확인 메시지.
 
 **호출 예시:**
 
@@ -1311,7 +1311,9 @@ max_depth: 2
 **출력 예시:**
 
 ```
-Mermaid diagram:
+### Graph Export: UserService.authenticate
+- Nodes: 4
+- Edges: 3
 
 graph LR
   A["UserService.authenticate\n(method)"]
@@ -1322,17 +1324,6 @@ graph LR
   A --> C
   D --> A
 
-JSON summary:
-{
-  "nodes": [
-    { "qname": "UserService.authenticate", "type": "method", "tags": ["layer:service"] },
-    ...
-  ],
-  "edges": [
-    { "from": "UserService.authenticate", "to": "UserRepository.findByEmail", "type": "calls" },
-    ...
-  ]
-}
 ```
 
 ---
@@ -1460,7 +1451,7 @@ Registry doctor — scanning 3 entries...
 
 ### `purge <name>`
 
-프로젝트의 SQLite DB 파일을 삭제합니다. `--yes` 없이 실행하면 무엇을 삭제할지만 알려줍니다. 레지스트리 항목은 유지됩니다(제거하려면 `unregister`). 어노테이션은 DB 옆에 보관했다가 프로젝트를 다시 인덱싱하면 복원합니다. 함께 삭제하려면 `--drop-annotations`를 추가하세요.
+프로젝트의 SQLite DB 파일을 삭제합니다. `--yes` 없이 실행하면 무엇을 삭제할지만 알려줍니다. 실행 중인 서버가 프로젝트를 잡고 있으면 거부하므로 서버를 먼저 종료하세요. `--force`는 이 검사를 무시하며 DB가 손상될 수 있습니다(`compact`, `restore`도 같음). 레지스트리 항목은 유지됩니다(제거하려면 `unregister`). 어노테이션은 DB 옆에 보관했다가 프로젝트를 다시 인덱싱하면 복원합니다. 함께 삭제하려면 `--drop-annotations`를 추가하세요.
 
 ```bash
 cynapx-admin purge my-project --yes
@@ -1514,7 +1505,7 @@ cynapx-admin backup my-project
 Backup created:
   Source:  ~/.cynapx/a3f9e1d2_v2.db
   Target:  ~/.cynapx/backups/my-project-2026-04-18T06-43-39/
-           ├── meta.json
+           ├── backup-meta.json
            └── a3f9e1d2_v2.db
 
 Backup size: 48 MB
@@ -1530,7 +1521,7 @@ cynapx-admin restore ~/.cynapx/backups/my-project-2026-04-18T06-43-39 --yes
 
 ```
 Restoring from: ~/.cynapx/backups/my-project-2026-04-18T06-43-39/
-  meta.json: project=my-project, backed-up=2026-04-18T06:43:39Z
+  backup-meta.json: project=my-project, backed-up=2026-04-18T06:43:39Z
   Overwriting: ~/.cynapx/a3f9e1d2_v2.db
 
 Restore complete. 백업 이후 변경된 파일과 동기화하려면 initialize_project를 다시 실행하세요.
@@ -1624,7 +1615,7 @@ use_cache: false
 qualified_name: "UserRepository.findByEmail"
 ```
 
-`risk_score`, `churn`, `coupling`을 확인합니다. 높은 churn은 이 심볼이 자주 변경되어 버그가 숨어 있을 수 있음을 의미하고, 높은 `fan_in`은 많은 것이 의존함을 의미합니다.
+`score`, `level`, `factors`를 확인합니다. 높은 `Git Churn`은 이 심볼이 자주 변경되어 버그가 숨어 있을 수 있음을 의미하고, 높은 `fan_in`은 많은 것이 의존함을 의미합니다.
 
 **3단계 — 커버하는 테스트 찾기**
 
@@ -1642,7 +1633,7 @@ qualified_name: "UserRepository.findByEmail"
 qualified_name: "UserRepository.findByEmail"
 ```
 
-오늘 리팩토링하지 않더라도, 제안은 자연스러운 분리 지점을 알려줍니다 — 변경을 최소하고 안전하게 유지하는 데 유용한 컨텍스트입니다.
+오늘 리팩토링하지 않더라도, 제안은 자연스러운 분리 지점을 알려줍니다 — 변경을 작고 안전하게 유지하는 데 유용한 컨텍스트입니다.
 
 **결과:** 변경이 영향을 미치는 심볼 수, 심볼의 위험도, 회귀를 잡을 테스트 존재 여부, 깔끔한 변경 경계를 알게 됩니다.
 
@@ -1676,7 +1667,7 @@ HIGH 계층 결과에 먼저 집중합니다 — `fan_in = 0`인 private 심볼�
 도구: check_architecture_violations
 ```
 
-각 위반은 구조적 부채 항목입니다. `type`과 영향받는 심볼을 기록합니다.
+각 위반은 구조적 부채 항목입니다. `policyId`와 영향받는 심볼을 기록합니다.
 
 **4단계 — 위반별 수정 계획 수립**
 
@@ -1687,7 +1678,7 @@ HIGH 계층 결과에 먼저 집중합니다 — `fan_in = 0`인 private 심볼�
 violation: { <3단계의 위반 객체 붙여넣기> }
 ```
 
-응답에는 `effort`와 `risk` 추정치가 포함되어 있습니다 — 이를 바탕으로 이번 스프린트에서 처리할 위반과 백로그로 넘길 위반의 우선순위를 정합니다.
+응답에는 `strategy`와 그 근거(`rationale`), 단계(`steps`)가 포함되어 있습니다 — 이를 바탕으로 이번 스프린트에서 처리할 위반과 백로그로 넘길 위반의 우선순위를 정합니다.
 
 **5단계 — 형식화해야 할 숨겨진 관례 발견**
 
@@ -1710,14 +1701,14 @@ min_count: 5
 ```
 ~/.cynapx/
 ├── registry.json                         # 등록된 모든 프로젝트 경로 + 메타데이터
-├── audit.log                             # 모든 도구 호출의 NDJSON 감사 추적
+├── audit.log                             # 인덱스·관리 작업 이벤트의 NDJSON 로그
 ├── locks/                                # 프로젝트별 프로세스 잠금 파일
 │   └── a3f9e1d2.lock
 ├── profiles/                             # 프로젝트별 설정 프로파일
-│   └── a3f9e1d2.profile.json
+│   └── a3f9e1d2.json
 ├── backups/                              # 타임스탬프 백업 디렉토리
 │   └── my-project-2026-04-18T06-43-39/
-│       ├── meta.json                     # 백업 메타데이터 (프로젝트명, 타임스탬프, 소스 해시)
+│       ├── backup-meta.json              # 백업 메타데이터 (프로젝트명, 타임스탬프, 소스 해시)
 │       └── a3f9e1d2_v2.db               # 백업 시점의 SQLite DB 복사본
 └── a3f9e1d2_v2.db                        # "my-project"의 SQLite 지식 그래프
     (등록된 프로젝트당 하나의 _v2.db — 파일명은 프로젝트 절대 경로의 해시)
@@ -1744,7 +1735,7 @@ min_count: 5
 **`audit.log` 형식 (NDJSON, 한 줄에 하나의 항목):**
 
 ```json
-{"ts":"2026-04-18T06:00:01Z","tool":"analyze_impact","args":{"qualified_name":"UserService.authenticate"},"durationMs":142}
+{"timestamp":"2026-04-18T06:00:01.000Z","event":"index_complete","project":"/home/me/my-project","nodeCount":913,"edgeCount":2740}
 ```
 
 ### 백업 및 복원 워크플로우
@@ -1810,11 +1801,11 @@ rm -rf /Cynapx/경로
 | Go | `.go` | 구조체 메서드, 인터페이스, 고루틴 호출. |
 | Java | `.java` | 클래스, 인터페이스, 생성자, 어노테이션. |
 | C | `.c`, `.h` | 함수, 구조체, 열거형, 매크로 정의. |
-| C++ | `.cpp`, `.hpp` | 클래스, 네임스페이스, 템플릿, 연산자 오버로드. |
+| C++ | `.cpp`, `.cc`, `.hpp`, `.hxx`, C++로 작성된 `.h` | 클래스, 네임스페이스, 템플릿, 연산자 오버로드. |
 | C# | `.cs` | 클래스, 인터페이스, 프로퍼티, 확장 메서드. |
-| Kotlin | `.kt` | 클래스, 인터페이스, 데이터 클래스, 확장 함수. |
+| Kotlin | `.kt`, `.kts` | 클래스, 인터페이스, 데이터 클래스, 확장 함수. |
 | PHP | `.php` | 함수, 클래스, 트레이트, 메서드. |
-| Rust | `.rs` | 함수, 구조체, 트레이트, 구현, 라이프타임(어노테이션). |
+| Rust | `.rs` | 함수, 구조체, 트레이트, `impl` 블록, 라이프타임(어노테이션). |
 | GDScript | `.gd` | 클래스, 함수 (Godot Engine 4.x). |
 
 TypeScript는 Tree-sitter만이 아닌 전체 TypeScript 컴파일러 API를 사용합니다. Tree-sitter 언어도 타입이 지정된 변수, 반환값, 그리고 `get_callers`·`analyze_impact`에서의 인터페이스·트레이트·기반 클래스 디스패치를 해소합니다.
@@ -1848,7 +1839,7 @@ interface LanguageProvider {
 
 ### 설치
 
-1. TypeScript(또는 `.js`로 컴파일)로 인터페이스 구현
+1. TypeScript로 인터페이스를 구현한 뒤 `.js`로 컴파일
 2. 컴파일된 `.js` 파일을 `~/.cynapx/plugins/`에 배치 (그 폴더의 `.ts` 파일은 무시됨)
 3. 서버 환경에 `CYNAPX_ENABLE_PLUGINS=1` 설정 (예: MCP 클라이언트 설정의 `env` 블록). 설정하지 않으면 폴더를 로드하지 않고 시작할 때 경고를 한 줄 남김
 4. Cynapx 재시작 — 플러그인 레지스트리가 해당 디렉토리의 제공자를 발견하고 로드
@@ -1856,8 +1847,8 @@ interface LanguageProvider {
 ### 참고사항
 
 - 커스텀 제공자는 Cynapx와 같은 프로세스에서 실행 — 전체 Node.js API에 접근 가능
-- 제공자는 알파벳 순으로 로드됨. 내장 제공자는 이미 처리하는 확장자에 우선권을 가짐
-- 제공자가 `parse()` 중에 예외를 던지면 해당 파일은 건너뛰고 오류가 `audit.log`에 기록됨
+- 제공자는 알파벳 순으로 로드됨. 플러그인은 자신이 등록한 확장자에 대해 내장 제공자보다 우선함
+- 제공자가 `parse()` 중에 예외를 던지면 해당 파일은 건너뛰고 오류가 서버 로그(stderr)에 기록됨
 
 ---
 

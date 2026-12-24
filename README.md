@@ -87,7 +87,7 @@ Once connected, call `initialize_project` from within Claude Code:
 
 ```
 initialize_project  →  mode: "current"             # index the directory cynapx was started in
-initialize_project  →  mode: "existing"             # re-index a previously registered project
+initialize_project  →  mode: "existing"             # open a project that is indexed already
 initialize_project  →  mode: "custom", path: "/your/project"   # index any path on disk
 ```
 
@@ -221,7 +221,7 @@ In addition to the MCP interface, Cynapx can expose its analysis engine over an 
 | `POST /api/analysis/hotspots` | Top symbols ranked by a chosen metric |
 | `POST /api/analysis/tests` | Tests linked to a production symbol |
 | `POST /api/search/symbols` | Keyword / semantic symbol search |
-| `POST /api/graph/export` | Export the graph as `json`, `graphml`, or `dot` |
+| `POST /api/graph/export` | Export the graph as `mermaid` (default), `graphml`, or `dot` |
 | `GET /healthz` | Unauthenticated liveness/readiness probe |
 
 ---
@@ -273,7 +273,7 @@ Cynapx never writes to your project directory. All persistent data lives under `
 ├── audit.log              # Append-only log of all index mutations
 ├── backups/               # Timestamped .db backups created by cynapx-admin backup
 ├── locks/                 # Per-project write locks (prevent concurrent indexing)
-└── profiles/              # Stored structural tag profiles per project
+└── profiles/              # Per-project settings for indexing and embeddings
 ```
 
 The `<hash>` is derived from the canonical absolute path of the indexed project, ensuring each project gets a stable, collision-resistant storage key.
