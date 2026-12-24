@@ -137,6 +137,26 @@ const IN_TESTS = /\/(tests?|fixtures?|examples?)\//i;
 const mentionsTests = (terms: string[]) => terms.some(t => t.startsWith('test') || t.startsWith('fixture') || t.startsWith('example'));
 
 /** One search: the candidates found so far and the tiers that add to them. */
+/**
+ * After the first section of a document, sections and code take turns. A section holds 1,300 letters where a
+ * docstring holds 60, so almost any word is in one, and a row of them hid the code. Counting a word less in a
+ * long text was tried: it finds the code a little better and the documentation far worse.
+ */
+function codeAmongSections(rows: NodeRow[]): NodeRow[] {
+    const isSection = (row?: NodeRow) => row?.symbol_type === 'section';
+    const code = rows.filter(row => !isSection(row));
+    const waiting = [...rows], out: NodeRow[] = [], placed = new Set<NodeRow>();
+    let next = 0;
+    while (waiting.length > 0) {
+        while (next < code.length && placed.has(code[next])) next++;
+        const row = isSection(out[out.length - 1]) && isSection(waiting[0]) && next < code.length ? code[next] : waiting.shift()!;
+        if (placed.has(row)) continue;
+        placed.add(row);
+        out.push(row);
+    }
+    return out;
+}
+
 class SymbolSearch {
     private readonly found = new Map<number, { row: NodeRow; order: number; fromDoc: boolean }>();
     private readonly editDistance = new Map<number, number>();
@@ -421,14 +441,14 @@ class SymbolSearch {
 
     ranked(terms: string[]): NodeRow[] {
         const testsAsked = mentionsTests(terms);
-        return [...this.found.values()]
+        const rows = [...this.found.values()]
             .map(({ row, order, fromDoc }) => ({
                 row, s: this.score(row, order, fromDoc, terms, testsAsked),
                 first: this.partial.size > 0 && !this.partial.has(row.id as number) && this.isProgram(row, terms),
             }))
             .sort((a, b) => Number(b.first) - Number(a.first) || b.s - a.s)
-            .slice(0, this.limit)
             .map(x => x.row);
+        return codeAmongSections(rows).slice(0, this.limit);
     }
 
     /** Rows in the order they were found (a literal search is already ordered). */

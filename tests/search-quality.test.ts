@@ -112,6 +112,16 @@ describe('search_symbols keyword search', () => {
         expect(parseSearchQuery(query).terms).toEqual(terms);
     });
 
+    it('does not hide the code behind a row of long sections', () => {
+        const text = 'The zeppelin moors at the mast. '.repeat(40);
+        for (const n of ['one', 'two', 'three', 'four']) add(`docs/plan.md#${n}`, 'section', { language: 'markdown', docstring: `${text} mooring ${n}` });
+        add('src/ship.ts#tie', 'function', { docstring: 'Moors the zeppelin' });
+        add('src/ship.ts#untie', 'function', { docstring: 'Lets the zeppelin go' });
+        const found = repo.searchSymbols('zeppelin mooring mast', 10).map(r => r.symbol_type);
+        expect(found).toEqual(['section', 'function', 'section', 'function', 'section', 'section']);
+        expect(repo.searchSymbols('zeppelin mooring mast', 10, { symbol_type: 'section' })).toHaveLength(4);
+    });
+
     it('takes file.function for the name of that function', () => {
         expect(top('hub.dispatch')[0]).toBe('src/mail/hub.ts#dispatch');
     });
