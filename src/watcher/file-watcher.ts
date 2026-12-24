@@ -22,6 +22,12 @@ const log = new Logger('FileWatcher');
 // re-indexing on change.
 const METADATA_EXTENSIONS = ['yaml', 'yml', 'md', 'mdx', 'json', 'jsonc'];
 
+/**
+ * File times go by a clock that moves on every 16 ms, Date.now() by a finer one: a file can
+ * be dated before the moment it was written. Without this, such a file is missed for good.
+ */
+const CLOCK_TICK_MS = 50;
+
 const extensionOf = (file: string): string => file.slice(file.lastIndexOf('.') + 1).toLowerCase();
 
 function statOf(file: string): fs.Stats | undefined {
@@ -104,7 +110,7 @@ export class FileWatcher implements Disposable {
         watcher
             .on('ready', () => { ready = true; })
             .on('add', (path, stats) => {
-                if (ready || (stats && Math.max(Number(stats.mtimeMs), Number(stats.ctimeMs)) >= since)) this.handleChange('ADD', path);
+                if (ready || (stats && Math.max(Number(stats.mtimeMs), Number(stats.ctimeMs)) >= since - CLOCK_TICK_MS)) this.handleChange('ADD', path);
             })
             .on('change', (path) => this.handleChange('MODIFY', path))
             .on('unlink', (path) => this.handleChange('DELETE', path));
@@ -169,7 +175,7 @@ export class FileWatcher implements Disposable {
 
     /** Queues the files written, moved or made since a time, and the indexed ones that are gone. */
     private queueNewerThan(root: string, since: number): void {
-        this.queueFilesIn(root, root, since);
+        this.queueFilesIn(root, root, since - CLOCK_TICK_MS);
         for (const file of this.pipeline.indexedFiles()) {
             if (!isGone(file)) continue;
             if (!fs.existsSync(root)) return; // the drive or share is away, not the files

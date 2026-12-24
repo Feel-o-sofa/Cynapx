@@ -118,6 +118,15 @@ describe('FileWatcher on real folders', { timeout: 30_000 }, () => {
         await vi.waitFor(() => expect(names.filter(name => !seen.includes(name))).toEqual([]), { timeout: 20_000, interval: 100 });
     });
 
+    it.runIf(process.platform === 'win32')('allows for file times that lag behind the clock', () => {
+        const dir = project('p');
+        const written = fs.statSync(path.join(dir, 'old.py')).ctimeMs;
+        watch(dir, written + 5000);
+        expect((watcher as any).queue).toEqual([]);
+        (watcher as any).queueNewerThan(dir, written + 16);
+        expect((watcher as any).queue.map((e: any) => path.basename(e.path))).toEqual(['old.py']);
+    });
+
     it.runIf(process.platform === 'win32')('takes nothing for deleted when the whole project is out of reach', () => {
         const away = path.join(root, 'away');
         watch(away, undefined, [path.join(away, 'a.py')]);
