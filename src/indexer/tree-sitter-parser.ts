@@ -575,7 +575,7 @@ export function baseTypeNames(classNode: Parser.SyntaxNode): string[] {
     for (const c of classNode.namedChildren) {
         if (c.type === 'superclass') bases.push(c.namedChildren[0]?.text ?? ''); // Java
         else if (c.type === 'base_list') bases.push(...c.namedChildren.map(b => b.text)); // C#
-        else if (c.type === 'base_clause') bases.push(...c.namedChildren.map(b => b.text)); // PHP `extends`
+        else if (c.type === 'base_clause') bases.push(...c.namedChildren.map(b => b.text.split('\\').pop()!)); // PHP `extends`
         else if (c.type === 'delegation_specifier') bases.push(c.descendantsOfType('user_type')[0]?.text ?? ''); // Kotlin
     }
     return bases.map(b => namedType(b)).filter((b): b is string => !!b);
