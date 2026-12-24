@@ -31,6 +31,7 @@ async function parse(files: Record<string, string>) {
     return {
         symbols: graph.nodes.filter(n => n.symbol_type !== 'file').map(n => `${n.symbol_type} ${short(n.qualified_name)}`),
         calls: graph.edges.filter(e => e.edge_type === 'calls').map(e => `${short(e.from_qname)} -> ${short(e.to_qname)}`),
+        asValues: graph.edges.filter(e => e.edge_type === 'dynamic_calls').map(e => `${short(e.from_qname)} -> ${short(e.to_qname)}`),
         node: (name: string) => graph.nodes.find(n => short(n.qualified_name) === name),
     };
 }
@@ -145,8 +146,46 @@ describe('calls', () => {
             }
         ` });
         expect(g.symbols).toContain('function #card');
-        expect(g.calls.filter(c => c.startsWith('#page'))).toEqual(['#page.render -> #store', '#page.render -> #card', '#page.render -> #page.pick']);
+        expect(g.calls.filter(c => c.startsWith('#page'))).toEqual(['#page.render -> #store', '#page.render -> #card']);
+        expect(g.asValues).toEqual(['#page.render -> #page.pick']);
         expect(g.calls.some(c => /#(div|span)$/.test(c))).toBe(false);
+    });
+});
+
+describe('functions used as values', () => {
+    it('are linked to where they are handed over, and not counted as calls', async () => {
+        const g = await parse({ 'lib.ts': 'export function away() {}\nexport class Repo { save() {} }\n', 'a.tsx': `
+            import * as React from 'react';
+            import { away, Repo } from './lib';
+            function run() {}
+            const tick = () => {};
+            class Box { go() {} list() { return [this.go, tick]; } }
+            function args(r: Repo) { setTimeout(run); setTimeout(away, 1); on(r.save); }
+            function values(c: boolean) { const table = { run, t: tick }; const pick = c ? run : (tick as any); return pick || away; }
+            function view() { return <div onClick={run} />; }
+            function preset(f = run) { let g; g = f ?? tick; }
+        ` });
+        expect(g.asValues).toEqual([
+            '#box.list -> #box.go', '#box.list -> #tick',
+            '#args -> #run', '#args -> lib.ts#away', '#args -> lib.ts#repo.save',
+            '#values -> #run', '#values -> #tick', '#values -> #run', '#values -> #tick', '#values -> lib.ts#away',
+            '#view -> #run', '#preset -> #run', '#preset -> #tick',
+        ]);
+        expect(g.calls.filter(c => / -> .*(run|tick|away|save|go)$/.test(c))).toEqual([]);
+    });
+
+    it('are not a call, a test, a type, a class, an import or an export', async () => {
+        const g = await parse({ 'a.ts': `
+            import { readFileSync } from 'fs';
+            function run() { return 1; }
+            class Client {}
+            type Run = typeof run;
+            function use(run2: () => number) { on(run2, Client, readFileSync); if (run) run(); run && run(); return typeof run === 'function' && run === use; }
+            function own() { const run = 1; on(run); return { run }; }
+            export { run };
+            export default run;
+        ` });
+        expect(g.asValues).toEqual([]);
     });
 });
 

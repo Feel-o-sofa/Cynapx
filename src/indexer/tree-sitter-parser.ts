@@ -1309,6 +1309,8 @@ export class TreeSitterParser implements CodeParser {
         };
         /** Python calls `v.run()` / `m.v.run()` that may go through a module variable (RawCodeEdge.module_var). */
         const throughVariable: Array<{ edge: RawCodeEdge; qualifier: string; aliased: boolean }> = [];
+        /** Bare names used as values that the file does not define. */
+        const bareValues: RawCodeEdge[] = [];
         const globalsOf = (fn: Parser.SyntaxNode) => new Set(fn.descendantsOfType('global_statement')
             .filter(g => enclosingFunction(g.parent)?.id === fn.id).flatMap(g => g.namedChildren.map(c => c.text)));
 
@@ -1382,6 +1384,9 @@ export class TreeSitterParser implements CodeParser {
                     // `: Builder<Builder> {` header read as a call with a lambda).
                     if (fromQName === canonicalFilePath && hasErrorAncestor(node)) continue;
                     const callee = splitCallee(targetName, targetNode);
+                    // A function used as a value, not called.
+                    const handedOver = prefix === 'ref';
+                    if (handedOver && (node.parent?.type === 'argument_list' && node.parent.parent?.type === 'class_definition' || SELF_RECEIVERS.has(callee.name))) continue;
                     // `super().m()`: the call to `super` itself is not a call to anything indexed.
                     if (provider.languageName === 'python' && callee.qualifier === undefined && callee.name === 'super') continue;
                     // C/C++ `INIT(x)`, `REQUIRE_OPEN(db)`: a macro, which is not
@@ -1399,6 +1404,8 @@ export class TreeSitterParser implements CodeParser {
                             // it holds; a nested def has its own node and was found above.
                             // A function of the file that a parameter or local of the caller hides is not what is called.
                             if (provider.languageName === 'python') {
+                                // `lambda f: f()`, `[run for run in xs]`
+                                if (boundByExpression(node, callee.name)) continue;
                                 const ownDef = localTarget !== undefined && (localTarget.startsWith(`${fromQName}.`) || (callerNode !== null && ownDefsOf(callerNode).has(callee.name)));
                                 if (callerNode && boundNamesOf(callerNode).has(callee.name) && !ownDef) continue;
                                 // A closure sees the parameters and locals of the functions around it.
@@ -1495,12 +1502,13 @@ export class TreeSitterParser implements CodeParser {
                     edges.push({
                         from_qname: fromQName,
                         to_qname: localTarget ?? toQName,
-                        edge_type: 'calls',
-                        dynamic: localTarget === undefined,
+                        edge_type: handedOver ? 'dynamic_calls' : 'calls',
+                        dynamic: handedOver || localTarget === undefined,
                         call_site_line: node.startPosition.row + 1,
                         ...(freeFallback && !localTarget ? { free_fallback: freeFallback } : {}),
                         ...(localReceiver && !localTarget ? { local_receiver: true } : {}),
                     });
+                    if (handedOver && callee.qualifier === undefined && !localTarget) bareValues.push(edges[edges.length - 1]);
                     if (provider.languageName === 'python' && asWritten && !localTarget && !localReceiver && /^\.*\w+(?:\.\w+)*$/.test(asWritten)) {
                         const head = asWritten.split('.')[0];
                         if (aliased || !localScope(node, callerNode, head)) throughVariable.push({ edge: edges[edges.length - 1], qualifier: asWritten, aliased });
@@ -1517,6 +1525,14 @@ export class TreeSitterParser implements CodeParser {
                     }
                 }
             }
+        }
+
+        // A bare name used as a value is a function of another file only when it is imported from there:
+        // `key=max` is the builtin, though an imported file has a `max`.
+        const importedNames = new Set(edges.flatMap(e => e.edge_type === 'depends_on' ? e.imported_names ?? [] : []));
+        if (bareValues.length > 0 && !importedNames.has('*')) {
+            const foreign = new Set(bareValues.filter(e => !importedNames.has(e.to_qname)));
+            if (foreign.size > 0) edges.splice(0, edges.length, ...edges.filter(e => !foreign.has(e)));
         }
 
         // Where the name comes from is known once every import has been read.

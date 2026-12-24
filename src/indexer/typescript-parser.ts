@@ -7,7 +7,7 @@ import * as ts from 'typescript';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec } from './types';
+import { CodeParser, DeltaGraph, RawCodeEdge, TestSpec, memberKey, valueKey } from './types';
 
 import { CodeNode, SymbolType, Visibility } from '../types';
 import { MetricsCalculator } from './metrics-calculator';
@@ -107,6 +107,28 @@ function isAssignmentPattern(literal: ts.Node): boolean {
     return ts.isArrayLiteralExpression(parent) && isAssignmentPattern(parent);
 }
 
+/** Whether an expression is a value that goes somewhere: an argument, an element or property, what is returned or assigned. */
+function isHandedOver(expression: ts.Expression): boolean {
+    let node: ts.Node = expression, parent = node.parent;
+    for (; ; node = parent, parent = parent.parent) {
+        if (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isNonNullExpression(parent) || ts.isTypeAssertionExpression(parent)) continue;
+        if (ts.isConditionalExpression(parent) && parent.condition !== node) continue;
+        if (ts.isBinaryExpression(parent) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(parent.operatorToken.kind)) {
+            // `run && run()`: the left side of && is only tested.
+            if (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && parent.left === node) return false;
+            continue;
+        }
+        break;
+    }
+    if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.expression !== node;
+    if (ts.isPropertyAssignment(parent)) return parent.initializer === node && !isAssignmentPattern(parent.parent);
+    if (ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) return parent.initializer === node;
+    if (ts.isArrayLiteralExpression(parent)) return !isAssignmentPattern(parent);
+    if (ts.isArrowFunction(parent)) return parent.body === node;
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node;
+    return ts.isReturnStatement(parent) || ts.isJsxExpression(parent);
+}
+
 /** Whether a declaration is one the graph has a node for. */
 function isSymbolDeclaration(declaration: ts.Node): boolean {
     return ts.isClassDeclaration(declaration) || ts.isInterfaceDeclaration(declaration) || ts.isMethodDeclaration(declaration)
@@ -135,9 +157,10 @@ function holdsFixedObject(init: ts.Expression, depth: number): boolean {
  * a star. A value is written out as it is declared, types included, without function bodies
  * and literal values, and in brackets the imports, constants and type aliases it draws on.
  * Nothing else may be left out: what is not in the line can change without waking an importer.
- * See DeltaGraph.exports.
+ * See DeltaGraph.exports. The members of its classes and interfaces are written out the same way
+ * (DeltaGraph.members), each as a hash.
  */
-function exportsOf(sourceFile: ts.SourceFile): string[] {
+function outlineOf(sourceFile: ts.SourceFile): { exports: string[]; members: Record<string, string> } {
     const lines = new Set<string>();
     const text = (n: ts.Node) => n.getText(sourceFile).replace(/\s+/g, ' ');
     const imported = new Map<string, string>();
@@ -243,7 +266,23 @@ function exportsOf(sourceFile: ts.SourceFile): string[] {
                 || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) && statement.name) lines.add(`${statement.name.text} = here`);
         }
     }
-    return [...lines].sort();
+    const members: Record<string, string> = {};
+    const collect = (n: ts.Node): void => {
+        if ((ts.isClassLike(n) || ts.isInterfaceDeclaration(n)) && n.name) {
+            const add = (name: ts.Node, member: ts.Node) => {
+                const key = `${n.name!.text}.${text(name)}`.toLowerCase();
+                const isStatic = has(member, ts.SyntaxKind.StaticKeyword) ? 'static ' : '';
+                members[key] = createHash('sha1').update(`${members[key] ?? ''}${isStatic}${member.kind} ${written(member)}`).digest('hex').slice(0, 12);
+            };
+            for (const member of n.members) {
+                if (member.name) add(member.name, member);
+                else if (ts.isConstructorDeclaration(member)) for (const p of member.parameters) if (ts.isParameterPropertyDeclaration(p, member)) add(p.name, p);
+            }
+        }
+        ts.forEachChild(n, collect);
+    };
+    collect(sourceFile);
+    return { exports: [...lines].sort(), members };
 }
 
 /** How many steps a value is followed before giving up. */
@@ -695,17 +734,7 @@ export class TypeScriptParser implements CodeParser {
                 this.resolveCall(node, run, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
             }
 
-            // `onClick={this.handle}`: a function property handed over is run by
-            // the receiver, as with `this.handle.bind(this)`.
-            if (ts.isPropertyAccessExpression(node) && node.expression.kind === ts.SyntaxKind.ThisKeyword
-                && !(ts.isCallExpression(node.parent) && node.parent.expression === node)
-                && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)
-                && !(ts.isBinaryExpression(node.parent) && node.parent.left === node)) {
-                const declaration = this.typeChecker?.getSymbolAtLocation(node)?.valueDeclaration;
-                if (declaration && ts.isPropertyDeclaration(declaration) && definedFunction(declaration)) {
-                    this.resolveCall(node, node, sourceFile, this.enclosingSymbol(node) ?? canonicalFilePath, edges);
-                }
-            }
+            this.resolveHandedOver(node, sourceFile, canonicalFilePath, edges, awaitedNames);
 
             this.resolveAccessorUse(node, sourceFile, canonicalFilePath, edges, awaitedNames);
 
@@ -744,7 +773,7 @@ export class TypeScriptParser implements CodeParser {
 
         const own = importPathKey(filePath);
         const resolvedThrough = [...new Set([...this.throughFiles].map(f => importPathKey(f)))].filter(k => k !== own).sort();
-        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough, exports: exportsOf(sourceFile), awaitedNames: [...awaitedNames] };
+        return { nodes, edges, testSpecs, importWords: [...importWords], resolvedThrough, ...outlineOf(sourceFile), awaitedNames: [...awaitedNames] };
     }
 
     /**
@@ -1278,29 +1307,34 @@ export class TypeScriptParser implements CodeParser {
 
     /**
      * Reading or writing `foo.size` runs the getter or setter behind it: a call.
-     * Notes in `awaited` the names that may come to mean one while the file that
-     * uses them stays as it is: a class field, and a member that the class or
-     * interface does not have (yet), a method included.
+     * Notes in `awaited` every member used of a class or interface of the project,
+     * there or not: which one a name means changes with their members, while the
+     * file that uses it stays as it is.
      */
     private resolveAccessorUse(node: ts.Node, sourceFile: ts.SourceFile, file: string, edges: RawCodeEdge[], awaited: Set<string>): void {
         const checker = this.typeChecker;
         if (!checker) return;
         let symbol: ts.Symbol | undefined;
+        const noteMember = (name: string, owner: ts.Node) => {
+            const known = symbol?.declarations?.some(d => d.parent && (ts.isClassLike(d.parent) || ts.isInterfaceDeclaration(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent)) && !this.isLibraryFile(d.getSourceFile()));
+            if (known || (!symbol && this.isOfProjectType(owner))) awaited.add(memberKey(name.toLowerCase()));
+            if (!symbol && !known) awaited.add(name.toLowerCase());
+        };
         if (ts.isPropertyAccessExpression(node)) {
             symbol = checker.getSymbolAtLocation(node);
-            if (!symbol && this.isOfProjectType(node.expression)) awaited.add(node.name.text.toLowerCase());
+            noteMember(node.name.text, node.expression);
             // resolveCall has the callee of a call, `new` and a JSX tag.
             const parent = node.parent;
             if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node) return;
             if (ts.isJsxOpeningLikeElement(parent) && parent.tagName === node) return;
         } else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
             symbol = checker.getSymbolAtLocation(node.argumentExpression);
-            if (!symbol && this.isOfProjectType(node.expression)) awaited.add(node.argumentExpression.text.toLowerCase());
+            noteMember(node.argumentExpression.text, node.expression);
         } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
             const key = node.propertyName ?? node.name;
             if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) {
                 symbol = checker.getTypeAtLocation(node.parent).getProperty(key.text);
-                if (!symbol && this.isOfProjectType(node.parent)) awaited.add(key.text.toLowerCase());
+                noteMember(key.text, node.parent);
             }
         }
         else if ((ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) && ts.isIdentifier(node.name) && isAssignmentPattern(node.parent)) {
@@ -1309,9 +1343,6 @@ export class TypeScriptParser implements CodeParser {
         }
         if (!symbol) return;
         for (const declaration of symbol.declarations ?? []) {
-            if (ts.isPropertyDeclaration(declaration) || ts.isParameterPropertyDeclaration(declaration, declaration.parent)) {
-                if (!this.isLibraryFile(declaration.getSourceFile())) awaited.add(symbol.getName().toLowerCase());
-            }
             const accessor = ts.isAccessor(declaration) ? mainDeclaration(declaration) : undefined;
             // The setter's declaration stands for the same symbol as the getter's.
             if (!accessor || accessor !== declaration) continue;
@@ -1334,6 +1365,36 @@ export class TypeScriptParser implements CodeParser {
         return (type.isUnionOrIntersection() ? type.types : [type]).some(t =>
             ((t.symbol?.flags ?? 0) & (ts.SymbolFlags.Class | ts.SymbolFlags.Interface)) !== 0
             && t.symbol.declarations?.some(d => !this.isLibraryFile(d.getSourceFile())) === true);
+    }
+
+    /**
+     * `onClick={save}`, `setTimeout(tick)`, `{ run: handler }`: a function used as a value.
+     * Whoever receives it runs it, which no call shows: a `dynamic_calls` edge from where it is handed over.
+     */
+    private resolveHandedOver(node: ts.Node, sourceFile: ts.SourceFile, file: string, edges: RawCodeEdge[], awaited: Set<string>): void {
+        if (!this.typeChecker) return;
+        let found: ts.Symbol | undefined;
+        if (ts.isShorthandPropertyAssignment(node)) {
+            if (isAssignmentPattern(node.parent)) return;
+            found = this.typeChecker.getShorthandAssignmentValueSymbol(node);
+        } else if ((ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && isHandedOver(node)) {
+            found = this.typeChecker.getSymbolAtLocation(node);
+        }
+        const symbol = found && this.resolveAlias(found);
+        const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+        if (declaration && (this.isLibraryFile(declaration.getSourceFile()) || isLocalValue(declaration))) return;
+        // A constant, a class or a missing export today, a function perhaps tomorrow.
+        if (symbol) awaited.add(valueKey(symbol.getName().toLowerCase()));
+        if (!symbol || !declaration) return;
+        if (!ts.isFunctionDeclaration(declaration) && !ts.isMethodDeclaration(declaration) && !ts.isMethodSignature(declaration) && !definedFunction(declaration)) return;
+        edges.push({
+            from_qname: this.enclosingSymbol(node) ?? file,
+            to_qname: toCanonical(this.getName(symbol)),
+            edge_type: 'dynamic_calls',
+            dynamic: true,
+            call_site_line: sourceFile.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            target_file_hint: declaration.getSourceFile().fileName
+        });
     }
 
     private isLibraryFile(file: ts.SourceFile): boolean {

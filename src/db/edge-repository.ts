@@ -119,32 +119,32 @@ export class EdgeRepository {
      * Callers of a node, with their qualified names (one JOIN, no N+1): incoming
      * call edges only, not the file's `defines`, nor subclasses' `inherits`.
      */
-    public getIncomingEdgesWithCallerNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
+    public getIncomingEdgesWithCallerNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null; edge_type: string }[] {
         if (!this._inWithCallerStmt) {
             this._inWithCallerStmt = this.db.prepare(
-                `SELECT n.qualified_name, e.call_site_line
+                `SELECT n.qualified_name, e.call_site_line, e.edge_type
                  FROM edges e
                  LEFT JOIN nodes n ON n.id = e.from_id
                  WHERE e.to_id = ? AND e.edge_type IN ('calls', 'dynamic_calls')`
             );
         }
-        return this._inWithCallerStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null }[];
+        return this._inWithCallerStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null; edge_type: string }[];
     }
 
     /**
      * Callees of a node, with their qualified names (one JOIN, no N+1): outgoing
      * call edges only, not what it `defines`, `contains` or `inherits`.
      */
-    public getOutgoingEdgesWithCalleeNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null }[] {
+    public getOutgoingEdgesWithCalleeNames(nodeId: number): { qualified_name: string | null; call_site_line: number | null; edge_type: string }[] {
         if (!this._outWithCalleeStmt) {
             this._outWithCalleeStmt = this.db.prepare(
-                `SELECT n.qualified_name, e.call_site_line
+                `SELECT n.qualified_name, e.call_site_line, e.edge_type
                  FROM edges e
                  LEFT JOIN nodes n ON n.id = e.to_id
                  WHERE e.from_id = ? AND e.edge_type IN ('calls', 'dynamic_calls')`
             );
         }
-        return this._outWithCalleeStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null }[];
+        return this._outWithCalleeStmt.all(nodeId) as { qualified_name: string | null; call_site_line: number | null; edge_type: string }[];
     }
 
     /**

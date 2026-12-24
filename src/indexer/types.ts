@@ -85,12 +85,20 @@ export interface DeltaGraph {
      * that pass names on, may have to be resolved again.
      */
     exports?: string[];
+    /** TypeScript and JavaScript: each member of the file's classes and interfaces (`box.size`), with a hash of its declaration without bodies. */
+    members?: Record<string, string>;
     /**
      * Names (lowercase) that this file takes from a module that does not export
      * them, and that no edge stands for. When one appears, the file is resolved again.
+     * Also valueKey() and memberKey() of names it uses.
      */
     awaitedNames?: string[];
 }
+
+/** The key for a name that a file uses as a value, and that may come to be a function. */
+export const valueKey = (name: string): string => `value/${name}`;
+/** The key for a member that a file uses of some class or interface of the project. */
+export const memberKey = (name: string): string => `member/${name}`;
 
 /** What a module variable is: the result of calling `call` (a class or a function with a return annotation), or declared `type`. */
 export interface ModuleVar {

@@ -29,7 +29,7 @@ export const getCalleesHandler: ToolHandler = {
         if (!node) return symbolNotFoundResult(args.qualified_name, ctx.graphEngine);
         // M-3: use JOIN query to avoid N+1 getNodeById calls
         const callees = ctx.graphEngine.getOutgoingEdgesWithCalleeNames(node.id!)
-            .map(r => ({ qname: r.qualified_name, line: r.call_site_line }))
+            .map(r => ({ qname: r.qualified_name, line: r.call_site_line, ...(r.edge_type === 'dynamic_calls' ? { as_value: true } : {}) }))
             .sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || (a.qname ?? '').localeCompare(b.qname ?? ''));
         const total = callees.length;
         const shown = callees.slice(0, limit);
