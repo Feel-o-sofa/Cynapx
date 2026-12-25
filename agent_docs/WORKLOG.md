@@ -6,6 +6,17 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — native builds no longer gate the install
+
+- **The four native builds moved from `ci.yml` to `native.yml`** (owner decision, inbox #51): a missing macOS arm64 runner had cancelled
+  one of them and with it the install, though tests and lint had passed. The updater goes by the workflow named `CI`, now four test
+  jobs and lint. No workflow that should not gate the install may have that name.
+- **The native module has not been built in CI.** `npm run build:native` ends with `napi: not found` on all four platforms, and
+  `continue-on-error` shows the job green. Found in the logs of run 51678167772; left as it was, for the owner to decide.
+- `gh workflow run native.yml` does not work while the default branch (`release`) lacks the file; a pull request to master runs it.
+
+---
+
 ## 2026-12-25 — what a type leaves behind, and answers that overstated
 
 What changed is in `CHANGELOG.md`.

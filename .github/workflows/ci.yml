@@ -1,5 +1,9 @@
 name: CI
 
+# The updater installs a commit on master once the workflow with this name has
+# passed (src/cli/updater.ts, CI_WORKFLOW), so every job here gates the install.
+# What should not gate it goes into a workflow with another name.
+
 on:
   push:
     branches:
@@ -18,8 +22,8 @@ jobs:
       matrix:
         # Phase 35 (TASK-020): Windows joins the test matrix so platform
         # assumptions (path roots, separators, line endings) are caught in CI.
-        # windows-2022, not windows-latest, for the same reason as build-native
-        # below: npm's node-gyp on Node 22 cannot detect Visual Studio 2026.
+        # windows-2022, not windows-latest, for the same reason as native.yml:
+        # npm's node-gyp on Node 22 cannot detect Visual Studio 2026.
         os: [ubuntu-latest, windows-2022]
         # P13-1: Node 20 is EOL (2026-04-30); engines requires >=22
         node-version: [22, 24]
@@ -79,45 +83,3 @@ jobs:
       # upstream tracking (modelcontextprotocol/typescript-sdk#2042).
       - name: Audit production dependencies (HIGH gate)
         run: npm audit --omit=dev --audit-level=high
-
-  build-native:
-    name: Build Native (${{ matrix.platform }})
-    needs: [build-and-test]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          # windows-latest ships Visual Studio 2026 (v18), which npm's bundled
-          # node-gyp cannot detect yet (nodejs/node-gyp#3282). tree-sitter-kotlin
-          # has no prebuilds, so `npm ci` must compile it with a detectable VS.
-          - os: windows-2022
-            platform: win-x64
-          - os: ubuntu-latest
-            platform: linux-x64
-          # macos-13 was retired on 2025-12-04; macos-15-intel is GitHub's
-          # Intel replacement.
-          - os: macos-15-intel
-            platform: darwin-x64
-          - os: macos-latest
-            platform: darwin-arm64
-      fail-fast: false
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      # The server runs without native modules via the JS fallback path in the
-      # native module loader. This step is best-effort until the NAPI-RS build
-      # environment is fully provisioned on all runners.
-      - name: Build native module
-        run: npm run build:native
-        continue-on-error: true

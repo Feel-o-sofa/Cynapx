@@ -1,0 +1,59 @@
+name: Native
+
+# Apart from ci.yml so that a missing macOS runner does not hold back the
+# install (owner decision, inbox #51). Do not name this workflow "CI": the
+# updater goes by that name.
+
+on:
+  push:
+    branches:
+      - master
+      - develop
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-native:
+    name: Build Native (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          # windows-latest ships Visual Studio 2026 (v18), which npm's bundled
+          # node-gyp cannot detect yet (nodejs/node-gyp#3282). tree-sitter-kotlin
+          # has no prebuilds, so `npm ci` must compile it with a detectable VS.
+          - os: windows-2022
+            platform: win-x64
+          - os: ubuntu-latest
+            platform: linux-x64
+          # macos-13 was retired on 2025-12-04; macos-15-intel is GitHub's
+          # Intel replacement.
+          - os: macos-15-intel
+            platform: darwin-x64
+          - os: macos-latest
+            platform: darwin-arm64
+      fail-fast: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The server runs without native modules via the JS fallback path in the
+      # native module loader. This step is best-effort until the NAPI-RS build
+      # environment is fully provisioned on all runners. Today it fails on all
+      # four ("napi: not found": @napi-rs/cli is not a dependency), so a green
+      # job shows only that `npm ci` works on the platform.
+      - name: Build native module
+        run: npm run build:native
+        continue-on-error: true
