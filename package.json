@@ -16,7 +16,6 @@
     "build": "npm run build:ts && npm run build:copy",
     "build:ts": "tsc",
     "build:copy": "node scripts/build-copy.js",
-    "build:native": "npm run build --prefix src-native",
     "dev": "tsx watch src/bootstrap.ts",
     "prepack": "npm run build",
     "lint": "tsc --noEmit",

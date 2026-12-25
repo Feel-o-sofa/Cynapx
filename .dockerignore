@@ -8,8 +8,6 @@ dist
 agent_docs
 tests
 coverage
-src-native/target
-src-native/node_modules
 *.log
 *.tgz
 Dockerfile

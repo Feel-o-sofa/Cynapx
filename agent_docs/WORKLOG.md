@@ -6,6 +6,14 @@ drift detection now runs in CI (`.github/workflows/scheduled-maintenance.yml`).
 
 ---
 
+## 2026-12-25 — the unused native module is gone
+
+- **`src-native` is removed** with `build:native`, the copy step in `scripts/build-copy.js` and `native.yml` (owner decision, inbox #54). It
+  held one function, a line count, that no code loaded, and it was never built in CI (entry below). It is in git before this change.
+- With `native.yml` goes the only check that `npm ci` works on macOS.
+
+---
+
 ## 2026-12-25 — native builds no longer gate the install
 
 - **The four native builds moved from `ci.yml` to `native.yml`** (owner decision, inbox #51): a missing macOS arm64 runner had cancelled

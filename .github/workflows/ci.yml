@@ -22,8 +22,9 @@ jobs:
       matrix:
         # Phase 35 (TASK-020): Windows joins the test matrix so platform
         # assumptions (path roots, separators, line endings) are caught in CI.
-        # windows-2022, not windows-latest, for the same reason as native.yml:
-        # npm's node-gyp on Node 22 cannot detect Visual Studio 2026.
+        # windows-2022, not windows-latest, which ships Visual Studio 2026 (v18):
+        # npm's node-gyp on Node 22 cannot detect it (nodejs/node-gyp#3282), and
+        # tree-sitter-kotlin has no prebuilds, so `npm ci` must compile it.
         os: [ubuntu-latest, windows-2022]
         # P13-1: Node 20 is EOL (2026-04-30); engines requires >=22
         node-version: [22, 24]
